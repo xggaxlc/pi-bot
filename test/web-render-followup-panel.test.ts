@@ -159,7 +159,7 @@ test('BotHandoffDialog：独立任务会话存在跟进提醒时在弹窗内渲�
 });
 
 test('前端接线检查：ChatArea / RightTaskPanel / useAppEvents / App 完整串联 followUps', () => {
-  const chatArea = readWebSource('features/chat/ChatArea.tsx');
+  const chatArea = readWebSource('features/chat/area/ChatAreaBanners.tsx');
   assert.match(chatArea, /const hasFollowUps = Boolean\(liveState\?\.followUps && liveState\.followUps\.length > 0\);/);
   assert.match(chatArea, /<FollowUpPanel[\s\S]*?followUps=\{liveState!\.followUps!\}/);
   assert.match(chatArea, /onCancelFollowUp=\{onCancelFollowUp\}/);

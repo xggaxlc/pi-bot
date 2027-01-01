@@ -29,9 +29,5 @@
       "value"
     ]
   },
-  "fileLines": {
-    "web/src/features/chat/ChatArea.tsx": 948,
-    "web/src/features/chat/area/useChatScrollFollow.ts": 833,
-    "web/src/index.css": 1089
-  }
+  "fileLines": {}
 }

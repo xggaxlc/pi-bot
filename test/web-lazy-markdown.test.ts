@@ -110,7 +110,7 @@ test('聊天区闸门：库没到算加载态，到了一次性挂载并瞬时�
   assert.match(source, /loading: transcriptLoading \|\| markdownRuntime\.status === 'loading'/);
   assert.match(source, /markdownRuntimeError \? MARKDOWN_RUNTIME_LOAD_ERROR/);
   const scrollSource = readWebSource('features/chat/area/useChatScrollFollow.ts');
-  assert.match(scrollSource, /const markdownJustReady = markdownReady && !lastMarkdownReadyRef\.current;/);
+  assert.match(scrollSource, /const markdownJustReady = markdownReady && !s\.lastMarkdownReady;/);
   assert.match(scrollSource, /activeBotId, markdownReady\]\);/, '贴底 effect 依赖库就绪');
 });
 
@@ -261,7 +261,7 @@ test('工作台单面板折叠布局与运行状态指标：无三分页 Tab，�
   assert.ok(html.includes('缓存') && html.includes('首字') && html.includes('速度'), '三项指标应具备缩写 label');
   const runtimeSource = readWebSource('features/inspector/RuntimeSection.tsx');
   assert.doesNotMatch(runtimeSource, /grid-cols-3/, '网格布局收口到 CSS 容器查询中');
-  const indexCss = readWebSource('index.css');
+  const indexCss = readWebSource('styles/forms.css');
   assert.match(indexCss, /grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/, '移动端默认三列一排');
   assert.match(indexCss, /@container runtime-metrics \(min-width:/, '宽容器时切回完整标签');
 });

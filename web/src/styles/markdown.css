@@ -1,0 +1,105 @@
+/* Markdown typography styling */
+.prose {
+  max-width: 100%;
+  color: var(--text-primary);
+  line-height: 1.65;
+}
+.prose h1,
+.prose h2,
+.prose h3,
+.prose h4 {
+  color: var(--text-primary);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.15em;
+  margin-bottom: 0.45em;
+}
+.prose h1:first-child,
+.prose h2:first-child,
+.prose h3:first-child {
+  margin-top: 0;
+}
+.prose p {
+  margin-top: 0.5em;
+  margin-bottom: 0.5em;
+}
+.prose p:first-child {
+  margin-top: 0;
+}
+.prose p:last-child {
+  margin-bottom: 0;
+}
+.prose a {
+  color: var(--accent-brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.prose blockquote {
+  border-left: 2.5px solid var(--border-strong);
+  padding-left: 0.875rem;
+  color: var(--text-secondary);
+  margin: 0.75rem 0;
+}
+/*
+ * 裸 `<pre>` 才自己画框：必须用**直接子级**（`>`），不能是后代选择器。
+ *
+ * 聊天里的代码块由 `features/chat/MessageRenderer.tsx` 的 `CodeBlock` 接管：它自带圆角外框 + header，
+ * 内部 `SyntaxHighlighter` / 纯文本兜底还会渲染一个 `<pre>`。后代选择器会连内层这个 `pre` 一起命中，
+ * 于是在深色代码区里再画一圈边框（双层边框）；`DecisionMarkdown` 这类没接管 `code` 的 markdown 正文里，
+ * `<pre>` 仍是 `.prose` 的直接子级，这条规则照常生效。
+ */
+.prose > pre {
+  margin: 0.75rem 0;
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+}
+/*
+ * react-markdown 会把块级 `code` 包进一层 `<pre>`，而那层 `<pre>` 正是 `.prose` 的直接子级：它套在
+ * `CodeBlock` 外面就是第二圈边框，`margin` 还撑出一圈缝。`CodeBlock` 根节点带 `data-code-block`，
+ * 命中这条即把它还原成透明容器（`overflow: visible` 让 `CodeBlock` 自己的 `overflow-hidden` 圆角生效）。
+ */
+.prose > pre:has(> [data-code-block]) {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.prose code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+.prose :not(pre) > code {
+  background: var(--bg-surface-2);
+  color: var(--text-primary);
+  padding: 0.125rem 0.35rem;
+  border-radius: var(--radius-xs);
+  font-size: 0.875em;
+}
+.prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 0.875em;
+}
+.prose th,
+.prose td {
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+}
+.prose th:last-child,
+.prose td:last-child {
+  border-right: 0;
+}
+.prose tbody tr:last-child td {
+  border-bottom: 0;
+}
+.prose th {
+  background: var(--bg-surface-2);
+  font-weight: 600;
+}
+.prose hr {
+  border-color: var(--border-subtle);
+  margin: 1rem 0;
+}

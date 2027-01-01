@@ -877,7 +877,7 @@ test('前端（N7）：队列非空但 running=false 时不弹空闲询问框；
   assert.equal(idle, 'idle_rejected');
 
   // 3) 源码级守卫：取消编辑的入口不得再用 liveState.running 预判空闲（N7 的那个 bug）
-  const chatAreaSrc = readWebSource('features/chat/ChatArea.tsx');
+  const chatAreaSrc = readWebSource('features/chat/area/useQueueEditSession.ts');
   const idx = chatAreaSrc.indexOf('const handleCancelQueueEdit = useCallback');
   assert.ok(idx >= 0, 'handleCancelQueueEdit 必须存在');
   const slice = chatAreaSrc.slice(idx, idx + 2200);

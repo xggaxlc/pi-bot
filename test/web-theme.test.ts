@@ -351,9 +351,12 @@ test('主题选择校验、默认值与旧 5 套主题拆除：不再写死预�
   assert.equal(themeMod.getThemePack()?.id, 'base');
 });
 
-test('index.css 仅保留 :root 与 :root.dark/.dark 基础兜底，不再包含旧预设块；main.tsx 不再 import theme-packs.css', () => {
-  const css = readWebSource('index.css');
-  assert.ok(!css.includes('data-theme-preset'), 'index.css 不应再包含任何 data-theme-preset 预设选择器');
+test('index.css 仅保留 @import 聚合，tokens.css 仅保留 :root 与 :root.dark/.dark 基础兜底，不再包含旧预设块；main.tsx 不再 import theme-packs.css', () => {
+  const indexCss = readWebSource('index.css');
+  assert.ok(!indexCss.includes('data-theme-preset'), 'index.css 不应再包含任何 data-theme-preset 预设选择器');
+  assert.ok(indexCss.includes('@import "./styles/tokens.css"'), 'index.css 应聚合引入 styles/tokens.css');
+  const css = readWebSource('styles/tokens.css');
+  assert.ok(!css.includes('data-theme-preset'), 'tokens.css 不应再包含任何 data-theme-preset 预设选择器');
   const rootVars = extractCssVarBlock(css, ':root {');
   const darkBody = css.includes(':root.dark, .dark')
     ? extractCssVarBlock(css, ':root.dark, .dark')

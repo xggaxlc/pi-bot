@@ -512,8 +512,9 @@ test('8. ACP 分身 continueId 默认 interrupt 打断当前轮并把新输入�
 
 test('6. 前端：不支持 steering 的 ACP Bot 隐藏干预按钮并严格校验队列接口 ok 状态', async () => {
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
+  const composerDock = readWebSource('features/chat/area/ChatComposerDock.tsx');
   assert.match(chatArea, /a\.id === activeBot\.acpAgentId && a\.supportsSteering === true/);
-  assert.match(chatArea, /onSteerQueue=\{canSteerQueue \? onSteerQueue : undefined\}/);
+  assert.match(composerDock, /onSteerQueue=\{canSteerQueue \? onSteerQueue : undefined\}/);
 
   const handoffDialog = readWebSource('features/chat/BotHandoffDialog.tsx');
   assert.match(handoffDialog, /a\.id === executorBot\.acpAgentId && a\.supportsSteering === true/);

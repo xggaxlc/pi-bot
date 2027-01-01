@@ -147,7 +147,7 @@ test('ChatArea & LiveBubble align turn-continuation markers and chat-stream spac
   );
   assert.match(liveContinuationHtml, /data-live-bubble=""[^>]*data-turn-continuation="true"/);
 
-  const css = readWebSource('index.css');
+  const css = readWebSource('styles/forms.css');
   assert.match(css, /\.chat-stream > :not\(\[hidden\]\) ~ \[data-turn-continuation="true"\]/);
   assert.match(css, /@media \(hover: hover\)[\s\S]*\.msg-actions-float-bot/);
 });

@@ -1,43 +1,62 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { MutableRefObject } from 'react';
 import {
-  RESUME_CATCHUP_GRACE_MS,
-  USER_IDLE_TIMEOUT_MS,
-  type ResumeGraceWindow,
-  canAutoMarkRead,
   computeUnreadScrollPlan,
-  countUnreadEntries,
-  isResumeGraceActive,
   isStaleBotSwitchFrame,
-  isTranscriptBehindUnread,
-  isUserIdle,
   maxUnreadEntrySeq,
-  resolveAwayAnchorSeq,
-  resolveConfirmableReadSeq,
-  resolveRemoteReadDividerAnchor,
-  shouldFreezeAutoScroll,
 } from '../../../lib/unreadAnchor';
-import {
-  isActiveBotAutoReadAllowed,
-  markActiveBotRead,
-  setActiveBotAutoReadAllowed,
-  store,
-} from '../../../store/state';
+import { isActiveBotAutoReadAllowed, setActiveBotAutoReadAllowed, store } from '../../../store/state';
 import { subscribeStreamContentChanged } from '../../../lib/streamStick';
 import type { ThreadEntry } from '../../../types';
 import {
   SCROLL_UP_EPSILON_PX,
-  isWheelUpInsideContainer,
   useStickToBottomIfFollowing,
   watchStickOnResize,
 } from './useChatScrollFollowIntent';
+import { useActivityVisibilityGate } from './useActivityVisibilityGate';
+import { useUnreadDividerAnchor } from './useUnreadDividerAnchor';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export const FOLLOW_THRESHOLD = 60;
 
-const POINTER_MOVE_THROTTLE_MS = 2_000;
 /** 程序化停靠到未读分割线后的极短防误判窗口（防高 DPI 亚像素误差让异步 scroll 误触发看底已读）。 */
 const PROGRAMMATIC_ANCHOR_LOCK_MS = 120;
+
+interface ScrollFollowState {
+  lastBotId: string | null | undefined;
+  lastConversationId: string | null | undefined;
+  lastEntries: ThreadEntry[] | null;
+  lastUnreadHydrated: boolean;
+  following: boolean;
+  lastDistance: number;
+  /** 上一次程序化贴底后的 `scrollTop`：内容增长只抬高 `scrollHeight`，用户上滚会把它变小。 */
+  lastPinnedTop: number | undefined;
+  lastMarkdownReady: boolean;
+  initialPositioned: boolean;
+  awaitingSwitchLoad: boolean;
+  pendingAnchorPosition: boolean;
+  userInteractedInBot: boolean;
+  programmaticAnchorLockUntil: number;
+  entries: ThreadEntry[];
+  activeBotId: string | null;
+  unreadHydrated: boolean;
+  transcriptLoading: boolean;
+}
+
+function fieldRef<T extends object, K extends keyof T>(
+  box: MutableRefObject<T>,
+  key: K,
+): MutableRefObject<T[K]> {
+  return {
+    get current() {
+      return box.current[key];
+    },
+    set current(value: T[K]) {
+      box.current[key] = value;
+    },
+  };
+}
 
 /**
  * 聊天时间线滚动跟随、页内未读锚点与多端活跃度门控状态机。
@@ -47,10 +66,7 @@ const PROGRAMMATIC_ANCHOR_LOCK_MS = 120;
  * - 切入有未读的 Bot 或后台回来有新未读时，停在「以下为未读消息」分割线顶部（超一屏）或一屏内自动看完；
  * - 仅在「页面可见 + 窗口聚焦 + 非挂机 + 视口在底 + 完成初始定位 + 不在唤醒补拉保护窗 + 正文已追上服务端未读」时自动推进共享已读水线。
  *
- * **不吃 `liveState`**（T4）：以前整份 `liveState` 是入参、`partial` / `tools` 还在贴底 effect 的依赖里，
- * 于是每个流式 token 都把调用方 `ChatArea` 拉进重渲染才换得到一次贴底。现在贴底由两条命令式信号驱动
- * （`lib/streamStick.ts` 的「内容已提交」+ `ResizeObserver`，见 `stickToBottomIfFollowing`），
- * 跟手与否和父组件重不重画彻底解耦。
+ * **不吃 `liveState`**（T4）：贴底由命令式信号（`lib/streamStick.ts` + `ResizeObserver`）驱动，与父组件重画彻底解耦。
  */
 export function useChatScrollFollow(params: {
   entries: ThreadEntry[];
@@ -68,174 +84,27 @@ export function useChatScrollFollow(params: {
   } = params;
 
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
-  const [unreadAnchorSeq, setUnreadAnchorSeq] = useState<number | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const lastBotIdRef = useRef<string | null | undefined>(undefined);
-  const lastConversationIdRef = useRef<string | null | undefined>(undefined);
-  const lastEntriesRef = useRef<ThreadEntry[] | null>(null);
-  const lastMaxUnreadSeqRef = useRef(0);
-  const lastUnreadHydratedRef = useRef(unreadHydrated);
-  const followingRef = useRef(true);
-  const lastDistanceRef = useRef(Number.POSITIVE_INFINITY);
-  /** 上一次程序化贴底后的 `scrollTop`：内容增长只抬高 `scrollHeight`，用户上滚会把它变小。 */
-  const lastPinnedTopRef = useRef<number | undefined>(undefined);
-  const lastMarkdownReadyRef = useRef(markdownReady);
+  const confirmReadRef = useRef<(forceExplicit?: boolean) => void>(() => {});
+  const scrollRefs = useRef<ScrollFollowState>({
+    lastBotId: undefined, lastConversationId: undefined, lastEntries: null, lastUnreadHydrated: unreadHydrated,
+    following: true, lastDistance: Number.POSITIVE_INFINITY, lastPinnedTop: undefined, lastMarkdownReady: markdownReady,
+    initialPositioned: false, awaitingSwitchLoad: false, pendingAnchorPosition: false, userInteractedInBot: false,
+    programmaticAnchorLockUntil: 0, entries, activeBotId: activeBotId ?? null, unreadHydrated, transcriptLoading,
+  });
 
-  const initialPositionedRef = useRef(false);
-  const awaitingSwitchLoadRef = useRef(false);
-  const pendingAnchorPositionRef = useRef(false);
-  const userInteractedInBotRef = useRef(false);
-  const wasFollowingWhenHiddenRef = useRef(true);
-  const idleActiveRef = useRef(false);
-  const programmaticAnchorLockUntilRef = useRef(0);
-  const lastSelfConfirmedMarkRef = useRef(0);
+  scrollRefs.current.entries = entries;
+  scrollRefs.current.activeBotId = activeBotId ?? null;
+  scrollRefs.current.unreadHydrated = unreadHydrated;
+  scrollRefs.current.transcriptLoading = transcriptLoading;
 
-  const unreadAnchorSeqRef = useRef<number | null>(null);
-  const awayAnchorSeqRef = useRef<number | null>(null);
-  const scrollUpAnchorSeqRef = useRef<number | null>(null);
-  const resumeGraceRef = useRef<ResumeGraceWindow | null>(null);
-
-  const entriesRef = useRef(entries);
-  entriesRef.current = entries;
-  const activeBotIdRef = useRef<string | null>(activeBotId ?? null);
-  activeBotIdRef.current = activeBotId ?? null;
-  const unreadHydratedRef = useRef(unreadHydrated);
-  unreadHydratedRef.current = unreadHydrated;
-  const transcriptLoadingRef = useRef(transcriptLoading);
-  transcriptLoadingRef.current = transcriptLoading;
-
-  const visibleRef = useRef(typeof document === 'undefined' ? true : document.visibilityState === 'visible');
-  const focusedRef = useRef(typeof document === 'undefined' ? true : typeof document.hasFocus === 'function' ? document.hasFocus() : true);
-  const lastInteractionAtRef = useRef(Date.now());
-  const lastPointerMoveAtRef = useRef(0);
-  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const resumeGraceTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
-  const setAnchor = useCallback((next: number | null) => {
-    unreadAnchorSeqRef.current = next;
-    setUnreadAnchorSeq((prev) => (prev === next ? prev : next));
-  }, []);
-
-  const clearResumeGrace = useCallback(() => {
-    resumeGraceRef.current = null;
-    if (resumeGraceTimerRef.current) {
-      clearTimeout(resumeGraceTimerRef.current);
-      resumeGraceTimerRef.current = undefined;
-    }
-  }, []);
-
-  const syncAutoReadGate = useCallback((): boolean => {
-    const now = Date.now();
-    const botId = activeBotIdRef.current;
-    const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
-    const transcriptLagging = isTranscriptBehindUnread(
-      entriesRef.current,
-      serverLatestSeq,
-      transcriptLoadingRef.current,
-    );
-    const graceActive = isResumeGraceActive(resumeGraceRef.current, now, { transcriptLagging });
-    if (!graceActive && resumeGraceRef.current) {
-      clearResumeGrace();
-    }
-    const allowed =
-      unreadHydratedRef.current &&
-      canAutoMarkRead({
-        visible: visibleRef.current,
-        focused: focusedRef.current,
-        lastInteractionAt: lastInteractionAtRef.current,
-        now,
-        atBottom: followingRef.current,
-        initialized: initialPositionedRef.current,
-        resumeGraceActive: graceActive,
-        transcriptLagging,
-      });
-    setActiveBotAutoReadAllowed(allowed);
-    return allowed;
-  }, [clearResumeGrace]);
-
-  const armIdleTimer = useCallback(() => {
-    if (idleTimerRef.current) {
-      clearTimeout(idleTimerRef.current);
-      idleTimerRef.current = undefined;
-    }
-    if (typeof window === 'undefined' || !visibleRef.current) return;
-    idleTimerRef.current = setTimeout(() => {
-      idleTimerRef.current = undefined;
-      idleActiveRef.current = true;
-      const wasAutoReadAllowed = isActiveBotAutoReadAllowed();
-      setActiveBotAutoReadAllowed(false);
-      if (awayAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-        const botId = activeBotIdRef.current;
-        const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-        awayAnchorSeqRef.current = resolveAwayAnchorSeq({
-          currentMark,
-          prevMaxUnreadSeq: lastMaxUnreadSeqRef.current,
-          autoReadAllowed: wasAutoReadAllowed,
-        });
-      }
-    }, USER_IDLE_TIMEOUT_MS);
-  }, []);
-
-  const confirmReadIfAllowed = useCallback(
-    (forceExplicit = false) => {
-      const botId = activeBotIdRef.current;
-      if (!botId) return;
-      const serverLatestSeq = store.get().unread.rows[botId]?.latestSeq ?? 0;
-      const confirmableSeq = resolveConfirmableReadSeq(entriesRef.current, serverLatestSeq);
-      if (forceExplicit) {
-        idleActiveRef.current = false;
-        lastInteractionAtRef.current = Date.now();
-        armIdleTimer();
-        if (confirmableSeq > 0) {
-          const confirmed = markActiveBotRead(confirmableSeq);
-          if (typeof confirmed === 'number') {
-            lastSelfConfirmedMarkRef.current = Math.max(lastSelfConfirmedMarkRef.current, confirmed);
-          }
-        }
-        syncAutoReadGate();
-        return;
-      }
-      if (syncAutoReadGate() && confirmableSeq > 0) {
-        const confirmed = markActiveBotRead(confirmableSeq);
-        if (typeof confirmed === 'number') {
-          lastSelfConfirmedMarkRef.current = Math.max(lastSelfConfirmedMarkRef.current, confirmed);
-        }
-      }
-    },
-    [armIdleTimer, syncAutoReadGate],
-  );
-
-  const armResumeGrace = useCallback(
-    (anchorSeq: number, allowAutoPosition: boolean) => {
-      clearResumeGrace();
-      resumeGraceRef.current = {
-        anchorSeq,
-        until: Date.now() + RESUME_CATCHUP_GRACE_MS,
-        allowAutoPosition,
-      };
-      setActiveBotAutoReadAllowed(false);
-      if (typeof window === 'undefined') return;
-      resumeGraceTimerRef.current = setTimeout(() => {
-        resumeGraceTimerRef.current = undefined;
-        const botId = activeBotIdRef.current;
-        const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
-        if (isTranscriptBehindUnread(entriesRef.current, serverLatestSeq, transcriptLoadingRef.current)) {
-          // 正文补拉尚未追上服务端最新未读序号：保留保护窗直到 entries 补拉落地（#467）。
-          return;
-        }
-        resumeGraceRef.current = null;
-        if (visibleRef.current && followingRef.current && initialPositionedRef.current) {
-          confirmReadIfAllowed(false);
-        }
-      }, RESUME_CATCHUP_GRACE_MS);
-    },
-    [clearResumeGrace, confirmReadIfAllowed],
-  );
+  const anchor = useUnreadDividerAnchor({ entries, activeReadMark, activeBotUnreadCount });
+  const { unreadAnchorSeq, anchorRefs, setAnchor, clearLocalAnchors, captureScrollUpAnchor, resetForBotSwitch, unreadCount, hasPendingUnreadDelta } = anchor;
 
   const scrollToBottom = useCallback(() => {
-    followingRef.current = true;
+    scrollRefs.current.following = true;
     setShowScrollToBottom(false);
     const container = scrollContainerRef.current;
     if (!container) {
@@ -243,8 +112,8 @@ export function useChatScrollFollow(params: {
       return;
     }
     container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
-    lastDistanceRef.current = 0;
-    lastPinnedTopRef.current = container.scrollTop;
+    scrollRefs.current.lastDistance = 0;
+    scrollRefs.current.lastPinnedTop = container.scrollTop;
   }, []);
 
   const positionToDividerOrBottom = useCallback(
@@ -263,340 +132,151 @@ export function useChatScrollFollow(params: {
         followThreshold: FOLLOW_THRESHOLD,
       });
       if (plan.mode === 'anchor') {
-        followingRef.current = false;
+        scrollRefs.current.following = false;
         setShowScrollToBottom(true);
         setActiveBotAutoReadAllowed(false);
-        lastPinnedTopRef.current = undefined;
-        programmaticAnchorLockUntilRef.current = Date.now() + PROGRAMMATIC_ANCHOR_LOCK_MS;
+        scrollRefs.current.lastPinnedTop = undefined;
+        scrollRefs.current.programmaticAnchorLockUntil = Date.now() + PROGRAMMATIC_ANCHOR_LOCK_MS;
         container.scrollTo({ top: plan.targetTop, behavior: 'auto' });
-        lastDistanceRef.current = container.scrollHeight - container.scrollTop - container.clientHeight;
+        scrollRefs.current.lastDistance = container.scrollHeight - container.scrollTop - container.clientHeight;
         return true;
       }
       // 一屏内即可完整看完未读：自然贴底（保留分割线不卸载，避免高度跳动）并按门控确认已读。
       scrollToBottom();
       if (shouldConfirmRead) {
-        confirmReadIfAllowed(false);
+        confirmReadRef.current(false);
       }
       return true;
     },
-    [confirmReadIfAllowed, scrollToBottom],
+    [scrollToBottom],
   );
 
   const detachAutoFollow = useCallback(() => {
-    userInteractedInBotRef.current = true;
-    followingRef.current = false;
+    scrollRefs.current.userInteractedInBot = true;
+    scrollRefs.current.following = false;
     setShowScrollToBottom(true);
     setActiveBotAutoReadAllowed(false);
-    if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-      scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
-    }
-  }, []);
+    captureScrollUpAnchor();
+  }, [captureScrollUpAnchor]);
+
+  const gate = useActivityVisibilityGate({
+    followThreshold: FOLLOW_THRESHOLD,
+    scrollContainerRef,
+    scrollStateRef: scrollRefs,
+    anchorRefs,
+    setAnchor,
+    setShowScrollToBottom,
+    detachAutoFollow,
+    positionToDividerOrBottom,
+    confirmReadRef,
+  });
+  const { gateRefs, clearResumeGrace, confirmReadIfAllowed, handleResumeGraceOnEntries, handleFreezeAutoScroll } = gate;
 
   const handleScroll = useCallback(() => {
     const container = scrollContainerRef.current;
+    const s = scrollRefs.current;
     if (!container) return;
-    if (!initialPositionedRef.current || awaitingSwitchLoadRef.current || transcriptLoadingRef.current) return;
+    if (!s.initialPositioned || s.awaitingSwitchLoad || s.transcriptLoading) return;
     const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-    const prevDistance = lastDistanceRef.current;
-    lastDistanceRef.current = distance;
+    const prevDistance = s.lastDistance;
+    s.lastDistance = distance;
 
-    if (Date.now() < programmaticAnchorLockUntilRef.current) {
+    if (Date.now() < s.programmaticAnchorLockUntil) {
       return;
     }
 
     // 用户开始手动滚动阅读：禁止后续唤醒补拉窗口突然把视口拉回分割线顶部。
-    if (resumeGraceRef.current && Math.abs(distance - prevDistance) > 2) {
-      resumeGraceRef.current = { ...resumeGraceRef.current, allowAutoPosition: false };
+    if (gateRefs.current.resumeGrace && Math.abs(distance - prevDistance) > 2) {
+      gateRefs.current.resumeGrace = { ...gateRefs.current.resumeGrace, allowAutoPosition: false };
     }
 
     if (distance < FOLLOW_THRESHOLD) {
-      // 仍在阈值内：保持跟随、不显示回到底部。轻拨滚轮留下的位移交给这里按实际距离判定，
-      // 只有真正离开 FOLLOW_THRESHOLD 才脱离（见下方分支）。
-      const wasFollowing = followingRef.current;
-      followingRef.current = true;
+      // 仍在阈值内：保持跟随、不显示回到底部。轻拨滚轮留下的位移交给这里按实际距离判定。
+      const wasFollowing = s.following;
+      s.following = true;
       setShowScrollToBottom(false);
-      scrollUpAnchorSeqRef.current = null;
-      awayAnchorSeqRef.current = null;
-      if (!wasFollowing || lastPinnedTopRef.current === undefined || container.scrollTop > lastPinnedTopRef.current) {
-        lastPinnedTopRef.current = container.scrollTop;
+      clearLocalAnchors();
+      if (!wasFollowing || s.lastPinnedTop === undefined || container.scrollTop > s.lastPinnedTop) {
+        s.lastPinnedTop = container.scrollTop;
       }
       if (!wasFollowing) {
         clearResumeGrace();
       }
-      if (visibleRef.current && initialPositionedRef.current) {
+      if (gateRefs.current.visible && s.initialPositioned) {
         // 只有从脱离态主动滚回底部才视为显式交互确认；原本就贴底的程序化滚动仍受门控约束。
         confirmReadIfAllowed(!wasFollowing);
       }
       return;
     }
     if (distance > prevDistance) {
-      const pinnedTop = lastPinnedTopRef.current;
-      if (followingRef.current && pinnedTop !== undefined && container.scrollTop >= pinnedTop - SCROLL_UP_EPSILON_PX) {
+      const pinnedTop = s.lastPinnedTop;
+      if (s.following && pinnedTop !== undefined && container.scrollTop >= pinnedTop - SCROLL_UP_EPSILON_PX) {
         return;
       }
       // 已离开阈值且仍在继续远离底部：此时才脱离跟随并显示回到底部。
-      userInteractedInBotRef.current = true;
-      followingRef.current = false;
+      s.userInteractedInBot = true;
+      s.following = false;
       setShowScrollToBottom(true);
       setActiveBotAutoReadAllowed(false);
-      if (scrollUpAnchorSeqRef.current === null && unreadAnchorSeqRef.current === null) {
-        scrollUpAnchorSeqRef.current = lastMaxUnreadSeqRef.current;
-      }
+      captureScrollUpAnchor();
     }
-  }, [clearResumeGrace, confirmReadIfAllowed]);
+  }, [captureScrollUpAnchor, clearLocalAnchors, clearResumeGrace, confirmReadIfAllowed, gateRefs]);
 
   const handleScrollToBottomClick = useCallback(() => {
-    userInteractedInBotRef.current = true;
-    scrollUpAnchorSeqRef.current = null;
-    awayAnchorSeqRef.current = null;
+    scrollRefs.current.userInteractedInBot = true;
+    clearLocalAnchors();
     clearResumeGrace();
     scrollToBottom();
     confirmReadIfAllowed(true);
-  }, [clearResumeGrace, confirmReadIfAllowed, scrollToBottom]);
+  }, [clearLocalAnchors, clearResumeGrace, confirmReadIfAllowed, scrollToBottom]);
 
   const snapToBottomForSend = useCallback(() => {
-    userInteractedInBotRef.current = true;
-    scrollUpAnchorSeqRef.current = null;
-    awayAnchorSeqRef.current = null;
+    scrollRefs.current.userInteractedInBot = true;
+    clearLocalAnchors();
     clearResumeGrace();
     setAnchor(null);
     scrollToBottom();
     confirmReadIfAllowed(true);
-  }, [clearResumeGrace, confirmReadIfAllowed, scrollToBottom, setAnchor]);
-
-  // 另一台设备通过 SSE `read` 推进已读水线时，清除或前移本端残留的未读分割线（不抢滚动条）。
-  useEffect(() => {
-    const nextAnchor = resolveRemoteReadDividerAnchor({
-      currentAnchorSeq: unreadAnchorSeqRef.current,
-      activeReadMark,
-      lastSelfConfirmedMark: lastSelfConfirmedMarkRef.current,
-      maxUnreadSeq: lastMaxUnreadSeqRef.current,
-    });
-    if (nextAnchor !== unreadAnchorSeqRef.current) {
-      setAnchor(nextAnchor);
-    }
-  }, [activeReadMark, setAnchor]);
-
-  // 页面可见性、窗口焦点与真人交互活跃度监听（多端防乱核心）。
-  useEffect(() => {
-    if (typeof document === 'undefined' || typeof window === 'undefined') return;
-
-    visibleRef.current = document.visibilityState === 'visible';
-    focusedRef.current = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-    idleActiveRef.current = false;
-    lastInteractionAtRef.current = Date.now();
-    armIdleTimer();
-
-    const handleUserActivity = () => {
-      const now = Date.now();
-      const wasIdle = idleActiveRef.current || isUserIdle(lastInteractionAtRef.current, now);
-      idleActiveRef.current = false;
-      lastInteractionAtRef.current = now;
-      armIdleTimer();
-
-      if (!visibleRef.current || !initialPositionedRef.current) return;
-      const container = scrollContainerRef.current;
-      const distance = container ? container.scrollHeight - container.scrollTop - container.clientHeight : 0;
-
-      if (wasIdle) {
-        if (distance >= FOLLOW_THRESHOLD) {
-          followingRef.current = false;
-          setShowScrollToBottom(true);
-          setActiveBotAutoReadAllowed(false);
-          return;
-        }
-        awayAnchorSeqRef.current = null;
-        if (followingRef.current) {
-          confirmReadIfAllowed(false);
-        }
-        return;
-      }
-
-      if (followingRef.current && distance < FOLLOW_THRESHOLD) {
-        awayAnchorSeqRef.current = null;
-        if (focusedRef.current && !isActiveBotAutoReadAllowed()) {
-          confirmReadIfAllowed(false);
-        }
-      }
-    };
-
-    const onPointerMove = () => {
-      const now = Date.now();
-      if (now - lastPointerMoveAtRef.current < POINTER_MOVE_THROTTLE_MS) return;
-      lastPointerMoveAtRef.current = now;
-      handleUserActivity();
-    };
-
-    // 滚轮向上是明确的「我要看历史」意图：单次 |deltaY| 达到阈值才立即脱离跟底，不等 scroll 事件与流式贴底抢时序；
-    // 轻拨（|deltaY| < FOLLOW_THRESHOLD）交给随后的 scroll 事件按实际距离判定，避免把轻微上拨误判成翻历史。
-    const onWheelIntent = (event: WheelEvent) => {
-      if (Math.abs(event.deltaY) < FOLLOW_THRESHOLD) return;
-      if (isWheelUpInsideContainer(event, scrollContainerRef.current)) detachAutoFollow();
-    };
-
-    const onFocus = () => {
-      focusedRef.current = true;
-      handleUserActivity();
-    };
-
-    const onBlur = () => {
-      focusedRef.current = false;
-      setActiveBotAutoReadAllowed(false);
-    };
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        visibleRef.current = false;
-        wasFollowingWhenHiddenRef.current = followingRef.current;
-        if (idleTimerRef.current) {
-          clearTimeout(idleTimerRef.current);
-          idleTimerRef.current = undefined;
-        }
-        const wasAutoReadAllowed = isActiveBotAutoReadAllowed();
-        clearResumeGrace();
-        setActiveBotAutoReadAllowed(false);
-        if (unreadAnchorSeqRef.current === null && awayAnchorSeqRef.current === null) {
-          const botId = activeBotIdRef.current;
-          const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-          awayAnchorSeqRef.current = resolveAwayAnchorSeq({
-            currentMark,
-            prevMaxUnreadSeq: lastMaxUnreadSeqRef.current,
-            autoReadAllowed: wasAutoReadAllowed,
-          });
-        }
-        return;
-      }
-
-      visibleRef.current = true;
-      focusedRef.current = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
-      idleActiveRef.current = false;
-      lastInteractionAtRef.current = Date.now();
-      armIdleTimer();
-
-      const botId = activeBotIdRef.current;
-      const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-      const awayAnchor = awayAnchorSeqRef.current;
-      const effectiveAnchor =
-        awayAnchor !== null
-          ? Math.max(awayAnchor, currentMark ?? 0)
-          : typeof currentMark === 'number'
-            ? currentMark
-            : null;
-      awayAnchorSeqRef.current = null;
-
-      const allowAutoPosition = wasFollowingWhenHiddenRef.current;
-      const maxSeq = lastMaxUnreadSeqRef.current;
-
-      // 另一端已把全部未读看完：清掉后台期间挂出的过期红线，不重复打扰。
-      if (typeof currentMark === 'number' && currentMark >= maxSeq && unreadAnchorSeqRef.current !== null) {
-        setAnchor(null);
-      }
-
-      if (effectiveAnchor !== null) {
-        // 无论是否已收到后台消息，先挂补拉保护窗：禁止 `/api/unread` 在 `catchUpTranscript` 到达前提前标已读。
-        armResumeGrace(effectiveAnchor, allowAutoPosition);
-      }
-
-      if (effectiveAnchor !== null && maxSeq > effectiveAnchor) {
-        if (!allowAutoPosition) {
-          // 离开前用户正在上滑翻看历史：只补挂未读分割线，绝不抢滚动条回底部。
-          if (unreadAnchorSeqRef.current === null) {
-            setAnchor(effectiveAnchor);
-          }
-          return;
-        }
-        // 离开前在底部且后台 SSE 已送达新回复：立刻按分割线定位并结束补拉窗。
-        clearResumeGrace();
-        if (unreadAnchorSeqRef.current === effectiveAnchor) {
-          positionToDividerOrBottom(true);
-        } else {
-          pendingAnchorPositionRef.current = true;
-          setAnchor(effectiveAnchor);
-        }
-        return;
-      }
-
-      // 暂无落库新消息（可能在流式输出中或等待 `catchUpTranscript`）：超一屏则脱离跟底，绝不抢底。
-      const container = scrollContainerRef.current;
-      if (container) {
-        const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-        if (distance >= FOLLOW_THRESHOLD) {
-          followingRef.current = false;
-          setShowScrollToBottom(true);
-          setActiveBotAutoReadAllowed(false);
-        }
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', onFocus);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('pointerdown', handleUserActivity, { passive: true });
-    window.addEventListener('pointermove', onPointerMove, { passive: true });
-    window.addEventListener('keydown', handleUserActivity);
-    window.addEventListener('wheel', handleUserActivity, { passive: true });
-    window.addEventListener('wheel', onWheelIntent, { passive: true });
-    window.addEventListener('touchstart', handleUserActivity, { passive: true });
-
-    return () => {
-      if (idleTimerRef.current) {
-        clearTimeout(idleTimerRef.current);
-        idleTimerRef.current = undefined;
-      }
-      clearResumeGrace();
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', onFocus);
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('pointerdown', handleUserActivity);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('keydown', handleUserActivity);
-      window.removeEventListener('wheel', handleUserActivity);
-      window.removeEventListener('wheel', onWheelIntent);
-      window.removeEventListener('touchstart', handleUserActivity);
-      // fail-closed：聊天视图卸载后不允许其它后台路径误把当前 Bot 标为已读。
-      setActiveBotAutoReadAllowed(false);
-    };
-  }, [armIdleTimer, armResumeGrace, clearResumeGrace, confirmReadIfAllowed, detachAutoFollow, positionToDividerOrBottom, setAnchor]);
+  }, [clearLocalAnchors, clearResumeGrace, confirmReadIfAllowed, scrollToBottom, setAnchor]);
 
   useIsomorphicLayoutEffect(() => {
+    const s = scrollRefs.current;
+    const a = anchorRefs.current;
+    const g = gateRefs.current;
     const botId = activeBotId ?? null;
-    const firstMount = lastBotIdRef.current === undefined;
-    const botChanged = lastBotIdRef.current !== botId;
-    const prevConversationId = lastConversationIdRef.current;
-    const entriesChanged = lastEntriesRef.current !== entries;
-    const prevMaxUnreadSeq = lastMaxUnreadSeqRef.current;
+    const firstMount = s.lastBotId === undefined;
+    const botChanged = s.lastBotId !== botId;
+    const prevConversationId = s.lastConversationId;
+    const entriesChanged = s.lastEntries !== entries;
+    const prevMaxUnreadSeq = a.lastMaxUnreadSeq;
     const currentMaxUnreadSeq = entriesChanged ? maxUnreadEntrySeq(entries) : prevMaxUnreadSeq;
-    const unreadJustHydrated = unreadHydrated && !lastUnreadHydratedRef.current;
+    const unreadJustHydrated = unreadHydrated && !s.lastUnreadHydrated;
 
-    lastBotIdRef.current = botId;
-    lastConversationIdRef.current = conversationId;
-    lastEntriesRef.current = entries;
-    lastMaxUnreadSeqRef.current = currentMaxUnreadSeq;
-    lastUnreadHydratedRef.current = unreadHydrated;
+    s.lastBotId = botId;
+    s.lastConversationId = conversationId;
+    s.lastEntries = entries;
+    a.lastMaxUnreadSeq = currentMaxUnreadSeq;
+    s.lastUnreadHydrated = unreadHydrated;
 
     // 库刚到 = 列表刚刚一次性挂载（之前一直是加载骨架）：按未读锚点或瞬时贴底，不等下一次 entries 变化。
-    const markdownJustReady = markdownReady && !lastMarkdownReadyRef.current;
-    lastMarkdownReadyRef.current = markdownReady;
+    const markdownJustReady = markdownReady && !s.lastMarkdownReady;
+    s.lastMarkdownReady = markdownReady;
 
     if (firstMount || botChanged) {
       setActiveBotAutoReadAllowed(false);
-      initialPositionedRef.current = false;
-      pendingAnchorPositionRef.current = false;
-      awayAnchorSeqRef.current = null;
-      scrollUpAnchorSeqRef.current = null;
-      userInteractedInBotRef.current = false;
-      wasFollowingWhenHiddenRef.current = true;
-      lastSelfConfirmedMarkRef.current = 0;
-      lastPinnedTopRef.current = undefined;
-      lastDistanceRef.current = Number.POSITIVE_INFINITY;
+      s.initialPositioned = false;
+      s.pendingAnchorPosition = false;
+      s.userInteractedInBot = false;
+      g.wasFollowingWhenHidden = true;
+      s.lastPinnedTop = undefined;
+      s.lastDistance = Number.POSITIVE_INFINITY;
       clearResumeGrace();
-      followingRef.current = true;
+      s.following = true;
       setShowScrollToBottom(false);
 
       const enteredMark = botId ? store.get().unread.marks[botId] : undefined;
       const nextAnchor = typeof enteredMark === 'number' && Number.isFinite(enteredMark) ? enteredMark : null;
-      const anchorChanged = nextAnchor !== unreadAnchorSeqRef.current;
-      setAnchor(nextAnchor);
+      const anchorChanged = resetForBotSwitch(nextAnchor);
 
       // 切 Bot 首帧子组件 effect 早于父组件 `loadConversation`：包含从空/报错 Bot（`conversationId === null`）切出的场景。
       const stalePrevBot = isStaleBotSwitchFrame({
@@ -607,54 +287,54 @@ export function useChatScrollFollow(params: {
         prevConversationId,
         entriesChanged,
       });
-      awaitingSwitchLoadRef.current = stalePrevBot;
+      s.awaitingSwitchLoad = stalePrevBot;
       if (stalePrevBot || transcriptLoading || !markdownReady || anchorChanged) {
         return;
       }
     }
 
     if (transcriptLoading) {
-      awaitingSwitchLoadRef.current = false;
-      initialPositionedRef.current = false;
-      lastPinnedTopRef.current = undefined;
-      lastDistanceRef.current = Number.POSITIVE_INFINITY;
+      s.awaitingSwitchLoad = false;
+      s.initialPositioned = false;
+      s.lastPinnedTop = undefined;
+      s.lastDistance = Number.POSITIVE_INFINITY;
       setActiveBotAutoReadAllowed(false);
       return;
     }
 
-    if (awaitingSwitchLoadRef.current) {
+    if (s.awaitingSwitchLoad) {
       if (conversationId === prevConversationId && !entriesChanged) {
         return;
       }
-      awaitingSwitchLoadRef.current = false;
+      s.awaitingSwitchLoad = false;
     }
 
     if ((botId && !conversationId) || !markdownReady) {
       return;
     }
 
-    if (!initialPositionedRef.current) {
+    if (!s.initialPositioned) {
       // 冷启动在 `!markdownReady` 或 `transcriptLoading` 期间水合到的服务端水线，在这里补读一次避免丢锚。
       const latestMark = botId ? store.get().unread.marks[botId] : undefined;
       if (
         typeof latestMark === 'number' &&
         Number.isFinite(latestMark) &&
-        latestMark !== unreadAnchorSeqRef.current &&
+        latestMark !== a.unreadAnchorSeq &&
         currentMaxUnreadSeq > latestMark
       ) {
         setAnchor(latestMark);
         return;
       }
-      initialPositionedRef.current = true;
+      s.initialPositioned = true;
       if (positionToDividerOrBottom(true)) {
         return;
       }
       const waitingUnreadDelta =
-        unreadAnchorSeqRef.current !== null &&
-        (store.get().unread.rows[botId ?? '']?.latestSeq ?? 0) > unreadAnchorSeqRef.current &&
+        a.unreadAnchorSeq !== null &&
+        (store.get().unread.rows[botId ?? '']?.latestSeq ?? 0) > a.unreadAnchorSeq &&
         hasPendingUnreadDelta(botId, entries);
       if (waitingUnreadDelta) {
-        pendingAnchorPositionRef.current = true;
+        s.pendingAnchorPosition = true;
       } else {
         setAnchor(null);
       }
@@ -667,103 +347,48 @@ export function useChatScrollFollow(params: {
     if (unreadJustHydrated && botId) {
       const serverMark = store.get().unread.marks[botId];
       if (
-        !userInteractedInBotRef.current &&
+        !s.userInteractedInBot &&
         typeof serverMark === 'number' &&
         Number.isFinite(serverMark) &&
         currentMaxUnreadSeq > serverMark
       ) {
-        if (unreadAnchorSeqRef.current === serverMark) {
+        if (a.unreadAnchorSeq === serverMark) {
           positionToDividerOrBottom(true);
         } else {
-          pendingAnchorPositionRef.current = true;
+          s.pendingAnchorPosition = true;
           setAnchor(serverMark);
         }
         return;
       }
-      if (followingRef.current) {
+      if (s.following) {
         confirmReadIfAllowed(false);
       }
     }
 
-    if (pendingAnchorPositionRef.current) {
-      if (userInteractedInBotRef.current) {
-        pendingAnchorPositionRef.current = false;
+    if (s.pendingAnchorPosition) {
+      if (s.userInteractedInBot) {
+        s.pendingAnchorPosition = false;
       } else if (positionToDividerOrBottom(true)) {
-        pendingAnchorPositionRef.current = false;
+        s.pendingAnchorPosition = false;
         return;
       } else if (!hasPendingUnreadDelta(botId, entries)) {
-        pendingAnchorPositionRef.current = false;
+        s.pendingAnchorPosition = false;
       }
     }
 
-    const grace = resumeGraceRef.current;
-    if (grace) {
-      const serverLatestSeq = botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0;
-      const transcriptLagging = isTranscriptBehindUnread(entries, serverLatestSeq, transcriptLoading);
-      if (!isResumeGraceActive(grace, Date.now(), { transcriptLagging })) {
-        clearResumeGrace();
-      } else if (entriesChanged && currentMaxUnreadSeq > grace.anchorSeq) {
-        const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-        const effectiveAnchor = Math.max(grace.anchorSeq, currentMark ?? 0);
-        const allowAutoPosition = grace.allowAutoPosition;
-        clearResumeGrace();
-        if (currentMaxUnreadSeq > effectiveAnchor) {
-          followingRef.current = false;
-          setShowScrollToBottom(true);
-          setActiveBotAutoReadAllowed(false);
-          if (!allowAutoPosition) {
-            if (unreadAnchorSeqRef.current === null) {
-              setAnchor(effectiveAnchor);
-            }
-            return;
-          }
-          if (unreadAnchorSeqRef.current === effectiveAnchor) {
-            positionToDividerOrBottom(true);
-          } else {
-            pendingAnchorPositionRef.current = true;
-            setAnchor(effectiveAnchor);
-          }
-          return;
-        }
-      }
-    }
-
-    if (
-      shouldFreezeAutoScroll({
-        visible: visibleRef.current,
-        lastInteractionAt: lastInteractionAtRef.current,
-        now: Date.now(),
-      })
-    ) {
-      const wasAutoReadAllowed = isActiveBotAutoReadAllowed();
-      setActiveBotAutoReadAllowed(false);
-      if (awayAnchorSeqRef.current === null) {
-        const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-        awayAnchorSeqRef.current = resolveAwayAnchorSeq({
-          currentMark,
-          prevMaxUnreadSeq,
-          autoReadAllowed: wasAutoReadAllowed,
-        });
-      }
-      if (entriesChanged && currentMaxUnreadSeq > awayAnchorSeqRef.current && unreadAnchorSeqRef.current === null) {
-        setAnchor(awayAnchorSeqRef.current);
-      }
-      const container = scrollContainerRef.current;
-      if (container) {
-        const distance = container.scrollHeight - container.scrollTop - container.clientHeight;
-        if (distance >= FOLLOW_THRESHOLD) {
-          followingRef.current = false;
-          setShowScrollToBottom(true);
-        }
-      }
+    if (handleResumeGraceOnEntries(botId, entries, entriesChanged, currentMaxUnreadSeq, transcriptLoading)) {
       return;
     }
 
-    if (!followingRef.current) {
+    if (handleFreezeAutoScroll(botId, entriesChanged, prevMaxUnreadSeq, currentMaxUnreadSeq)) {
+      return;
+    }
+
+    if (!s.following) {
       setActiveBotAutoReadAllowed(false);
-      if (entriesChanged && currentMaxUnreadSeq > prevMaxUnreadSeq && unreadAnchorSeqRef.current === null) {
+      if (entriesChanged && currentMaxUnreadSeq > prevMaxUnreadSeq && a.unreadAnchorSeq === null) {
         const currentMark = botId ? store.get().unread.marks[botId] : undefined;
-        const anchorBase = scrollUpAnchorSeqRef.current ?? currentMark ?? prevMaxUnreadSeq;
+        const anchorBase = a.scrollUpAnchorSeq ?? currentMark ?? prevMaxUnreadSeq;
         if (currentMaxUnreadSeq > anchorBase) {
           setAnchor(anchorBase);
         }
@@ -771,31 +396,35 @@ export function useChatScrollFollow(params: {
       return;
     }
 
-    if (markdownJustReady || followingRef.current) {
+    if (markdownJustReady || s.following) {
       scrollToBottom();
-      // 流式 token 期间避免每次 partial 都重扫 entries 与分配整张 unread 表（token 帧现在连这个 effect 都进不来，
-      // 见文件头；这条判断留在这里是因为 `entries` / 库就绪 / 门控仍会在同一轮里一起变）。
       if (entriesChanged || markdownJustReady || !isActiveBotAutoReadAllowed()) {
         confirmReadIfAllowed(false);
       }
     }
-  }, [entries, scrollToBottom, positionToDividerOrBottom, confirmReadIfAllowed, clearResumeGrace, setAnchor, transcriptLoading, conversationId, unreadHydrated, unreadAnchorSeq, activeBotId, markdownReady]);
+  }, [entries, scrollToBottom, positionToDividerOrBottom, confirmReadIfAllowed, clearResumeGrace, handleResumeGraceOnEntries, handleFreezeAutoScroll, setAnchor, resetForBotSwitch, hasPendingUnreadDelta, anchorRefs, gateRefs, transcriptLoading, conversationId, unreadHydrated, unreadAnchorSeq, activeBotId, markdownReady]);
+
+  const intentRefs = useMemo(
+    () => ({
+      followingRef: fieldRef(scrollRefs, 'following'), initialPositionedRef: fieldRef(scrollRefs, 'initialPositioned'),
+      awaitingSwitchLoadRef: fieldRef(scrollRefs, 'awaitingSwitchLoad'), transcriptLoadingRef: fieldRef(scrollRefs, 'transcriptLoading'),
+      visibleRef: fieldRef(gateRefs, 'visible'), lastInteractionAtRef: fieldRef(gateRefs, 'lastInteractionAt'),
+      lastDistanceRef: fieldRef(scrollRefs, 'lastDistance'), lastPinnedTopRef: fieldRef(scrollRefs, 'lastPinnedTop'),
+      scrollUpAnchorSeqRef: fieldRef(anchorRefs, 'scrollUpAnchorSeq'), unreadAnchorSeqRef: fieldRef(anchorRefs, 'unreadAnchorSeq'),
+      lastMaxUnreadSeqRef: fieldRef(anchorRefs, 'lastMaxUnreadSeq'),
+    }),
+    [anchorRefs, gateRefs],
+  );
 
   /** 跟手贴底的冻结窗口与上滚意图判定见 `useChatScrollFollowIntent`（T4 / #767）。 */
   const stickToBottomIfFollowing = useStickToBottomIfFollowing({
-    followingRef, initialPositionedRef, awaitingSwitchLoadRef, transcriptLoadingRef,
-    scrollContainerRef, visibleRef, lastInteractionAtRef, lastDistanceRef, lastPinnedTopRef,
-    scrollUpAnchorSeqRef, unreadAnchorSeqRef, lastMaxUnreadSeqRef, followThreshold: FOLLOW_THRESHOLD,
-    detachAutoFollow, scrollToBottom,
+    ...intentRefs,
+    scrollContainerRef,
+    followThreshold: FOLLOW_THRESHOLD,
+    detachAutoFollow,
+    scrollToBottom,
   });
 
-  /**
-   * 流式内容长高的两条信号（都不会把 `ChatArea` 拉进渲染）：
-   *
-   * 1. {@link subscribeStreamContentChanged}：`LiveStreamBubble` 在 `useLayoutEffect` 里发的 ——
-   *    **本帧绘制之前**，所以滚动条在用户看到那一帧时就已经到底了，没有「先露一截再跳」。
-   * 2. `watchStickOnResize`：与上面互补的 `ResizeObserver` 兜底，详见该函数注释。
-   */
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
     const unsubscribe = subscribeStreamContentChanged(() => stickToBottomIfFollowing());
@@ -806,23 +435,12 @@ export function useChatScrollFollow(params: {
     };
   }, [stickToBottomIfFollowing]);
 
-  const unreadCount = useMemo(
-    () => countUnreadEntries(entries, activeReadMark, activeBotUnreadCount),
-    [entries, activeReadMark, activeBotUnreadCount],
-  );
-
-  const hasPendingUnreadDelta = useCallback(
-    (botId: string | null, list: ThreadEntry[]) =>
-      isTranscriptBehindUnread(list, botId ? (store.get().unread.rows[botId]?.latestSeq ?? 0) : 0, false),
-    [],
-  );
-
   const canAutoLoadEarlier = useCallback(
     () =>
-      initialPositionedRef.current &&
-      !awaitingSwitchLoadRef.current &&
-      !transcriptLoadingRef.current &&
-      Date.now() >= programmaticAnchorLockUntilRef.current,
+      scrollRefs.current.initialPositioned &&
+      !scrollRefs.current.awaitingSwitchLoad &&
+      !scrollRefs.current.transcriptLoading &&
+      Date.now() >= scrollRefs.current.programmaticAnchorLockUntil,
     [],
   );
 

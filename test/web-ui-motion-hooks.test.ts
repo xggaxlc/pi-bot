@@ -254,12 +254,13 @@ test('motion/react 组件：ChatMotionButton / ChatMotionBox 三档与退场时�
   }
 });
 
-test('ChatArea / Composer / Sidebar 源文件已挂上目标根钩子且行数未超基线', () => {
+test('ChatArea / ChatViewport / Composer / Sidebar 源文件已挂上目标根钩子且行数未超基线', () => {
   const chatArea = readWebSource('features/chat/ChatArea.tsx');
-  assert.ok(chatArea.includes('data-chat-scroll=""'));
-  assert.ok(chatArea.includes('data-chat-stream=""'));
-  assert.ok(chatArea.split('\n').length <= 951, 'ChatArea.tsx 不得超过 950 行基线');
-  assert.ok(chatArea.includes('ChatMotionButton'));
+  const chatViewport = readWebSource('features/chat/area/ChatViewport.tsx');
+  assert.ok(chatViewport.includes('data-chat-scroll=""'));
+  assert.ok(chatViewport.includes('data-chat-stream=""'));
+  assert.ok(chatArea.split('\n').length <= 550, 'ChatArea.tsx 拆解后不得超过 550 行');
+  assert.ok(chatViewport.includes('ChatMotionButton'));
 
   const composer = readWebSource('features/chat/Composer.tsx');
   assert.ok(composer.includes('data-composer-box=""'));

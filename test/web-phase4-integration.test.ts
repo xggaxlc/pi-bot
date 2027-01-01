@@ -156,9 +156,10 @@ test('App.tsx 与 ChatArea.tsx 接线完整：Warm Neutral 外壳、CommandPalet
   assert.match(appSource, /<ChatArea[\s\S]*onOpenSettings=\{handleOpenSettings\}/);
 
   const chatAreaSource = readWebSource('features/chat/ChatArea.tsx');
+  const composerDockSource = readWebSource('features/chat/area/ChatComposerDock.tsx');
   assert.match(chatAreaSource, /useVisualViewport/);
   assert.match(chatAreaSource, /onSlashNewTopic=/);
   assert.match(chatAreaSource, /onSlashStopAll=/);
   assert.match(chatAreaSource, /onSlashSchedule=/);
-  assert.match(chatAreaSource, /onSlashSettings=/);
+  assert.match(composerDockSource, /onSlashSettings=/);
 });

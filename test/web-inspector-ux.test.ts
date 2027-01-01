@@ -224,7 +224,7 @@ test('4. 内核 perf-metrics 客户端插件与 index.css 保持 1 排 3 列与�
   assert.ok(pluginSrc.includes('runtime-metric-label-short'));
   assert.ok(pluginSrc.includes('data-span-full='));
   assert.ok(pluginSrc.includes('spanFullOnTwoCol'));
-  const indexCss = readWebSource('index.css');
+  const indexCss = readWebSource('styles/forms.css');
   assert.match(
     indexCss,
     /\.runtime-metrics-grid\[data-cols="2"\]\s*>\s*\[data-span-full="true"\]\s*\{\s*grid-column:\s*1 \/ -1;/,
