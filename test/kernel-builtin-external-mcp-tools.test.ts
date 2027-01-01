@@ -682,5 +682,11 @@ test('ExternalMcpToolsStore: defaults for missing row, preserves saved rows, fai
     assert.deepEqual(saved.settings.enabledTools, {});
   }
 
+  // 6. Without hostTools, adding whitelist roots fails closed
+  const noHostSave = store.saveSettings({
+    allowedRoots: [{ path: roDir, mode: 'ro' }],
+  });
+  assert.equal(noHostSave.ok, false);
+
   db.close();
 });

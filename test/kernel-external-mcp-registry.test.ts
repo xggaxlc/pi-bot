@@ -621,3 +621,57 @@ test('OAuth /oauth/authorize defaults omitted resource to ${origin}/mcp and reje
   const body = (await mcpRes.json()) as { result: { tools: Array<{ name: string }> } };
   assert.equal(body.result.tools.length, BUILTIN_EXTERNAL_MCP_TOOL_NAMES.length);
 });
+
+test('pi-bot/kernel hides internal host tools and exposes them via ctx.externalMcp.hostTools', async (t) => {
+  const hostToolNames = [
+    'callPlatformMcpTool',
+    'executeRemoteBash',
+    'expandToolPath',
+    'formatEnvListText',
+    'getBrowserExtToolDefinitions',
+    'getCodingToolDefinitions',
+    'isPathInside',
+    'isProtectedSecretsTarget',
+    'listPlatformMcpTools',
+    'listSkillsForExternalMcp',
+    'readSkillForExternalMcp',
+    'realpathIfExists',
+    'resolveCanonicalPath',
+    'resolveCanonicalPathChecked',
+    'resolveCanonicalToolPath',
+    'runBrowserExtTool',
+    'runCodingTool',
+    'runLocalBash',
+    'samePath',
+    'scanShellPathCandidates',
+  ] as const;
+
+  const kernelPublic = (await import('../src/kernel/public.js')) as Record<string, unknown>;
+  for (const name of hostToolNames) {
+    assert.equal(name in kernelPublic, false, `pi-bot/kernel must not export internal host tool '${name}'`);
+  }
+
+  // Unbound registry fails closed when hostTools is accessed.
+  const unbound = new KernelExternalMcpService();
+  assert.throws(() => unbound.hostTools.getCodingToolDefinitions(), /not bound/i);
+
+  // PluginKernel wires the full typed hostTools bundle onto externalMcp.
+  const tmp = makeTmpDir('pi-bot-ext-mcp-host-tools-');
+  const kernel = new PluginKernel({
+    pluginsDir: path.join(tmp, 'plugins'),
+    dataDir: path.join(tmp, 'data'),
+    dbFile: path.join(tmp, 'kernel.db'),
+    safeMode: true,
+  });
+  t.after(async () => {
+    await kernel.stop();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  for (const name of hostToolNames) {
+    assert.equal(
+      typeof kernel.externalMcp.hostTools[name],
+      'function',
+      `kernel.externalMcp.hostTools.${name} must be a function`,
+    );
+  }
+});

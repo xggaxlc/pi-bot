@@ -1,5 +1,5 @@
 import type { BoardTask, BotConfig } from '../../domain/types.js';
-import type { KernelExternalMcpService } from '../../kernel/external-mcp-registry.js';
+import type { KernelExternalMcpService } from '../../kernel/services/external-mcp-registry.js';
 import type { ExternalMcpAuditWriter } from './plugin-dispatch.js';
 
 export const EXTERNAL_MCP_TASKS_EXTENSION = 'io.modelcontextprotocol/tasks';

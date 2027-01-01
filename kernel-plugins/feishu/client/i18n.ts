@@ -1,5 +1,4 @@
-import { useCallback } from 'react';
-import { useI18n } from 'pi-bot/client';
+import { createPluginI18n } from 'pi-bot/client';
 
 export type FeishuLocale = 'zh-Hans' | 'zh-Hant' | 'en';
 export type FeishuTranslationParams = Record<string, string | number>;
@@ -322,16 +321,14 @@ export function resolveFeishuLocale(locale?: string): FeishuLocale {
   return 'zh-Hans';
 }
 
+const feishuI18n = createPluginI18n<FeishuMessageKey>(FEISHU_LOCALE_MESSAGES);
+
 export function translateFeishu(
   locale: FeishuLocale,
   key: FeishuMessageKey,
   params?: FeishuTranslationParams,
 ): string {
-  const template = FEISHU_LOCALE_MESSAGES[locale]?.[key] ?? FEISHU_LOCALE_MESSAGES['zh-Hans'][key] ?? key;
-  if (!params) return template;
-  return template.replace(/\{(\w+)\}/g, (match, name: string) =>
-    Object.prototype.hasOwnProperty.call(params, name) ? String(params[name]) : match,
-  );
+  return feishuI18n.t(key, params, locale);
 }
 
 export function getFeishuCopy(locale?: string): {
@@ -369,11 +366,5 @@ export function useFeishuI18n(): {
   locale: FeishuLocale;
   t: (key: FeishuMessageKey, params?: FeishuTranslationParams) => string;
 } {
-  const { locale: hostLocale } = useI18n();
-  const locale = resolveFeishuLocale(hostLocale);
-  const t = useCallback(
-    (key: FeishuMessageKey, params?: FeishuTranslationParams) => translateFeishu(locale, key, params),
-    [locale],
-  );
-  return { locale, t };
+  return feishuI18n.useT();
 }

@@ -1,3 +1,5 @@
+import { createPluginI18n } from 'pi-bot/client';
+
 export type DesktopLocale = 'zh-Hans' | 'zh-Hant' | 'en';
 
 export interface DesktopCopy {
@@ -337,6 +339,21 @@ export function resolveDesktopLocale(locale?: string): DesktopLocale {
   return 'zh-Hans';
 }
 
+const desktopI18n = createPluginI18n<keyof DesktopCopy>(COPY);
+const DESKTOP_COPY_KEYS = Object.keys(COPY['zh-Hans']) as Array<keyof DesktopCopy>;
+function buildDesktopCopy(locale: DesktopLocale): DesktopCopy {
+  const out = {} as DesktopCopy;
+  for (const key of DESKTOP_COPY_KEYS) {
+    out[key] = desktopI18n.t(key, undefined, locale);
+  }
+  return out;
+}
+const DESKTOP_COPY_CACHE: Record<DesktopLocale, DesktopCopy> = {
+  'zh-Hans': buildDesktopCopy('zh-Hans'),
+  'zh-Hant': buildDesktopCopy('zh-Hant'),
+  en: buildDesktopCopy('en'),
+};
+
 export function getDesktopCopy(locale?: string): DesktopCopy {
-  return COPY[resolveDesktopLocale(locale)];
+  return DESKTOP_COPY_CACHE[resolveDesktopLocale(locale)];
 }

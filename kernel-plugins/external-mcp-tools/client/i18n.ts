@@ -1,4 +1,4 @@
-import type { UiLocale } from 'pi-bot/client';
+import { createPluginI18n, type UiLocale } from 'pi-bot/client';
 
 export interface ExternalMcpToolsCopy {
   tabLabel: string;
@@ -111,6 +111,25 @@ const EN: ExternalMcpToolsCopy = {
   requiresRw: 'Needs rw root',
 };
 
+const externalMcpToolsI18n = createPluginI18n<keyof ExternalMcpToolsCopy>({
+  'zh-Hans': ZH,
+  'zh-Hant': ZH,
+  en: EN,
+});
+const EXTERNAL_MCP_COPY_KEYS = Object.keys(ZH) as Array<keyof ExternalMcpToolsCopy>;
+function buildExternalMcpCopy(locale: UiLocale): ExternalMcpToolsCopy {
+  const out = {} as ExternalMcpToolsCopy;
+  for (const key of EXTERNAL_MCP_COPY_KEYS) {
+    out[key] = externalMcpToolsI18n.t(key, undefined, locale);
+  }
+  return out;
+}
+const EXTERNAL_MCP_COPY_CACHE: Record<UiLocale, ExternalMcpToolsCopy> = {
+  'zh-Hans': buildExternalMcpCopy('zh-Hans'),
+  'zh-Hant': buildExternalMcpCopy('zh-Hant'),
+  en: buildExternalMcpCopy('en'),
+};
+
 export function getCopy(locale: UiLocale | string): ExternalMcpToolsCopy {
-  return locale === 'en' ? EN : ZH;
+  return locale === 'en' ? EXTERNAL_MCP_COPY_CACHE.en : EXTERNAL_MCP_COPY_CACHE['zh-Hans'];
 }

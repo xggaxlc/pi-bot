@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
+import type { KernelExternalMcpHostTools } from 'pi-bot/kernel';
 import {
   DEFAULT_BASH_TIMEOUT_SEC,
   KNOWN_EXTERNAL_MCP_TOOL_NAMES,
@@ -16,9 +17,11 @@ const SETTINGS_KEY = 'settings';
 
 export class ExternalMcpToolsStore {
   private readonly db: DatabaseSync;
+  private readonly hostTools?: KernelExternalMcpHostTools;
 
-  constructor(db: DatabaseSync) {
+  constructor(db: DatabaseSync, hostTools?: KernelExternalMcpHostTools) {
     this.db = db;
+    this.hostTools = hostTools;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS kv (
         key TEXT PRIMARY KEY,
@@ -93,7 +96,10 @@ export class ExternalMcpToolsStore {
         if (typeof item.path !== 'string') {
           return { ok: false, error: '白名单目录 path 必须是字符串' };
         }
-        const checked = validateAllowedRootPath(item.path);
+        if (!this.hostTools) {
+          return { ok: false, error: '宿主路径校验工具不可用，无法添加白名单目录' };
+        }
+        const checked = validateAllowedRootPath(item.path, this.hostTools);
         if (!checked.ok) {
           return { ok: false, error: checked.message };
         }
@@ -153,7 +159,8 @@ export class ExternalMcpToolsStore {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         const entry = item as Record<string, unknown>;
         if (typeof entry.path !== 'string') continue;
-        const checked = validateAllowedRootPath(entry.path);
+        if (!this.hostTools) continue;
+        const checked = validateAllowedRootPath(entry.path, this.hostTools);
         if (!checked.ok) continue;
         allowedRoots.push({
           id: typeof entry.id === 'string' && entry.id.trim() ? entry.id.trim() : `root-${allowedRoots.length + 1}`,

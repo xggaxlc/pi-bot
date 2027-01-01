@@ -21,6 +21,7 @@ import { createLogger } from '../../log.js';
 import type { PluginServices } from '../../runtime/services.js';
 import { KernelAcpService } from '../services/acp-registry.js';
 import { KernelChannelService } from '../services/channel-service.js';
+import { externalMcpHostTools } from '../services/external-mcp-host-tools.js';
 import { KernelExternalMcpService } from '../services/external-mcp-registry.js';
 import { KernelClientBundler } from './client-bundler.js';
 import { computePresetPluginState } from '../creator/creator-state.js';
@@ -92,7 +93,7 @@ export class PluginKernel implements KernelPluginHostApi {
   readonly media = new KernelMediaService();
   readonly harness = new KernelHarnessService();
   readonly acp = new KernelAcpService();
-  readonly externalMcp = new KernelExternalMcpService();
+  readonly externalMcp = new KernelExternalMcpService(externalMcpHostTools);
   readonly channels = new KernelChannelService();
   readonly clientBundler = new KernelClientBundler();
   readonly secrets = new KernelSecretsService();

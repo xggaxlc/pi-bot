@@ -391,7 +391,7 @@ describe('KernelClientBundler & HTTP client bundle endpoints', () => {
     try {
       const outFile = path.join(root, 'minified-css.mjs');
       fs.writeFileSync(outFile, bundled.code, 'utf8');
-      const expectedUrl = `${pathToFileURL(outFile).href}?t=1`;
+      const expectedUrl = `${pathToFileURL(fs.realpathSync(outFile)).href}?t=1`;
       const mod = (await import(expectedUrl)) as { default: { apply: () => string } };
       assert.equal(mod.default.apply(), 'hello:ok');
       assert.equal(captured.length, 1);

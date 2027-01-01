@@ -67,6 +67,33 @@ const MAX_PLATFORM_MCP_SCHEMA_CHARS = 2400;
 
 export type CodingToolName = 'read' | 'write' | 'edit' | 'list_dir' | 'grep' | 'glob';
 
+/**
+ * Strongly-typed bundle of host-side tool runners and path-guard helpers exposed
+ * to cordis plugins declaring `inject: ['externalMcp']` via `ctx.externalMcp.hostTools`.
+ */
+export interface KernelExternalMcpHostTools {
+  callPlatformMcpTool: typeof callPlatformMcpTool;
+  executeRemoteBash: typeof executeRemoteBash;
+  expandToolPath: typeof expandToolPath;
+  formatEnvListText: typeof formatEnvListText;
+  getBrowserExtToolDefinitions: typeof getBrowserExtToolDefinitions;
+  getCodingToolDefinitions: typeof getCodingToolDefinitions;
+  isPathInside: typeof isPathInside;
+  isProtectedSecretsTarget: typeof isProtectedSecretsTarget;
+  listPlatformMcpTools: typeof listPlatformMcpTools;
+  listSkillsForExternalMcp: typeof listSkillsForExternalMcp;
+  readSkillForExternalMcp: typeof readSkillForExternalMcp;
+  realpathIfExists: typeof realpathIfExists;
+  resolveCanonicalPath: typeof resolveCanonicalPath;
+  resolveCanonicalPathChecked: typeof resolveCanonicalPathChecked;
+  resolveCanonicalToolPath: typeof resolveCanonicalToolPath;
+  runBrowserExtTool: typeof runBrowserExtTool;
+  runCodingTool: typeof runCodingTool;
+  runLocalBash: typeof runLocalBash;
+  samePath: typeof samePath;
+  scanShellPathCandidates: typeof scanShellPathCandidates;
+}
+
 const CODING_TOOL_MAP = {
   read: codingTools.readTool,
   write: codingTools.writeTool,
@@ -449,3 +476,26 @@ export async function callPlatformMcpTool(input: {
     return { text: `MCP tool error: ${message}`, isError: true };
   }
 }
+
+export const externalMcpHostTools: KernelExternalMcpHostTools = {
+  callPlatformMcpTool,
+  executeRemoteBash,
+  expandToolPath,
+  formatEnvListText,
+  getBrowserExtToolDefinitions,
+  getCodingToolDefinitions,
+  isPathInside,
+  isProtectedSecretsTarget,
+  listPlatformMcpTools,
+  listSkillsForExternalMcp,
+  readSkillForExternalMcp,
+  realpathIfExists,
+  resolveCanonicalPath,
+  resolveCanonicalPathChecked,
+  resolveCanonicalToolPath,
+  runBrowserExtTool,
+  runCodingTool,
+  runLocalBash,
+  samePath,
+  scanShellPathCandidates,
+};

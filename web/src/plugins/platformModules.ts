@@ -55,9 +55,10 @@ import { slotRegistry } from './slotRegistry';
 import { toolLabelsRegistry } from './toolLabelsRegistry';
 import { commandRegistry, panelRegistry } from './workbenchRegistry';
 import { defineClientPlugin } from './defineClientPlugin';
+import { createPluginI18n } from './createPluginI18n';
 import type { PiBotClientExport } from '../../../src/contracts/kernel-client.js';
 
-export { defineClientPlugin };
+export { createPluginI18n, defineClientPlugin };
 
 /**
  * 平台主题注册中心共享命名空间（供主题包插件通过 `import { theme } from 'pi-bot/client'`
@@ -114,6 +115,7 @@ export interface PiBotClientSdk {
   api: typeof api;
   useSlice: typeof useSlice;
   useI18n: typeof useI18n;
+  createPluginI18n: typeof createPluginI18n;
   Button: typeof Button;
   Switch: typeof Switch;
   Select: typeof Select;
@@ -163,6 +165,7 @@ export function createPlatformModules(): PlatformModules {
     api,
     useSlice,
     useI18n,
+    createPluginI18n,
     Button,
     Switch,
     Select,

@@ -853,3 +853,72 @@ test('pi-bot/client 契约类型别名非 any 且与 src/contracts 对应导出�
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('createPluginI18n: interpolation, fallback (zh-Hant -> zh-Hans -> en, en never falls back to zh), and useT reactivity', async () => {
+  const { createPluginI18n } = createPlatformModules()['pi-bot/client'];
+  assert.equal(typeof createPluginI18n, 'function');
+
+  const pluginI18n = createPluginI18n({
+    'zh-Hans': {
+      greet: '你好，{name}',
+      onlyHans: '仅简中',
+      onlyEn: undefined as unknown as string,
+      onlyHant: undefined as unknown as string,
+    },
+    'zh-Hant': {
+      greet: '你好，{name}（繁）',
+      onlyHans: undefined as unknown as string,
+      onlyEn: undefined as unknown as string,
+      onlyHant: '僅繁中',
+    },
+    en: {
+      greet: 'Hello, {name}',
+      onlyHans: undefined as unknown as string,
+      onlyEn: 'English only',
+      onlyHant: undefined as unknown as string,
+    },
+  });
+
+  // Interpolation and preserving missing params
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'en'), 'Hello, Ada');
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hans'), '你好，Ada');
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hant'), '你好，Ada（繁）');
+  assert.equal(pluginI18n.t('greet', {}, 'en'), 'Hello, {name}');
+
+  // Fallback chain: zh-Hant -> zh-Hans -> en; zh-Hans -> en; en -> key (never zh-Hans)
+  assert.equal(pluginI18n.t('onlyHant', undefined, 'zh-Hant'), '僅繁中');
+  assert.equal(pluginI18n.t('onlyHans', undefined, 'zh-Hant'), '仅简中');
+  assert.equal(pluginI18n.t('onlyEn', undefined, 'zh-Hant'), 'English only');
+  assert.equal(pluginI18n.t('onlyEn', undefined, 'zh-Hans'), 'English only');
+  assert.equal(pluginI18n.t('onlyHans', undefined, 'en'), 'onlyHans');
+
+  // useT() tracks active locale via useI18n()
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  const Probe = () => {
+    const { locale, t } = pluginI18n.useT();
+    return h('div', { 'data-locale': locale }, t('greet', { name: 'Pi' }));
+  };
+  let tree!: ReturnType<typeof renderer.create>;
+  try {
+    await renderer.act(async () => {
+      i18n.setLocalePreference('en');
+      tree = renderer.create(h(Probe));
+    });
+    assert.match(JSON.stringify(tree.toJSON()), /Hello, Pi/);
+
+    await renderer.act(async () => {
+      i18n.setLocalePreference('zh-Hant');
+    });
+    assert.match(JSON.stringify(tree.toJSON()), /你好，Pi（繁）/);
+
+    await renderer.act(async () => {
+      i18n.setLocalePreference('zh-Hans');
+    });
+    assert.match(JSON.stringify(tree.toJSON()), /你好，Pi/);
+  } finally {
+    i18n.setLocalePreference('zh-Hans');
+    await renderer.act(async () => {
+      tree?.unmount();
+    });
+  }
+});

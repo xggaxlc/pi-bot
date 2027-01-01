@@ -24,8 +24,15 @@ const { CommandPalette } = await importWeb<typeof import('../web/src/shell/Comma
   'shell/CommandPalette',
 );
 
-// Helper modules inside kernel-plugins/desktop/client/ (compiled with vite/tsx? Load via importWeb relative path or esbuild)
-import * as desktopHelpers from '../kernel-plugins/desktop/client/helpers.js';
+const desktopPluginDir = path.join(REPO_BUILTIN_KERNEL_PLUGINS_DIR, 'desktop');
+const desktopClientDir = path.join(desktopPluginDir, 'client');
+
+// Load helpers via KernelClientBundler so `'pi-bot/client'` resolves against the installed host modules.
+installPlatformModules();
+const helpersBundle = await new KernelClientBundler().bundle('desktop-helpers', desktopPluginDir, 'client/helpers.ts');
+const desktopHelpers = (await import(
+  `data:text/javascript;base64,${Buffer.from(helpersBundle.code, 'utf8').toString('base64')}`
+)) as typeof import('../kernel-plugins/desktop/client/helpers.js');
 
 const {
   DESKTOP_SHORTCUTS,
@@ -41,12 +48,6 @@ const {
   resolveInitialDesktopQuality,
   shouldPollDesktopStatus,
 } = desktopHelpers;
-
-// Load React components from kernel-plugins/desktop/client via bundled plugin runtime?
-// Wait: we can bundle kernel-plugins/desktop/client.tsx directly via KernelClientBundler AND import it,
-// plus read source files directly from repoRoot/kernel-plugins/desktop/client/ for wiring checks.
-const desktopPluginDir = path.join(REPO_BUILTIN_KERNEL_PLUGINS_DIR, 'desktop');
-const desktopClientDir = path.join(desktopPluginDir, 'client');
 
 function readDesktopClientSource(rel: string): string {
   return fs.readFileSync(path.join(desktopClientDir, rel), 'utf8');

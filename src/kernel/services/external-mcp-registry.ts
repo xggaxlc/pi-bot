@@ -1,8 +1,15 @@
 import { BUILTIN_EXTERNAL_MCP_TOOL_NAMES } from '../../contracts/external-mcp.js';
 import { createLogger } from '../../log.js';
 import { assertValidKernelToolName } from '../host/loader-utils.js';
+import type { KernelExternalMcpHostTools } from './external-mcp-host-tools.js';
 
 const log = createLogger('kernel-external-mcp');
+
+const UNBOUND_HOST_TOOLS = new Proxy({} as KernelExternalMcpHostTools, {
+  get(_target, prop) {
+    throw new Error(`KernelExternalMcpService.hostTools.${String(prop)} is not bound`);
+  },
+});
 
 const RESERVED_EXTERNAL_MCP_TOOL_NAMES = new Set<string>(BUILTIN_EXTERNAL_MCP_TOOL_NAMES);
 
@@ -97,7 +104,12 @@ function checkVisible(tool: StoredExternalMcpTool, context: ExternalMcpToolCallC
  * plugin ownership for automatic cleanup on unload/reload/timeout.
  */
 export class KernelExternalMcpService {
+  readonly hostTools: KernelExternalMcpHostTools;
   private readonly tools = new Map<string, StoredExternalMcpTool>();
+
+  constructor(hostTools?: KernelExternalMcpHostTools) {
+    this.hostTools = hostTools ?? UNBOUND_HOST_TOOLS;
+  }
 
   registerTool(input: KernelExternalMcpToolRegistration): () => void {
     const name = assertValidKernelToolName(input.pluginId, input.name, RESERVED_EXTERNAL_MCP_TOOL_NAMES);

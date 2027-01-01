@@ -16,6 +16,7 @@ export const PI_BOT_CLIENT_EXPORTS = [
   'api',
   'useSlice',
   'useI18n',
+  'createPluginI18n',
   'Button',
   'Switch',
   'Select',
