@@ -23,7 +23,7 @@
     "test:fast": "node scripts/run-test-tier.mjs --tier=fast",
     "test:slow": "node scripts/run-test-tier.mjs --tier=slow",
     "test:empty-home": "bash scripts/run-empty-home.sh",
-    "test:empty-home:all": "HOME=\"$(mktemp -d)\" PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts test/*.test.ts",
+    "test:empty-home:all": "HOME=\"$(mktemp -d)\" PI_BOT_DATA=\"${PI_BOT_DATA:-$(mktemp -d)}\" PI_BOT_TEST=1 tsx --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts 'test/**/*.test.ts'",
     "smoke:web": "node scripts/smoke-web.mjs",
     "typecheck": "tsc --noEmit && tsc -p scripts/tsconfig.json && tsc -p kernel-plugins/tsconfig.json",
     "check:web": "cd web && node scripts/check-web.mjs",

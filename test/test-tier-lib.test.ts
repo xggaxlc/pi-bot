@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import {
   balanceShards,
@@ -398,6 +399,105 @@ test('nested test/<domain>/*.test.ts discovery, tier partitioning, sharding and 
     });
     assert.equal(prFeishu.mode, 'subset');
     assert.deepEqual(prFeishu.slowTests, ['test/feishu/binding.test.ts']);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+// ------------------------------------------------------------------ 全量测试入口递归发现不变量
+
+const repoRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('全量测试入口（test:empty-home:all / precommit / run-empty-home）不再用裸 test/*.test.ts，计数与 glob 均递归且不被 shell 展开', () => {
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRootDir, 'package.json'), 'utf8'));
+  const emptyHomeAll = pkg.scripts['test:empty-home:all'] as string;
+  const precommitSh = fs.readFileSync(path.join(repoRootDir, 'scripts/precommit-check.sh'), 'utf8');
+  const runEmptyHomeSh = fs.readFileSync(path.join(repoRootDir, 'scripts/run-empty-home.sh'), 'utf8');
+
+  for (const [label, text] of [
+    ['package.json test:empty-home:all', emptyHomeAll],
+    ['scripts/precommit-check.sh', precommitSh],
+    ['scripts/run-empty-home.sh', runEmptyHomeSh],
+  ] as const) {
+    assert.ok(!text.includes('test/*.test.ts'), `${label} 仍含非递归 test/*.test.ts`);
+    execFileSync('sh', ['-n'], { input: text, timeout: 10_000 });
+  }
+
+  for (const [label, text] of [
+    ['scripts/precommit-check.sh', precommitSh],
+    ['scripts/run-empty-home.sh', runEmptyHomeSh],
+  ] as const) {
+    const totalLine = text.split('\n').find((line) => line.startsWith('total='));
+    assert.ok(totalLine, `${label} 缺少 total= 赋值`);
+    assert.ok(totalLine.includes('listTestFiles'), `${label} total 未使用递归 listTestFiles：${totalLine}`);
+    assert.ok(!/\bls\s+test\//.test(totalLine), `${label} total 仍在用 ls 统计：${totalLine}`);
+  }
+
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-recursive-entry-'));
+  try {
+    fs.mkdirSync(path.join(fixture, 'test', 'domain'), { recursive: true });
+    fs.mkdirSync(path.join(fixture, 'test', 'helpers'), { recursive: true });
+    fs.symlinkSync(path.join(repoRootDir, 'scripts'), path.join(fixture, 'scripts'), 'dir');
+    fs.writeFileSync(
+      path.join(fixture, 'test', 'flat.test.ts'),
+      "import test from 'node:test'; test('flat-ok', () => {});\n",
+      'utf8',
+    );
+    fs.writeFileSync(
+      path.join(fixture, 'test', 'domain', 'nested.test.ts'),
+      "import test from 'node:test'; test('nested-ok', () => {});\n",
+      'utf8',
+    );
+    fs.writeFileSync(path.join(fixture, 'test', 'helpers', 'util.ts'), 'export {};\n', 'utf8');
+
+    for (const [label, text] of [
+      ['scripts/precommit-check.sh', precommitSh],
+      ['scripts/run-empty-home.sh', runEmptyHomeSh],
+    ] as const) {
+      const totalLine = text.split('\n').find((line) => line.startsWith('total='))!;
+      assert.ok(totalLine.endsWith(')"'), `${label} total 赋值格式异常：${totalLine}`);
+      const inner = totalLine.slice('total="$('.length, -2);
+      const counted = execFileSync('sh', ['-c', inner], { cwd: fixture, encoding: 'utf8', timeout: 30_000 }).trim();
+      assert.equal(counted, '2', `${label} 的 total 计数未递归统计嵌套测试文件：${counted}`);
+    }
+
+    const globToken = emptyHomeAll.trim().split(/\s+/).pop()!;
+    const precommitFullCase = precommitSh.slice(precommitSh.indexOf('  mode=full)'));
+    const precommitFullLine = precommitFullCase
+      .split('\n')
+      .map((l) => l.trim())
+      .find((l) => l.startsWith('run_tests '))!;
+    const precommitToken = precommitFullLine.slice('run_tests '.length).trim();
+
+    for (const token of [globToken, precommitToken]) {
+      assert.equal(token, "'test/**/*.test.ts'", 'glob 参数必须带单引号，防止 bash/POSIX sh 展开 ** 退化为单层');
+      const printed = execFileSync('sh', ['-c', `printf '%s\\n' ${token}`], {
+        cwd: fixture,
+        encoding: 'utf8',
+        timeout: 10_000,
+      });
+      assert.equal(printed.trim(), 'test/**/*.test.ts', `shell 不应展开带引号的 glob token：${token}`);
+    }
+
+    // 用字面量 glob 实际跑一次 tsx --test，验证 Node --test 自身递归展开同时覆盖顶层与嵌套目录。
+    const tsxCli = path.join(repoRootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const childEnv: Record<string, string | undefined> = {
+      ...process.env,
+      PI_BOT_TEST: '1',
+      PI_BOT_DATA: path.join(fixture, 'data'),
+    };
+    // 当前进程本身跑在 node:test 里，去掉 NODE_TEST_CONTEXT 防止子进程进入 runner IPC 模式而不输出 TAP。
+    delete childEnv.NODE_TEST_CONTEXT;
+    const res = spawnSync(process.execPath, [tsxCli, '--test', '--test-reporter=tap', 'test/**/*.test.ts'], {
+      cwd: fixture,
+      encoding: 'utf8',
+      timeout: 30_000,
+      env: childEnv,
+    });
+    assert.equal(res.status, 0, `tsx --test 递归 glob 运行失败：\n${res.stdout}\n${res.stderr}`);
+    assert.match(res.stdout, /# Subtest: flat-ok/);
+    assert.match(res.stdout, /# Subtest: nested-ok/);
+    assert.match(res.stdout, /# pass 2/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }

@@ -1,5 +1,5 @@
 /**
- * 图片灯箱手势缩放的数学（`web/src/lib/imageLightboxZoom.ts`）与组件接线。
+ * 图片灯箱手势缩放的数学（`web/src/features/dialogs/lib/imageLightboxZoom.ts`）与组件接线。
  *
  * 坐标系约定：所有 Point 都是相对「视口中心」的偏移（灯箱内容区整屏、图片未缩放时居中于其中）。
  * 这里钉住的核心行为：

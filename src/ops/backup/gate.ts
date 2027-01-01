@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { DEFAULT_UPGRADE_BACKUP_KEEP } from '../../contracts/backup.js';
+import { backupRetentionFromKeys } from '../../contracts/backup.js';
+import type { BackupRetentionCounts } from '../../contracts/backup.js';
 import { createLogger } from '../../log.js';
 import { formatUpgradeCopyFailure } from '../upgrade/options.js';
 import type { UpgradeBackupGateInput, UpgradeBackupGateResult } from '../upgrade/options.js';
@@ -12,38 +13,19 @@ export { formatUpgradeCopyFailure };
 export type { UpgradeBackupGateInput, UpgradeBackupGateResult };
 
 const log = createLogger('upgrade-backup-gate');
-const UPGRADE_KEEP_KEY = 'backup.upgradeKeep';
-const warnedValues = new Map<string, string>();
-
-function safeRawTag(raw: unknown): string {
-  try {
-    return JSON.stringify(raw) ?? String(raw);
-  } catch {
-    return String(raw);
-  }
-}
-
-function lookupKey(root: Record<string, unknown>, key: string): unknown {
-  if (Object.prototype.hasOwnProperty.call(root, key)) return root[key];
-  let node: unknown = root;
-  for (const part of key.split('.')) {
-    if (node === null || typeof node !== 'object') return undefined;
-    node = (node as Record<string, unknown>)[part];
-  }
-  return node;
-}
 
 /**
- * Read `backup.upgradeKeep` straight from `<dataDir>/settings.yaml` without importing `src/domain/settings.ts`
- * (which pulls in `src/config.ts` and would throw under `PI_BOT_TEST=1` with no `PI_BOT_DATA`).
+ * Read backup retention settings straight from `<dataDir>/settings.yaml` without importing `src/domain/settings.ts`
+ * (which pulls in `src/config.ts`: importing `config.ts` from `src/ops` is barred and throws under `PI_BOT_TEST=1` with no `PI_BOT_DATA`).
+ * Shares spec rules and `dailyKeep`/`upgradeKeep` warnings with `readBackupRetentionCounts` via `backupRetentionFromKeys`.
  */
-function readUpgradeKeepSetting(dataDir: string): { upgradeKeep: number; warnings: string[] } {
+function readBackupRetentionSettings(dataDir: string): BackupRetentionCounts {
   const filePath = path.join(path.resolve(dataDir), 'settings.yaml');
   let parsed: { keys?: unknown } = {};
   try {
     if (fs.existsSync(filePath)) {
       const value = parseYaml(fs.readFileSync(filePath, 'utf-8'));
-      if (value && typeof value === 'object') parsed = value as { keys?: unknown };
+      if (value && typeof value === 'object' && !Array.isArray(value)) parsed = value as { keys?: unknown };
     }
   } catch {
     parsed = {};
@@ -51,25 +33,7 @@ function readUpgradeKeepSetting(dataDir: string): { upgradeKeep: number; warning
   const keys = parsed.keys && typeof parsed.keys === 'object' && !Array.isArray(parsed.keys)
     ? (parsed.keys as Record<string, unknown>)
     : {};
-  const raw = lookupKey(keys, UPGRADE_KEEP_KEY);
-  const warnings: string[] = [];
-  if (raw === undefined || raw === null) {
-    return { upgradeKeep: DEFAULT_UPGRADE_BACKUP_KEEP, warnings };
-  }
-  const num =
-    typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN;
-  if (Number.isFinite(num) && Number.isInteger(num) && num >= 1) {
-    return { upgradeKeep: Math.round(num), warnings };
-  }
-  const tag = safeRawTag(raw);
-  const warning = `设置项 ${UPGRADE_KEEP_KEY} 的值 ${tag} 不合法（需为 ≥ 1 的整数），已回落默认值 ${DEFAULT_UPGRADE_BACKUP_KEEP}`;
-  warnings.push(warning);
-  const warnKey = `${filePath}:${UPGRADE_KEEP_KEY}`;
-  if (warnedValues.get(warnKey) !== tag) {
-    warnedValues.set(warnKey, tag);
-    log.warn(warning);
-  }
-  return { upgradeKeep: DEFAULT_UPGRADE_BACKUP_KEEP, warnings };
+  return backupRetentionFromKeys(keys, filePath, (message) => log.warn(message));
 }
 
 /**
@@ -81,7 +45,7 @@ export async function prepareUpgradeBackupGate(input: UpgradeBackupGateInput): P
   const logLines: string[] = [];
   let keep = input.keepBackups;
   if (keep === undefined) {
-    const counts = readUpgradeKeepSetting(input.dataDir);
+    const counts = readBackupRetentionSettings(input.dataDir);
     keep = counts.upgradeKeep;
     for (const warning of counts.warnings) logLines.push(`[backup] 保留份数设置告警：${warning}`);
   }
