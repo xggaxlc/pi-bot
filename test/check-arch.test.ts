@@ -738,6 +738,148 @@ test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；�
   };
   const ok = runGuard({ ...cleanRequire, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
   assert.equal(ok.status, 0, `obj.require 或动态参数不应误报：\n${ok.output}`);
+
+  // 词法绑定遮蔽 `require`（#1266）：参数/局部变量/导入/catch 等同名回调不是模块依赖
+  const shadowedTree = {
+    ...cleanTree(),
+    'src/routes/helper.ts': ['export const a = (label: string) => label;'],
+    'src/routes/a.ts': [
+      "import { a as require } from './helper.js';",
+      'export const viaImport = require("./from-import");',
+    ],
+    'src/routes/shadowed.ts': [
+      'export function param(require: (label: string) => void) {',
+      '  require("./label");',
+      '  return () => require("./nested");',
+      '}',
+      'export const arrow = (require: (label: string) => void) => require("./arrow");',
+      'export const destructured = ({ require }: { require: (label: string) => void }) => require("./obj");',
+      'export const renamed = ({ fn: require }: { fn: (label: string) => void }) => require("./renamed");',
+      'export const defaulted = (require = (label: string) => label) => require("./default");',
+      'export function localConst(fn: (label: string) => void) {',
+      '  const require = fn;',
+      '  require("./const");',
+      '}',
+      'export function hoistedVar(fn: (label: string) => void) {',
+      '  require("./before-var");',
+      '  if (Math.random() > 0.5) {',
+      '    var require = fn;',
+      '  }',
+      '}',
+      'export function localLet(fn: (label: string) => void) {',
+      '  let require = fn;',
+      '  require("./let");',
+      '}',
+      'export function localFn() {',
+      '  function require(_label: string) {}',
+      '  require("./fn");',
+      '}',
+      'export const namedFnExpr = function require(_label: string) { require("./fn-expr"); };',
+      'export class CtorParam {',
+      '  constructor(private require: (label: string) => void) {',
+      '    require("./ctor");',
+      '  }',
+      '}',
+      'export function inCatch() {',
+      '  try {} catch (require) {',
+      '    (require as (label: string) => void)("./catch");',
+      '  }',
+      '}',
+      'export function inForOf(fns: Array<(label: string) => void>) {',
+      '  for (const require of fns) require("./for-of");',
+      '}',
+      'export function inSwitch(x: number, fn: (label: string) => void) {',
+      '  switch (x) {',
+      '    case 1: {',
+      '      const require = fn;',
+      '      require("./switch-block");',
+      '      break;',
+      '    }',
+      '    case 2: {',
+      '      break;',
+      '    }',
+      '  }',
+      '}',
+      'export function inSwitchShared(x: number, fn: (label: string) => void) {',
+      '  switch (x) {',
+      '    case 1:',
+      '      const require = fn;',
+      '      void require;',
+      '      break;',
+      '    case 2:',
+      '      require("./switch-shared");',
+      '      break;',
+      '  }',
+      '}',
+    ],
+  };
+  const shadowedOk = runGuard({ ...shadowedTree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(shadowedOk.status, 0, `同名 require 局部绑定不应误报：\n${shadowedOk.output}`);
+  // 边数仅包含 cleanTree 的 1 条边 + src/routes/a.ts → src/routes/helper.ts 的 1 条 import 边
+  assert.match(shadowedOk.output, /2 条依赖边/, `局部 require 调用不应计入依赖边：\n${shadowedOk.output}`);
+
+  // 作用域之外、属性键同名、纯类型导入、类型注解参数与 declare 环境声明仍按真实 require 检查
+  const stillCheckedCases: Array<[string, string[]]> = [
+    [
+      'sibling-function',
+      [
+        'export function f(require: (label: string) => void) { require("./label"); }',
+        "export function g() { return require('../runtime/thing.js'); }",
+      ],
+    ],
+    [
+      'object-pattern-key-only',
+      [
+        'export function f({ require: req }: { require: (label: string) => void }) {',
+        '  void req;',
+        "  return require('../runtime/thing.js');",
+        '}',
+      ],
+    ],
+    [
+      'type-only-import-named-require',
+      [
+        "import type { thing as require } from '../runtime/thing.js';",
+        'export type T = typeof require;',
+        "export const real = require('../runtime/thing.js');",
+      ],
+    ],
+    [
+      'type-annotation-param',
+      [
+        'export function f(cb: (require: string) => void) {',
+        '  void cb;',
+        "  return require('../runtime/thing.js');",
+        '}',
+      ],
+    ],
+    [
+      'ambient-declare-const',
+      [
+        'declare const require: (id: string) => unknown;',
+        "export const real = require('../runtime/thing.js');",
+      ],
+    ],
+    [
+      'after-inner-block',
+      [
+        'export function f(fn: (label: string) => void) {',
+        '  { const require = fn; require("./label"); }',
+        "  return require('../runtime/thing.js');",
+        '}',
+      ],
+    ],
+  ];
+  for (const [label, lines] of stillCheckedCases) {
+    const tree = {
+      ...cleanTree(),
+      'src/db/leak.ts': lines,
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `${label} 中的真实 require 必须继续被拦截：\n${red.output}`);
+    assert.match(red.output, /src\/db\/leak\.ts -> src\/runtime\/thing\.ts/);
+    assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+  }
 });
 
 test('kernel-plugins-no-host-internals 默认拒绝：非白名单宿主目录与 kernel 内部文件均红，仅放行自身/contracts/public.ts', () => {
@@ -838,4 +980,109 @@ test('kernel-plugins/tsconfig.json 通配 paths（*）与多 target 解析：阻
     assert.ok(red.output.includes(expectedTarget), `${label} 期望命中 ${expectedTarget}，实际：\n${red.output}`);
     assert.match(red.output, /kernel-plugins 不得直接依赖宿主内部实现/);
   }
+});
+
+test('tsconfig.json 含合法 JSONC（//、/* */、尾逗号、BOM 与含 // 或 /* 的字符串）时依赖图一致（#1267）', () => {
+  const shared = {
+    ...cleanTree(),
+    'src/kernel/public.ts': ['export const k = 1;'],
+    'src/runtime/secret.ts': ['export const secret = 1;'],
+    'kernel-plugins/local/ok.ts': ['export const ok = 1;'],
+    'kernel-plugins/demo/index.ts': [
+      "import { k } from 'pi-bot/kernel';",
+      "import { ok } from '@local/ok';",
+      'export const x = k + ok;',
+    ],
+    'web/src/custom/item.ts': ['export const item = 1;'],
+    'web/src/main.ts': ["import { item } from '@custom/item';", 'export const m = item;'],
+    'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+  };
+
+  const strictKernelTsconfig = JSON.stringify({
+    compilerOptions: {
+      paths: {
+        'pi-bot/kernel': ['../src/kernel/public.ts'],
+        '@local/*': ['./local/*'],
+        '@host/*': ['../src/runtime/*'],
+        'https://example.com/*': ['./local/*'],
+      },
+    },
+  }, null, 2);
+
+  const jsoncKernelTsconfig = `\uFEFF// leading line comment
+{
+  /* block comment before compilerOptions */
+  "compilerOptions": {
+    "paths": {
+      // exact alias with trailing comma below
+      "pi-bot/kernel": ["../src/kernel/public.ts", /* inline */ ],
+      "@local/*": ["./local/*", // comment after comma
+      ],
+      "@host/*": ["../src/runtime/*",],
+      "https://example.com/*": ["./local/*",],
+      "tricky, }/*keep*/": ["./local/*"],
+    },
+  },
+}
+// trailing comment without newline`;
+
+  const strictWebTsconfig = JSON.stringify({
+    compilerOptions: {
+      paths: {
+        '@/*': ['./src/*'],
+        '@custom/*': ['./src/custom/*'],
+      },
+    },
+  }, null, 2);
+
+  const jsoncWebTsconfig = [
+    '// web tsconfig comment',
+    '{',
+    '  /* bundler mode */',
+    '  "compilerOptions": {',
+    '    "paths": {',
+    '      "@/*": ["./src/*",],',
+    '      "@custom/*": ["./src/custom/*", /* keep */ ],',
+    '    },',
+    '  },',
+    '}',
+  ].join('\n');
+
+  const strictOk = runGuard({
+    ...shared,
+    'kernel-plugins/tsconfig.json': strictKernelTsconfig,
+    'web/tsconfig.json': strictWebTsconfig,
+  });
+  const jsoncOk = runGuard({
+    ...shared,
+    'kernel-plugins/tsconfig.json': jsoncKernelTsconfig,
+    'web/tsconfig.json': jsoncWebTsconfig,
+  });
+
+  assert.equal(strictOk.status, 0, strictOk.output);
+  assert.equal(jsoncOk.status, 0, jsoncOk.output);
+  const strictEdges = /(\d+) 条依赖边/.exec(strictOk.output)?.[1];
+  const jsoncEdges = /(\d+) 条依赖边/.exec(jsoncOk.output)?.[1];
+  assert.equal(strictEdges, '4', `预期 4 条依赖边（1 相对 + 2 插件别名 + 1 web 别名）：\n${strictOk.output}`);
+  assert.equal(jsoncEdges, strictEdges, `加注释/尾逗号后边数必须一致：\nstrict=${strictOk.output}\njsonc=${jsoncOk.output}`);
+
+  // 指向 ../src/runtime/* 的 @host/* 别名在加注释/尾逗号后仍必须拦截跨层类型导入
+  const violation = {
+    ...shared,
+    'kernel-plugins/demo/leak.ts': ["import type { secret } from '@host/secret';", 'export type S = typeof secret;'],
+  };
+  const strictRed = runGuard({
+    ...violation,
+    'kernel-plugins/tsconfig.json': strictKernelTsconfig,
+    'web/tsconfig.json': strictWebTsconfig,
+  });
+  const jsoncRed = runGuard({
+    ...violation,
+    'kernel-plugins/tsconfig.json': jsoncKernelTsconfig,
+    'web/tsconfig.json': jsoncWebTsconfig,
+  });
+  assert.equal(strictRed.status, 1, strictRed.output);
+  assert.equal(jsoncRed.status, 1, `JSONC tsconfig 下 @host/* 跨层类型导入必须仍报红：\n${jsoncRed.output}`);
+  assert.match(jsoncRed.output, /kernel-plugins\/demo\/leak\.ts -> src\/runtime\/secret\.ts/);
+  assert.match(jsoncRed.output, /kernel-plugins 不得直接依赖宿主内部实现/);
 });
