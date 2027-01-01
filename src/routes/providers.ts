@@ -17,9 +17,14 @@ import {
   type ProviderProbeInput,
 } from '../domain/providers.js';
 import { createLogger } from '../log.js';
-import type { Platform } from '../runtime/platform.js';
+import type { ModelManager } from '../runtime/models.js';
 import { parseJsonBody } from './http.js';
 import { refreshProviderCatalog } from '../domain/provider-refresh.js';
+
+export interface ProvidersRouteDeps {
+  readonly models: ModelManager;
+  reloadModels(): Promise<unknown>;
+}
 
 const log = createLogger('providers-route');
 
@@ -60,7 +65,7 @@ function toConnectionInput(body: Static<typeof providerConnectionSchema>): Provi
   };
 }
 
-export function registerProviders(app: Hono, platform: Platform): void {
+export function registerProviders(app: Hono, platform: ProvidersRouteDeps): void {
   app.get('/api/providers', (c) => {
     const providers = listProviders(undefined, platform.models);
     return c.json(providers);

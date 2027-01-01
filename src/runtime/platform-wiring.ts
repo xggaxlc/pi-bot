@@ -1,46 +1,30 @@
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
-import type { Conversation, EntryRecord, Harness, SubmissionDraft, TaskId } from '@earendil-works/pi-durable';
-import type { EntryTelemetry } from '../contracts/thread.js';
-import type { BotDb } from '../db.js';
-import type { DomainStore } from '../domain/store.js';
-import type { BotConfig, ModelRef, ThinkingLevel, WorkDecisionAnswer, WorkDecisionClosedReason } from '../domain/types.js';
-import type { createMemoryDistillTask } from '../memory/distill.js';
-import type { MemoryDb } from '../memory/db.js';
-import type { MemoryService } from '../memory/service.js';
-import { MemoryService as MemoryServiceImpl } from '../memory/service.js';
-import type { MemoryStore } from '../memory/store.js';
+import { MemoryService as MemoryServiceImpl, type MemoryService } from '../memory/service.js';
 import { ActivityFeed } from './activity-feed.js';
 import { enrichApproval } from './approval-helpers.js';
 import { createApprovals, type ApprovalsController } from './approvals.js';
 import { createKernelToolSecurityLookups } from './approval-requester-chain.js';
 import { CollabService } from './collab-service.js';
 import { CompactionGate } from './compaction-gate.js';
-import { ConversationService, type ThreadSubscription } from './conversation-service.js';
-import { AppThread, type ThreadDoc } from '../domain/docs.js';
-import type { EnvironmentsPool } from './environments-pool.js';
-import type { EventBus } from './events.js';
+import { ConversationService } from './conversation-service.js';
+import { AppThread } from '../domain/docs.js';
 import { BackgroundJobService } from './background-jobs.js';
 import { PATHS } from '../config.js';
 import { BrowserExtRelay } from './browser-ext-relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { SwarmService } from './swarm/index.js';
 import { createSwarmActivitySubscriber } from './swarm/activity.js';
-import type { SwarmAcpTurnInput, SwarmAcpTurnOutcome } from './swarm/turn-task.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import { createLiveView, type LiveStateView, type ThreadEntry } from './live-view.js';
+import { createLiveView } from './live-view.js';
 import { createMigrations } from './migrations.js';
-import type { ModelManager } from './models.js';
 import { RetentionService } from './retention-service.js';
 import { RiskClassifier, createModelRiskClassifier } from './risk-classifier.js';
 import { SchedulerService } from './scheduler.js';
 import { SecretRequests } from './secret-requests.js';
-import type { PluginServices } from './services.js';
 import { StopAll } from './stop-all.js';
-import type { DecodeTimingStore } from './stream-timing.js';
 import { ThreadQuery } from './thread-query.js';
-import type { ThreadService } from './threads.js';
-import { UploadsService, type UploadsRetentionResult } from './uploads-service.js';
+import { UploadsService } from './uploads-service.js';
 import {
   createUsagePost,
   recordAcpTurnUsage,
@@ -49,80 +33,18 @@ import {
 } from './usage-post.js';
 import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
-import { patchWorkRuntimeMeta, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
-import { workRuntimeMetaOf } from './work-items-read.js';
 import { WorkRuntime } from './work-runtime.js';
-import type { WorkTask } from './work-task.js';
+import {
+  createAcpWorkerRunner,
+  createSwarmAcpTurnRunner,
+  createWorkSessionMetaSyncer,
+  type PlatformRuntimeRefs,
+  type PlatformWiringHost,
+} from './platform-wiring-helpers.js';
+
+export type { PlatformRuntimeRefs, PlatformWiringHost };
 
 const ctx: Context = BACKGROUND_CONTEXT;
-
-export interface PlatformWiringHost {
-  readonly store: DomainStore;
-  readonly db: BotDb;
-  readonly memory: MemoryStore;
-  readonly memoryDb: MemoryDb;
-  readonly events: EventBus;
-  readonly models: ModelManager;
-  readonly environmentsPool: EnvironmentsPool;
-  readonly subscriptions: Map<string, ThreadSubscription>;
-  readonly decodeTiming: DecodeTimingStore;
-  harness(): Harness;
-  threads(): ThreadService;
-  workTask(): WorkTask;
-  services(): PluginServices;
-  memoryDistillTask(): ReturnType<typeof createMemoryDistillTask>;
-  workClock(): number;
-  whoIs(conversationId: string): Promise<{ bot: BotConfig; thread: ThreadDoc | undefined }>;
-  decisionOf(progressId: string): { answeredWith?: WorkDecisionAnswer; closedReason?: WorkDecisionClosedReason } | undefined;
-  entryOf(conversation: Conversation, entryId: string): Promise<EntryRecord | undefined>;
-  ensureDmThread(botId: string): Promise<Conversation>;
-  /** `Platform.resetThread`: a new topic, with swarms stopped first. */
-  resetThread(conversationId: string): Promise<void>;
-  ensureHome(botId: string): string;
-  enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
-  releaseApprovals(conversationId: string): void;
-  handleLiveRunningChange(conversationId: string, botId: string | undefined, running: boolean, waitingForUser?: boolean): void;
-  toThreadEntry(record: EntryRecord): ThreadEntry | undefined;
-  subscribe(conversationId: string): () => void;
-  unsubscribe(conversationId: string): void;
-  archiveThread(conversationId: string, archived: boolean): Promise<void>;
-  liveState(conversationId: string): Promise<LiveStateView>;
-  createTaskWorkerConversation(input: {
-    botId: string;
-    boardTaskId: string;
-    title: string;
-    depth: number;
-    runtimeTaskId: TaskId;
-    fresh?: boolean;
-    model?: ModelRef;
-    modelName?: string;
-    thinkingLevel?: ThinkingLevel;
-  }): Promise<{ conversationId: string; created: boolean }>;
-  scheduleTaskMemoryDistill(taskId: string): Promise<void>;
-  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
-  handleWorkStatusChange(workId: string): void;
-  applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
-  extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
-  isKernelTool?: (tool: string) => boolean;
-  kernel?: import('../kernel/host.js').PluginKernel;
-  onConversationReset?: (conversationId: string) => void;
-  clearTelemetryConversation?: (conversationId: string) => void;
-  purgeBotPluginData?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;
-  entryTelemetryOf?: (
-    entryId: string,
-  ) => Pick<EntryTelemetry, 'ttftMs' | 'tokensPerSecond' | 'durationMs' | 'thinkingDurationMs' | 'toolCallCount'> | undefined;
-  recordEntryTelemetry?: (input: {
-    entryId: string;
-    conversationId: string;
-    ttftMs?: number;
-    tokensPerSecond?: number;
-    durationMs?: number;
-    thinkingDurationMs?: number;
-    toolCallCount?: number;
-  }) => void;
-  withCardHoldDelivery?(conversationId: string, fn: () => Promise<void>): Promise<void>;
-  submitPriorityInput?(conversation: Conversation, draft: SubmissionDraft): Promise<void>;
-}
 
 export interface PlatformCollaborators {
   readonly usagePost: UsagePost;
@@ -152,14 +74,20 @@ export interface PlatformCollaborators {
 
 /** Instantiate and wire all internal collaborators for `Platform`. */
 export function createPlatformCollaborators(host: PlatformWiringHost): PlatformCollaborators {
+  const { refs } = host;
+  const harness = () => refs.harness;
+  const threads = () => refs.threads;
+  const workTask = () => refs.workTask;
+  const services = () => refs.services;
+  const memoryDistillTask = () => refs.memoryDistillTask;
   const { toolPathArgs, isBuiltinKernelTool, kernelToolMeta, kernelToolCapability } = createKernelToolSecurityLookups(host.kernel);
-  const usagePost = createUsagePost({ db: host.db, harness: host.harness });
+  const usagePost = createUsagePost({ db: host.db, harness });
   const migrations = createMigrations({ store: host.store });
   const approvals = createApprovals({
     db: host.db,
     events: host.events,
     store: host.store,
-    harness: host.harness,
+    harness,
     whoIs: host.whoIs,
     extensionToolRisk: host.extensionToolRisk,
     isKernelTool: host.isKernelTool,
@@ -188,7 +116,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     store: host.store,
     models: host.models,
     memoryDb: host.memoryDb,
-    threads: { botIdOf: (conversationId) => host.threads().botIdOf(conversationId) },
+    threads: { botIdOf: (conversationId) => threads().botIdOf(conversationId) },
     decisionOf: host.decisionOf,
     secretRequestOf: (requestId) => secretRequests.secretRequestOf(requestId),
     entryTelemetryOf: host.entryTelemetryOf,
@@ -199,7 +127,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     backgroundJobsOf: (conversationId) => backgroundJobs.listVisibleJobsForConversation(conversationId),
     getEntryKindSpec: (kind) => host.kernel?.channels.getEntryKindSpec(kind),
   });
-  const threadQuery = new ThreadQuery({ harness: host.harness, live, db: host.db.db });
+  const threadQuery = new ThreadQuery({ harness, live, db: host.db.db });
 
   let collab!: CollabService;
   let activityFeed!: ActivityFeed;
@@ -226,10 +154,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     events: host.events,
     models: host.models,
     get threads() {
-      return host.threads();
+      return threads();
     },
-    harness: host.harness,
-    workTask: host.workTask,
+    harness,
+    workTask,
     whoIs: host.whoIs,
     ensureDmThread: host.ensureDmThread,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
@@ -245,83 +173,29 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   const uploads = new UploadsService({
     db: host.db,
     store: host.store,
-    harness: host.harness,
+    harness,
     get threads() {
-      return host.threads();
+      return threads();
     },
     live,
     entryOf: host.entryOf,
   });
-  let workItemBySessionStmt: ReturnType<typeof host.db.db.prepare> | undefined;
-  const syncWorkSessionMeta = (
-    conversationId: string,
-    next: { model?: ModelRef; thinkingLevel?: ThinkingLevel; contextTokens?: number },
-  ): void => {
-    workItemBySessionStmt ??= host.db.db.prepare(
-      `SELECT id, kind, meta, owner_bot_id, executor_bot_id FROM work_items
-        WHERE session_conversation_id = ? AND kind IN ('assignment', 'subagent')
-        ORDER BY created_at DESC, COALESCE(round, 1) DESC, rowid DESC
-        LIMIT 1`,
-    );
-    const row = workItemBySessionStmt.get(conversationId) as
-      | { id: unknown; kind: unknown; meta: unknown; owner_bot_id: unknown; executor_bot_id: unknown }
-      | undefined;
-    if (!row) return;
-    const workId = String(row.id);
-    const kind = String(row.kind);
-    const botId = kind === 'assignment' ? String(row.executor_bot_id ?? '') : String(row.owner_bot_id ?? '');
-    const isAcp = Boolean(botId && host.store.getBot(botId)?.acpAgentId?.trim());
-    const existing = workRuntimeMetaOf(row.meta);
-    const patch: WorkRuntimeMetaPatch = {};
-
-    const nextModel = isAcp ? undefined : (next.model ?? existing.model);
-    if (
-      !isAcp &&
-      next.model &&
-      (next.model.provider !== existing.model?.provider || next.model.modelId !== existing.model?.modelId)
-    ) {
-      patch.model = next.model;
-    }
-    if (!isAcp && next.thinkingLevel && next.thinkingLevel !== existing.thinkingLevel) {
-      patch.thinkingLevel = next.thinkingLevel;
-    }
-    if (next.contextTokens !== undefined) {
-      const roundedTokens = Math.round(next.contextTokens);
-      if (Number.isFinite(roundedTokens) && roundedTokens >= 0 && roundedTokens !== existing.contextTokens) {
-        patch.contextTokens = roundedTokens;
-      }
-    }
-    const modelChanged = patch.model !== undefined;
-    if (!isAcp && nextModel && (modelChanged || existing.contextWindow === undefined)) {
-      const rawWindow = host.models.contextWindow(nextModel);
-      if (typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0) {
-        const roundedWindow = Math.round(rawWindow);
-        if (roundedWindow !== existing.contextWindow) {
-          patch.contextWindow = roundedWindow;
-        }
-      }
-    }
-
-    if (Object.keys(patch).length === 0) return;
-    if (!patchWorkRuntimeMeta(host.db.db, workId, patch, Date.now())) return;
-    if (kind === 'assignment') {
-      const task = host.db.getTask(workId);
-      if (task) host.events.publish({ type: 'task', data: task });
-    } else if (kind === 'subagent') {
-      const subagent = host.db.getSubagent(workId);
-      if (subagent) host.events.publish({ type: 'subagent', data: subagent });
-    }
-  };
+  const syncWorkSessionMeta = createWorkSessionMetaSyncer({
+    db: host.db,
+    store: host.store,
+    models: host.models,
+    events: host.events,
+  });
 
   conversations = new ConversationService({
     db: host.db,
     store: host.store,
     models: host.models,
     memory: host.memory,
-    services: host.services,
-    harness: host.harness,
+    services,
+    harness,
     get threads() {
-      return host.threads();
+      return threads();
     },
     live,
     threadQuery,
@@ -375,12 +249,12 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     db: host.db,
     events: host.events,
     conversations,
-    threads: host.threads,
+    threads: threads,
   });
   const decisions = new WorkDecisions({
     db: host.db,
     events: host.events,
-    harness: host.harness,
+    harness: harness,
     entryOf: host.entryOf,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
@@ -401,7 +275,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     db: host.db,
     store: host.store,
     events: host.events,
-    harness: host.harness,
+    harness: harness,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
     deliverAcpSecretAnswer: (input) => conversations.deliverAcpSecretAnswer(input),
@@ -409,8 +283,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   followUps = new FollowUpService({
     db: host.db,
     store: host.store,
-    harness: host.harness,
-    conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
+    harness: harness,
+    conversationById: async (conversationId) => await harness().conversation(conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => {
@@ -419,40 +293,18 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     },
     deliverAcpFollowUpWake: (input) => conversations.deliverAcpFollowUpWake(input),
   });
-  const runSwarmAcpTurn = async (input: SwarmAcpTurnInput): Promise<SwarmAcpTurnOutcome> => {
-    const bot = host.store.getBot(input.botId);
-    if (!bot) return { status: 'failed', text: '', error: `Bot ${input.botId} 不存在` };
-    const acpAgentId = input.acpAgentId.trim();
-    if (!acpAgentId) return { status: 'failed', text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
-    const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
-    if (!conversation) {
-      return { status: 'failed', text: '', error: `Swarm 会话丢失: ${input.conversationId}` };
-    }
-    return await conversations.runAcpWorkerTurn({
-      conversation,
-      conversationId: input.conversationId,
-      // 平台侧仍是原 Bot（botId/记忆/会话归属不变），只有外部智能体按成员的 acpAgentId 选。
-      bot: { ...bot, acpAgentId },
-      modelPrompt: input.modelPrompt,
-      displayText: input.displayText,
-      sessionKind: input.sessionKind,
-      ...(input.taskId ? { taskId: input.taskId } : {}),
-      ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
-      timeoutMs: input.timeoutMs,
-      // Swarm 回合的 timeoutMs 是空闲超时（成员与 ACP 协调者都算，按场景而非 sessionKind 判）：有活动就续期。
-      // 其它 runAcpWorker 调用（assignment / subagent / routine）传的是剩余墙钟预算，保持默认墙钟语义。
-      idleTimeout: true,
-      ...(input.signal ? { signal: input.signal } : {}),
-      ...(input.cancelOnTimeout !== undefined ? { cancelOnTimeout: input.cancelOnTimeout } : {}),
-    });
-  };
+  const runSwarmAcpTurn = createSwarmAcpTurnRunner({
+    store: host.store,
+    refs,
+    conversations: () => conversations,
+  });
   const swarms = new SwarmService({
     db: host.db,
     store: host.store,
     events: host.events,
     models: host.models,
-    harness: host.harness,
-    threads: host.threads,
+    harness,
+    threads,
     runAcpTurn: runSwarmAcpTurn,
     // 原生回合的空闲超时续期：会话有实时输出 / 工具调用 / 用量更新 / 新条目都算一次活动。
     subscribeActivity: createSwarmActivitySubscriber((conversationId, listener) =>
@@ -482,8 +334,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     db: host.db,
     store: host.store,
     environmentsPool: host.environmentsPool,
-    conversationById: async (conversationId) => await host.harness().conversation(conversationIdOf(conversationId), ctx),
-    snapshotThread: async (conversationId) => await host.harness().snapshot(AppThread, conversationIdOf(conversationId), ctx),
+    conversationById: async (conversationId) => await harness().conversation(conversationIdOf(conversationId), ctx),
+    snapshotThread: async (conversationId) => await harness().snapshot(AppThread, conversationIdOf(conversationId), ctx),
     subscribe: host.subscribe,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     onChanged: (payload) => {
@@ -503,9 +355,9 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     db: host.db,
     store: host.store,
     work,
-    harness: host.harness,
+    harness: harness,
     get threads() {
-      return host.threads();
+      return threads();
     },
     whoIs: (conversationId) => conversations.whoIs(conversationId),
     listThreads: (botId) => conversations.listThreads(botId),
@@ -525,52 +377,24 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     memory: host.memory,
     memoryDb: host.memoryDb,
     db: host.db,
-    harness: host.harness,
-    memoryDistillTask: host.memoryDistillTask,
+    harness,
+    memoryDistillTask,
     whoIs: (conversationId) => conversations.whoIs(conversationId),
-    thread: (conversationId) => host.threads().thread(conversationId),
+    thread: (conversationId) => threads().thread(conversationId),
     toThreadEntry: host.toThreadEntry,
   });
   const isAcpBot = (botId: string) => Boolean(host.store.getBot(botId)?.acpAgentId?.trim());
-  const runAcpWorker = async (input: {
-    conversationId: string;
-    botId: string;
-    modelPrompt: string;
-    displayText: string;
-    sessionKind: 'assignment' | 'subagent' | 'routine';
-    taskId: string;
-    fromBotId?: string;
-    timeoutMs: number;
-    signal?: AbortSignal;
-    missingConversationLabel: string;
-  }) => {
-    const bot = host.store.getBot(input.botId);
-    if (!bot?.acpAgentId?.trim()) {
-      return { status: 'failed' as const, text: '', error: `Bot ${input.botId} 未绑定 ACP 智能体` };
-    }
-    const conversation = await host.harness().conversation(conversationIdOf(input.conversationId), ctx);
-    if (!conversation) {
-      return { status: 'failed' as const, text: '', error: `${input.missingConversationLabel}: ${input.conversationId}` };
-    }
-    return await conversations.runAcpWorkerTurn({
-      conversation,
-      conversationId: input.conversationId,
-      bot,
-      modelPrompt: input.modelPrompt,
-      displayText: input.displayText,
-      sessionKind: input.sessionKind,
-      taskId: input.taskId,
-      ...(input.fromBotId ? { fromBotId: input.fromBotId } : {}),
-      timeoutMs: input.timeoutMs,
-      signal: input.signal,
-    });
-  };
+  const runAcpWorker = createAcpWorkerRunner({
+    store: host.store,
+    refs,
+    conversations: () => conversations,
+  });
   const scheduler = new SchedulerService({
     db: host.db,
     store: host.store,
     events: host.events,
     models: host.models,
-    harness: host.harness,
+    harness: harness,
     ensureDmThread: host.ensureDmThread,
     ensureHome: host.ensureHome,
     subscribe: host.subscribe,
@@ -579,10 +403,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     liveFailure: async (conversationId) => (await host.liveState(conversationId)).failure,
     createTaskWorkerConversation: host.createTaskWorkerConversation,
-    workTask: host.workTask,
+    workTask: workTask,
     abortConversation: async (conversationId) => {
       await conversations.abortAcpIfActive(conversationId);
-      const conv = await host.harness().conversation(conversationIdOf(conversationId), ctx);
+      const conv = await harness().conversation(conversationIdOf(conversationId), ctx);
       if (conv) {
         host.releaseApprovals(conversationId);
         await conv.abort(ctx, { background: true });
@@ -610,8 +434,8 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     scheduler,
     work,
     usagePost,
-    harness: host.harness,
-    services: host.services,
+    harness: harness,
+    services: services,
     ensureDmThread: host.ensureDmThread,
     subscribe: host.subscribe,
     createTaskWorkerConversation: host.createTaskWorkerConversation,
@@ -620,7 +444,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     liveState: host.liveState,
     // `setThreadAgentOverrides` 现在回执实际写入的模型 / 档位（聊天窗口的切模用得上）；这条路径只要写进去，回执丢掉。
     reconfigureWorker: async ({ conversationId, model, modelName, clearModel, thinkingLevel, clearThinkingLevel, inheritBotThinking }) => {
-      await host.threads().setThreadAgentOverrides(conversationId, {
+      await threads().setThreadAgentOverrides(conversationId, {
         model,
         modelName,
         clearModel,
@@ -681,7 +505,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     db: host.db,
     work,
     conversations,
-    harness: host.harness,
+    harness: harness,
     liveState: host.liveState,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
@@ -705,14 +529,14 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   const compaction = new CompactionGate({
     store: host.store,
     models: host.models,
-    harness: host.harness,
+    harness: harness,
     whoIs: host.whoIs,
   });
   const retention = new RetentionService({
     db: host.db,
     memoryDb: host.memoryDb,
-    harness: host.harness,
-    threads: host.threads,
+    harness: harness,
+    threads: threads,
     unsubscribe: (conversationId) => conversations.unsubscribe(conversationId),
     applyUploadsRetention: host.applyUploadsRetention,
     deleteBackgroundJobsForBot: (botId, createdBefore) => backgroundJobs.deleteForBot(botId, createdBefore),

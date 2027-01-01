@@ -9,10 +9,23 @@ import { effectiveRules, loadSecurityPolicy, SECURITY_PRESET_LIST, SECURITY_PRES
 import { readModelCompaction, resolveSettings, SETTINGS, getSpec } from '../domain/settings.js';
 import { UPLOADS_TRASH_RETENTION_DAYS, trashedUploadsUsage } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
-import type { Platform } from '../runtime/platform.js';
+import type { BotDb } from '../db.js';
+import type { SecurityPolicy } from '../domain/security.js';
+import type { DomainStore } from '../domain/store.js';
 import { readUsageDaily, resolveUsageWindow } from '../runtime/usage-ledger.js';
-import { listAllUploads } from '../media/uploads-gc.js';
+import { listAllUploads, type UploadsUsage } from '../media/uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+export interface SettingsRouteDeps {
+  readonly store: Pick<DomainStore, 'listBots' | 'getBot'>;
+  readonly db: Pick<BotDb, 'db'>;
+  uploadsUsage(): UploadsUsage;
+  saveCompactionSettings(policy: CompactionPolicy): CompactionPolicy;
+  saveGlobalSettings(values: Record<string, unknown>): unknown;
+  saveModelCompaction(patch: Record<string, number | null>): Record<string, number>;
+  saveBotOverrides(botId: string, overrides: Record<string, unknown>): unknown;
+  saveSecurity(policy: SecurityPolicy): unknown;
+}
 
 const log = createLogger('usage');
 
@@ -56,7 +69,7 @@ const updateSecuritySchema = obj(
  * 「多」是相对旧值算的：已经超过旧值的文件本来就要被移走，把它们算进去就是吓人。不读缓存、不读索引，直接
  * 一次目录扫描（与下一轮扫描同一份数据源，不另存一份可能过时的计数）。
  */
-function countAdditionallyTrashed(platform: Platform, current: number, next: number, now: number): number {
+function countAdditionallyTrashed(platform: SettingsRouteDeps, current: number, next: number, now: number): number {
   const dayMs = 24 * 60 * 60 * 1000;
   const files = listAllUploads(platform.store.listBots().map((bot) => bot.id));
   return files.filter((file) => {
@@ -65,7 +78,7 @@ function countAdditionallyTrashed(platform: Platform, current: number, next: num
   }).length;
 }
 
-export function registerSettings(app: Hono, platform: Platform): void {
+export function registerSettings(app: Hono, platform: SettingsRouteDeps): void {
   /**
    * Settings screen payload: the registry that describes every key, the resolved values and which layer won
    * each one. The screen renders itself from `schema`, so adding a setting needs no front-end change.

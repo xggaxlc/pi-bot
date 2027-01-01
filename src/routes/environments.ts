@@ -14,9 +14,17 @@ import {
   validateEnvironmentConfig,
   type RemoteEnvironmentConfig,
 } from '../domain/environments.js';
-import type { Platform } from '../runtime/platform.js';
 import { HostKeyConfirmationRequiredError, HostKeyMismatchError } from '../runtime/environments-pool.js';
+import type { probeEnvironment, scanEnvironmentHostKey } from '../runtime/platform-facets.js';
 import { parseJsonBody } from './http.js';
+
+export interface EnvironmentsRouteDeps {
+  closeEnvironmentConnection(id: string): void;
+  scanEnvironmentHostKey(id: string): ReturnType<typeof scanEnvironmentHostKey>;
+  acceptEnvironmentHostKey(id: string, lines: string[]): Promise<unknown>;
+  forgetEnvironmentHostKey(id: string): Promise<unknown>;
+  probeEnvironment(id: string): ReturnType<typeof probeEnvironment>;
+}
 
 const upsertEnvironmentSchema = obj({}, { open: true });
 
@@ -35,7 +43,7 @@ const probeEnvironmentSchema = obj(
   { open: true },
 );
 
-export function registerEnvironments(app: Hono, platform: Platform): void {
+export function registerEnvironments(app: Hono, platform: EnvironmentsRouteDeps): void {
   function maskEnvironment(env: RemoteEnvironmentConfig) {
     return {
       id: env.id,
