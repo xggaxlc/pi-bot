@@ -6,7 +6,7 @@ import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 
 import type { DesktopStatus } from '../kernel-plugins/desktop/shared/types.js';
-import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { KernelClientBundler } from '../src/kernel/host/client-bundler.js';
 import { REPO_BUILTIN_KERNEL_PLUGINS_DIR } from '../src/kernel/manifest.js';
 import { h, importWeb, installSsrDialogPortal, renderUi, repoRoot } from './helpers/web.js';
 

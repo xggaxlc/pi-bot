@@ -82,7 +82,7 @@ export interface PlatformWiringHost {
   applyUploadsRetention(options?: { now?: number; purge?: boolean; backup?: () => Promise<void> | void }): Promise<UploadsRetentionResult>;
   extensionToolRisk?: (tool: string) => 'read' | 'write' | undefined;
   isKernelTool?: (tool: string) => boolean;
-  kernel?: import('../kernel/host.js').PluginKernel;
+  kernel?: import('../kernel/host/host.js').PluginKernel;
   onConversationReset?: (conversationId: string) => void;
   clearTelemetryConversation?: (conversationId: string) => void;
   purgeBotPluginData?: (botId: string, conversationIds: readonly string[], options?: { purgeBotScope?: boolean }) => void;

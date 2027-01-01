@@ -25,7 +25,7 @@ import {
   EXTERNAL_MCP_TOOL_GROUPS,
   createDefaultSettings,
 } from '../kernel-plugins/external-mcp-tools/shared/catalog.js';
-import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { KernelClientBundler } from '../src/kernel/host/client-bundler.js';
 import { findChromium, launchChromium, tempDir } from './helpers/cdp.js';
 
 const REPO = path.resolve(import.meta.dirname, '..');

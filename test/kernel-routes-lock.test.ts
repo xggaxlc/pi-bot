@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { PluginKernel } from '../src/kernel/index.js';
-import { pendingPluginLockCount } from '../src/kernel/plugin-locks.js';
+import { pendingPluginLockCount } from '../src/kernel/host/plugin-locks.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { readZip } from '../src/util/zip.js';
 

@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { afterEach } from 'node:test';
 import { Hono } from 'hono';
-import type { NpmInstallRunner } from '../src/kernel/deps.js';
+import type { NpmInstallRunner } from '../src/kernel/creator/deps.js';
 import { KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { createZip, readZip } from '../src/util/zip.js';

@@ -4,7 +4,7 @@ import { loadAcpConfig } from '../../domain/acp-config.js';
 import type {
   KernelAcpRunAgentCommandInput,
   KernelAcpRunAgentCommandResult,
-} from '../../kernel/acp-registry.js';
+} from '../../kernel/services/acp-registry.js';
 import { applyBundledAcpEnvDefaults } from './bundled-command.js';
 import { buildAcpChildEnv } from './process-pool.js';
 import { resolveWorkingDir } from './usage-cli.js';

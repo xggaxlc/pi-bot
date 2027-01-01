@@ -39,8 +39,8 @@ export { AppThread } from '../domain/docs.js';
 export { conversationIdOf, conversationKey } from '../domain/conversation-id.js';
 export { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 export { isRoutineWorkerSession } from '../runtime/session-kind.js';
-export { KERNEL_CHANNEL_ENTRY_KIND } from './channel-service.js';
-export { OutboundFileError } from './uploads-service.js';
+export { KERNEL_CHANNEL_ENTRY_KIND } from './services/channel-service.js';
+export { OutboundFileError } from './services/uploads-service.js';
 
 export {
   callPlatformMcpTool,
@@ -65,7 +65,7 @@ export {
   scanShellPathCandidates,
   type CanonicalPathCheck,
   type CodingToolName,
-} from './external-mcp-host-tools.js';
+} from './services/external-mcp-host-tools.js';
 
 export type { AcpAgentInput, AcpAgentStatus, AcpPermissionMode } from '../contracts/acp.js';
 export type {
@@ -80,7 +80,7 @@ export type {
   KernelAcpRunAgentCommandResult,
   KernelAcpToolRegistration,
   KernelAcpUpsertAgentInput,
-} from './acp-registry.js';
+} from './services/acp-registry.js';
 export type {
   ExternalMcpCallOutcome,
   ExternalMcpContentBlock,
@@ -90,7 +90,7 @@ export type {
   ExternalMcpToolResult,
   KernelExternalMcpService,
   KernelExternalMcpToolRegistration,
-} from './external-mcp-registry.js';
+} from './services/external-mcp-registry.js';
 export type {
   KernelChannelAdapter,
   KernelChannelDelivery,
@@ -105,32 +105,32 @@ export type {
   KernelSubmitNativeInput,
   KernelTurnOutcome,
   KernelWakeSourceHandler,
-} from './channel-service.js';
+} from './services/channel-service.js';
 export type {
   KernelExtensionRegistration,
-} from './harness-registry.js';
+} from './services/harness-registry.js';
 export type {
   KernelWsConnectionContext,
   KernelWsHandler,
   KernelWsMountOptions,
-} from './http-registry.js';
+} from './services/http-registry.js';
 export type {
   KernelBotPurgedReason,
   KernelConversationRunEndedInfo,
   KernelLifecycleService,
   KernelRetentionRunResult,
   KernelTrashBotEntry,
-} from './lifecycle-service.js';
+} from './services/lifecycle-service.js';
 export type {
   KernelMediaMetadata,
   KernelMediaRawEncodeOptions,
   KernelMediaService,
   KernelMediaTranscodeOptions,
   KernelMediaTranscodeResult,
-} from './media-service.js';
+} from './services/media-service.js';
 export type {
   ScopedPluginSecrets,
-} from './secrets-vault.js';
+} from './services/secrets-vault.js';
 export type {
   KernelToolActivityCategory,
   KernelToolLocale,
@@ -146,7 +146,7 @@ export type {
   KernelOutboundFileResult,
   KernelReadOutboundFileInput,
   KernelUploadsService,
-} from './uploads-service.js';
+} from './services/uploads-service.js';
 export type { ApprovalRequester } from '../contracts/work.js';
 export type {
   KernelPluginManifest,

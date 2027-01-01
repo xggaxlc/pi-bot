@@ -10,7 +10,7 @@ import {
   MAX_FILE_BYTES,
   MAX_PLUGIN_ZIP_BYTES,
   MAX_TOTAL_DRAFT_BYTES,
-} from '../src/kernel/creator-package.js';
+} from '../src/kernel/creator/creator-package.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { writeGuard } from '../src/routes/write-guard.js';
 import { createZip, readZip } from '../src/util/zip.js';

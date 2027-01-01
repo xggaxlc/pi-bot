@@ -852,8 +852,8 @@ test('双色调与 soft-card 头像在 base 浅/深底色上，BOT_COLORS 10 色
 
 test('motion/react 在 client-bundler 中共享映射且不重复打包，pi-bot/client 同时导出 motion 相关 API', async () => {
   const { KernelClientBundler } = await import(
-    pathToFileURL(path.join(repoRoot, 'src', 'kernel', 'client-bundler.ts')).href
-  ) as typeof import('../src/kernel/client-bundler.js');
+    pathToFileURL(path.join(repoRoot, 'src', 'kernel', 'host', 'client-bundler.ts')).href
+  ) as typeof import('../src/kernel/host/client-bundler.js');
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-motion-shim-'));
   const prevModules = (globalThis as Record<string, unknown>).__PI_BOT_MODULES__;
@@ -925,10 +925,10 @@ test('AppSettingsTabMeta 支持可选 group 与 icon，slot-catalog 描述同步
   assert.match(typesSrc, /interface AppSettingsTabMeta[\s\S]*group\?:\s*'appearance'\s*\|\s*'extensions';/);
   assert.match(typesSrc, /interface AppSettingsTabMeta[\s\S]*icon\?:\s*React\.ComponentType<\{\s*className\?:\s*string\s*\}>;/);
 
-  const catalog = await import(path.join(repoRoot, 'src', 'kernel', 'slot-catalog.ts')) as {
+  const catalog = await import(path.join(repoRoot, 'src', 'kernel', 'creator', 'slot-catalog.ts')) as {
     SLOT_CATALOG?: Array<{ name: string; description: string }>;
   };
-  const fsSrc = fs.readFileSync(path.join(repoRoot, 'src', 'kernel', 'slot-catalog.ts'), 'utf8');
+  const fsSrc = fs.readFileSync(path.join(repoRoot, 'src', 'kernel', 'creator', 'slot-catalog.ts'), 'utf8');
   assert.ok(fsSrc.includes('app.settings.tab') && fsSrc.includes('group?:') && fsSrc.includes('appearance') && fsSrc.includes('extensions') && fsSrc.includes('icon?:'), 'slot-catalog.ts 描述包含 group 与 icon 字段');
   void catalog;
 

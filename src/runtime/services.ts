@@ -451,8 +451,8 @@ export interface PluginServices {
   browserExtAssetVersion?(assetId: string): string | undefined;
 
   // ------------------------------------------------------- cordis kernel plugins
-  readonly kernelAcpTools?: import('../kernel/acp-registry.js').KernelAcpService;
-  readonly kernelCreator?: import('../kernel/creator.js').KernelPluginCreatorService;
+  readonly kernelAcpTools?: import('../kernel/services/acp-registry.js').KernelAcpService;
+  readonly kernelCreator?: import('../kernel/creator/creator.js').KernelPluginCreatorService;
 
   // ------------------------------------------------------- swarm collaboration rooms
   readonly swarms?: import('./swarm/service.js').SwarmService;

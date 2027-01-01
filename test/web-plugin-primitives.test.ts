@@ -543,7 +543,7 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
 
   // 2) src/kernel/client-bundler.ts 必须直接引用契约常量，不许再手写一份清单。
   const bundlerSource = fs.readFileSync(
-    path.join(repoRoot, 'src', 'kernel', 'client-bundler.ts'),
+    path.join(repoRoot, 'src', 'kernel', 'host', 'client-bundler.ts'),
     'utf8',
   );
   const shimCall = bundlerSource.match(
@@ -558,8 +558,8 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   );
   assert.match(
     bundlerSource,
-    /import\s*\{[^}]*\bPI_BOT_CLIENT_EXPORTS\b[^}]*\}\s*from\s*['"]\.\.\/contracts\/kernel-client\.js['"]/,
-    'client-bundler 应从 ../contracts/kernel-client.js 引入 PI_BOT_CLIENT_EXPORTS',
+    /import\s*\{[^}]*\bPI_BOT_CLIENT_EXPORTS\b[^}]*\}\s*from\s*['"]\.\.\/\.\.\/contracts\/kernel-client\.js['"]/,
+    'client-bundler 应从 ../../contracts/kernel-client.js 引入 PI_BOT_CLIENT_EXPORTS',
   );
   const bundlerExports = [...PI_BOT_CLIENT_EXPORTS];
 

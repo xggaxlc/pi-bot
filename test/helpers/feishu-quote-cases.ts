@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { installKernelModuleHooks } from '../../src/kernel/module-hooks.js';
+import { installKernelModuleHooks } from '../../src/kernel/host/module-hooks.js';
 import {
   bot, feishu, host, model, of, queued, release, running, say, sentRecorded, sleep, slow, until, world,
   type Host, type Kind, type Post,

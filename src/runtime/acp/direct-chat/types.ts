@@ -201,7 +201,7 @@ export interface AcpDirectChatRunnerDeps {
   isImmutableWakeSource?: (sourceKind: string) => boolean;
   listPromptSections?: (
     context: import('../../acp-platform-bridge.js').AcpBridgeSessionContext,
-  ) => import('../../../kernel/acp-registry.js').KernelAcpPromptSectionDescriptor[];
+  ) => import('../../../kernel/services/acp-registry.js').KernelAcpPromptSectionDescriptor[];
 }
 
 export interface AcpDirectSendInput {

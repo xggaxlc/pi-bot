@@ -270,8 +270,8 @@ fs.writeFileSync(legacySecretsFile, legacySecretsRaw, { encoding: 'utf8', mode: 
 const legacySecretsHashBefore = sha256Hex(fs.readFileSync(legacySecretsFile, 'utf8'));
 
 const { app, platform } = await import('../src/server.js');
-const { PluginKernel } = await import('../src/kernel/host.js');
-const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/module-hooks.js');
+const { PluginKernel } = await import('../src/kernel/host/host.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/host/module-hooks.js');
 const { KernelPluginsDb } = await import('../src/db/kernel-plugins.js');
 
 installKernelModuleHooks();

@@ -20,9 +20,9 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 
 const { EventBus } = await import('../src/runtime/events.js');
-const { PluginKernel } = await import('../src/kernel/host.js');
-const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/module-hooks.js');
-const { KernelSecretsService } = await import('../src/kernel/secrets-vault.js');
+const { PluginKernel } = await import('../src/kernel/host/host.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../src/kernel/host/module-hooks.js');
+const { KernelSecretsService } = await import('../src/kernel/services/secrets-vault.js');
 
 installKernelModuleHooks();
 registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));

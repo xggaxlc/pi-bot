@@ -18,7 +18,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 
 const { app, platform } = await import('../src/server.js');
-const { KernelUploadsService } = await import('../src/kernel/uploads-service.js');
+const { KernelUploadsService } = await import('../src/kernel/services/uploads-service.js');
 const F = await import('../kernel-plugins/feishu/server/db.js');
 const { createFeishuSchema } = await import('../kernel-plugins/feishu/server/schema.js');
 const { createFeishuSecretStore } = await import('../kernel-plugins/feishu/server/secrets.js');
