@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export const REPO_ROOT = path.resolve(HERE, '..');
-export const TEST_FILE_RE = /^test\/[^/\\]+\.test\.ts$/;
+export const TEST_FILE_RE = /^test\/(?!helpers\/|fixtures\/)(?:(?!\.{1,2}\/)[^/\\]+\/)*[^/\\]+\.test\.ts$/;
 export const MAX_FAST_TESTS = 25;
 
 // 纯文档 / 非代码改动：不需要 typecheck，也不需要测试。
@@ -149,13 +149,33 @@ function buildFragmentMatcher(fragment) {
   return new RegExp(`(?:^|[/'"\`])${escapeRegExp(fragment)}(?:\\.(?:[cm]?[jt]sx?)|['"\`/])`);
 }
 
+const SKIP_TOP_LEVEL_TEST_DIRS = new Set(['helpers', 'fixtures', '__snapshots__']);
+
+/**
+ * 递归列出 `test/` 下所有 `*.test.ts`（跳过顶层 `helpers/`、`fixtures/`、`__snapshots__/` 与任意层 `node_modules/`），
+ * 返回按 POSIX `/` 分隔、确定性字典序排列的相对路径。
+ */
 export function listTestFiles(rootDir = REPO_ROOT) {
-  const dir = path.join(rootDir, 'test');
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.test.ts'))
-    .map((entry) => `test/${entry.name}`)
-    .sort();
+  const testRoot = path.join(rootDir, 'test');
+  if (!fs.existsSync(testRoot)) return [];
+  const results = [];
+  const walk = (absDir, relPrefix) => {
+    for (const entry of fs.readdirSync(absDir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules') continue;
+        if (relPrefix === '' && SKIP_TOP_LEVEL_TEST_DIRS.has(entry.name)) continue;
+        const nextRel = relPrefix === '' ? entry.name : `${relPrefix}/${entry.name}`;
+        walk(path.join(absDir, entry.name), nextRel);
+        continue;
+      }
+      if (entry.isFile() && entry.name.endsWith('.test.ts')) {
+        const rel = relPrefix === '' ? `test/${entry.name}` : `test/${relPrefix}/${entry.name}`;
+        results.push(rel);
+      }
+    }
+  };
+  walk(testRoot, '');
+  return results.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 function invariantTestsFor(changedFiles, testFileSet) {
@@ -171,7 +191,11 @@ function invariantTestsFor(changedFiles, testFileSet) {
     if (file.startsWith('prompts/') || file.startsWith('src/prompts/')) {
       for (const promptTest of PROMPT_GATE_TESTS) addIfPresent(promptTest);
     }
-    if (file === 'scripts/check-arch.mjs' || file === 'scripts/check-arch-baseline.json') {
+    if (
+      file === 'scripts/check-arch.mjs' ||
+      file.startsWith('scripts/arch/') ||
+      file === 'scripts/check-arch-baseline.json'
+    ) {
       addIfPresent('test/check-arch.test.ts');
     }
     if (
@@ -299,7 +323,7 @@ export function selectAffectedTests(changedFiles, rootDir = REPO_ROOT, options =
       // tools/browser-extension/：扩展目录下任何改动都优先覆盖全部 browser-ext-* 测试（全是快测试）。
       if (file.startsWith('tools/browser-extension/')) {
         for (const testFile of testFiles) {
-          if (testFile.startsWith('test/browser-ext-')) {
+          if (testFile.startsWith('test/browser-ext-') || testFile.startsWith('test/browser-ext/')) {
             addSelected(testFile, '浏览器扩展域映射');
           }
         }

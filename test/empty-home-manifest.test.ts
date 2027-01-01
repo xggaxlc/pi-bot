@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -22,6 +23,7 @@ import {
   REQUIRED_HOME_MODULES,
   TEST_FILE_RE,
   validateHomeModuleScan,
+  validateManifest,
 } from '../scripts/check-empty-home-manifest.mjs';
 import { repoRoot } from './helpers/web.js';
 
@@ -65,4 +67,37 @@ test('清单非空且足够大（防止有人把清单清空当成「优化」�
   // 2026-12 v0.40.24 树上是三十多个文件；下限取 30 留余量，
   // 但只要有人写 `--update` 之外的手脚（比如整份清空）就会立刻红。
   assert.ok(manifest.length >= 30, `清单只有 ${manifest.length} 个文件，少于下限 30，疑似被清空`);
+});
+
+test('支持嵌套 test/<domain>/*.test.ts 并排除 helpers/fixtures', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-empty-home-nested-'));
+  try {
+    const write = (rel: string, content: string) => {
+      const abs = path.join(fixture, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, 'utf8');
+    };
+    const signal = ['os', 'homedir'].join('.');
+    write('test/flat.test.ts', `export const x = ${signal}();\n`);
+    write('test/domain/nested.test.ts', `export const y = ${signal}();\n`);
+    write('test/helpers/skip.test.ts', `export const s = ${signal}();\n`);
+    write('test/fixtures/skip.test.ts', `export const f = ${signal}();\n`);
+
+    const found = computeHomeSensitiveTests(fixture).map((entry) => entry.file);
+    assert.deepEqual(found, ['test/domain/nested.test.ts', 'test/flat.test.ts']);
+
+    const okProblems = validateManifest(computeHomeSensitiveTests(fixture), found, fixture);
+    assert.deepEqual(okProblems, []);
+
+    const badProblems = validateManifest(
+      computeHomeSensitiveTests(fixture),
+      [...found, 'test/helpers/skip.test.ts', 'test/fixtures/skip.test.ts'],
+      fixture,
+    );
+    assert.equal(badProblems.length, 1);
+    assert.match(badProblems[0], /test\/helpers\/skip\.test\.ts/);
+    assert.match(badProblems[0], /test\/fixtures\/skip\.test\.ts/);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
 });

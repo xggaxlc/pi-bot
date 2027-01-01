@@ -93,3 +93,38 @@ test('check-fast：启动失败返回 launchError，与断言失败（非零退�
   assert.equal(assertionFailure.status, 1);
   assert.equal(assertionFailure.launchError, null);
 });
+
+test('check-fast：full 模式发现嵌套 test/<domain>/*.test.ts 并跳过 helpers/fixtures', () => {
+  const { root, tsxEntry } = makeTsxFixture();
+  const write = (rel: string) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, 'export {};\n', 'utf8');
+  };
+  write('test/flat.test.ts');
+  write('test/db/nested.test.ts');
+  write('test/helpers/ignored.test.ts');
+  write('test/fixtures/ignored.test.ts');
+
+  const fullInvocation = buildTsxInvocation(root, { mode: 'full', reason: '', tests: [] });
+  assert.deepEqual(fullInvocation, {
+    executable: process.execPath,
+    args: [
+      tsxEntry,
+      '--test',
+      '--test-concurrency=8',
+      '--import',
+      './test/helpers/tmp-cleanup.ts',
+      'test/db/nested.test.ts',
+      'test/flat.test.ts',
+    ],
+    shell: false,
+  });
+
+  const nestedSubset = buildTsxInvocation(root, {
+    mode: 'subset',
+    reason: '',
+    tests: ['test/db/nested.test.ts'],
+  });
+  assert.ok(nestedSubset.args.includes('test/db/nested.test.ts'));
+});

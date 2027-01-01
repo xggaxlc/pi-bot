@@ -34,12 +34,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listTestFiles as discoverTestFiles, TEST_FILE_RE } from './select-affected-tests.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 export const DEFAULT_ROOT = path.resolve(HERE, '..');
 export const MANIFEST_REL = 'test/empty-home-files.txt';
-export const TEST_FILE_RE = /^test\/[^/\\]+\.test\.ts$/;
+export { TEST_FILE_RE };
 
 // 规则 1：测试文件自身读 home 的文字信号。顺序有意义：靠前的先命中，报错原因更好读。
 export const SOURCE_SIGNALS = [
@@ -115,14 +116,9 @@ export const MANIFEST_HEADER = [
   '# 在开发机上绿、CI 上红——那才是真风险。所以宁可多收。',
 ];
 
-/** test/ 下的全部测试文件（相对仓库根，已排序）。 */
+/** test/ 下的全部测试文件（含嵌套域子目录，跳过 helpers/fixtures，相对仓库根 POSIX 排序）。 */
 export function listTestFiles(rootDir = DEFAULT_ROOT) {
-  const dir = path.join(rootDir, 'test');
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.test.ts'))
-    .map((entry) => `test/${entry.name}`)
-    .sort();
+  return discoverTestFiles(rootDir);
 }
 
 /**
@@ -253,7 +249,7 @@ export function validateManifest(computed, manifest, rootDir = DEFAULT_ROOT) {
   const notTestFile = manifest.filter((file) => !TEST_FILE_RE.test(file));
   if (notTestFile.length > 0) {
     problems.push(
-      `清单里有 ${notTestFile.length} 个路径不属于 \`test/*.test.ts\`，请删除：\n` +
+      `清单里有 ${notTestFile.length} 个路径不属于 \`test/**/*.test.ts\`，请删除：\n` +
         notTestFile.map((file) => ` - ${file}`).join('\n'),
     );
   }

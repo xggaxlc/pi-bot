@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { collectChangedFiles, REPO_ROOT, selectAffectedTests } from './select-affected-tests.mjs';
+import { collectChangedFiles, listTestFiles, REPO_ROOT, selectAffectedTests } from './select-affected-tests.mjs';
 
 /**
  * 解析 tsx 真正的 JS 入口（`node_modules/tsx/dist/cli.mjs`）。
@@ -32,14 +32,17 @@ export function resolveTsxEntry(repoRoot) {
   return path.join(repoRoot, 'node_modules/tsx/dist/cli.mjs');
 }
 
-/** 组装一次测试运行参数（`--test ...` + 选中的测试文件 / 全量 glob）。 */
-export function buildTestArgs(selection) {
+/** 组装一次测试运行参数（`--test ...` + 选中的测试文件 / 全量测试文件清单）。 */
+export function buildTestArgs(selection, repoRoot = REPO_ROOT) {
+  const targets = selection.mode === 'full'
+    ? (fs.existsSync(path.join(repoRoot, 'test')) ? listTestFiles(repoRoot) : ['test/**/*.test.ts'])
+    : selection.tests;
   return [
     '--test',
     '--test-concurrency=8',
     '--import',
     './test/helpers/tmp-cleanup.ts',
-    ...(selection.mode === 'full' ? ['test/*.test.ts'] : selection.tests),
+    ...targets,
   ];
 }
 
@@ -50,7 +53,7 @@ export function buildTestArgs(selection) {
 export function buildTsxInvocation(repoRoot, selection) {
   return {
     executable: process.execPath,
-    args: [resolveTsxEntry(repoRoot), ...buildTestArgs(selection)],
+    args: [resolveTsxEntry(repoRoot), ...buildTestArgs(selection, repoRoot)],
     shell: false,
   };
 }

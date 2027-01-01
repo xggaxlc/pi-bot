@@ -7,10 +7,13 @@ import test from 'node:test';
 import { parse as parseYaml } from 'yaml';
 import {
   balanceShards,
+  listAllTestFiles,
   parseShardSpec,
   selectRelatedSlowTests,
+  slowTestDomains,
   verifyShardBuckets,
   verifyTierManifest,
+  verifyUnitIntegrationPartition,
 } from '../scripts/test-tier-lib.mjs';
 import {
   mergeTimings,
@@ -330,4 +333,72 @@ test('parseArgs: --files and timeout options parse and reject conflicting select
   assert.equal(o.fileTimeoutMs, 5000);
   assert.equal(o.totalTimeoutMs, 20000);
   assert.throws(() => parseArgs(['--files=test/a.test.ts', '--pr-files=src/db.ts']), /cannot be combined/);
+});
+
+test('nested test/<domain>/*.test.ts discovery, tier partitioning, sharding and PR slow selection', () => {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-nested-tier-'));
+  try {
+    const write = (rel: string, content: string) => {
+      const abs = path.join(fixture, rel);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, content, 'utf8');
+    };
+    write('test/flat-unit.test.ts', 'export const a = 1;\n');
+    write('test/db/schema-check.test.ts', "import { openDb } from '../../src/db.js';\nopenDb();\n");
+    write('test/feishu/binding.test.ts', `import { x } from '../../${['src', 'runtime', 'platform.js'].join('/')}';\nvoid x;\n`);
+    write('test/runtime/acp/server-smoke.test.ts', `import { s } from '../../../${['src', 'server.js'].join('/')}';\nvoid s;\n`);
+    write('test/helpers/skip.test.ts', 'export const skip1 = 1;\n');
+    write('test/fixtures/skip.test.ts', 'export const skip2 = 1;\n');
+
+    const discovered = listAllTestFiles(fixture);
+    assert.deepEqual(discovered, [
+      'test/db/schema-check.test.ts',
+      'test/feishu/binding.test.ts',
+      'test/flat-unit.test.ts',
+      'test/runtime/acp/server-smoke.test.ts',
+    ]);
+
+    const ui = verifyUnitIntegrationPartition(discovered, fixture);
+    assert.deepEqual(ui, { unitCount: 1, integrationCount: 3 });
+
+    const manifest = { slow: ['test/feishu/binding.test.ts', 'test/runtime/acp/server-smoke.test.ts'] };
+    const tiered = verifyTierManifest(discovered, manifest);
+    assert.deepEqual(tiered.fastFiles, ['test/db/schema-check.test.ts', 'test/flat-unit.test.ts']);
+    assert.deepEqual(tiered.slowFiles, manifest.slow);
+
+    assert.throws(
+      () => verifyTierManifest(discovered, { slow: ['test/helpers/skip.test.ts'] }),
+      /invalid test path/,
+    );
+    assert.throws(
+      () => verifyTierManifest(discovered, { slow: ['test/fixtures/skip.test.ts'] }),
+      /invalid test path/,
+    );
+
+    const buckets = balanceShards(discovered, 2, {
+      defaultMs: 1000,
+      files: {
+        'test/feishu/binding.test.ts': 10000,
+        'test/runtime/acp/server-smoke.test.ts': 9000,
+      },
+    });
+    verifyShardBuckets(discovered, buckets);
+    assert.equal(buckets[0].length + buckets[1].length, discovered.length);
+
+    assert.ok(slowTestDomains('test/feishu/binding.test.ts').has('feishu'));
+    assert.ok(slowTestDomains('test/db/schema-check.test.ts').has('db'));
+    assert.ok(slowTestDomains('test/runtime/acp/server-smoke.test.ts').has('acp'));
+
+    const prFeishu = selectRelatedSlowTests({
+      changedFiles: ['src/runtime/feishu/lark-send.ts'],
+      allFiles: discovered,
+      fastFiles: tiered.fastFiles,
+      slowFiles: tiered.slowFiles,
+      rootDir: fixture,
+    });
+    assert.equal(prFeishu.mode, 'subset');
+    assert.deepEqual(prFeishu.slowTests, ['test/feishu/binding.test.ts']);
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
 });
