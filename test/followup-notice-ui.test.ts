@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 
@@ -259,11 +257,11 @@ test('ChatEntryRow renders FollowupNoticeRow even when collapsedIntoPrev is true
   }
 });
 
-test('app-skins structureCss softens [data-thread-note] > span radius and left-aligns wrapped notes', () => {
-  const cssPath = path.resolve('kernel-plugins/app-skins/skins/structureCss.ts');
-  const source = fs.readFileSync(cssPath, 'utf8');
-  const match = /\$\{s\} \[data-thread-note\] > span \{([\s\S]*?)\}/.exec(source);
-  assert.ok(match, 'expected [data-thread-note] > span rule in structureCss.ts');
+test('app-skins structureCss softens [data-thread-note] > span radius and left-aligns wrapped notes', async () => {
+  const { buildStructureCss } = await import('../kernel-plugins/app-skins/skins/structureCss.js');
+  const css = buildStructureCss('[data-theme-preset="test"]');
+  const match = /\[data-theme-preset="test"\] \[data-thread-note\] > span \{([\s\S]*?)\}/.exec(css);
+  assert.ok(match, 'expected [data-thread-note] > span rule in generated structure CSS');
   const block = match[1]!;
   assert.match(block, /border-radius:\s*var\(--radius-md\)\s*!important/);
   assert.equal(block.includes('--radius-pill'), false);

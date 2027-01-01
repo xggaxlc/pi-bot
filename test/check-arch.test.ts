@@ -607,3 +607,50 @@ test('src/ops 不得依赖 src/cli / src/routes / src/runtime / src/server / src
     assert.match(red.output, /src\/ops 不得依赖 src\/cli \/ src\/routes \/ src\/runtime \/ src\/server \/ src\/config\.ts/);
   }
 });
+
+test('kernel-plugins 不得直接依赖宿主内部实现；允许 pi-bot/kernel、pi-bot/client 与 src/contracts', () => {
+  const forbidden: Array<[string, string, Record<string, string[]>]> = [
+    ['runtime', '../../src/runtime/baz.js', { 'src/runtime/baz.ts': ['export const baz = 1;'] }],
+    ['routes', '../../src/routes/bar.js', { 'src/routes/bar.ts': ['export const bar = 1;'] }],
+    ['db', '../../src/db/store.js', { 'src/db/store.ts': ['export const store = 1;'] }],
+    ['server', '../../src/server.js', { 'src/server.ts': ['export const app = {};'] }],
+    ['cli', '../../src/cli/foo.js', { 'src/cli/foo.ts': ['export const foo = 1;'] }],
+    ['ops', '../../src/ops/bak.js', { 'src/ops/bak.ts': ['export const bak = 1;'] }],
+    ['web', '../../web/src/util.js', { 'web/src/util.ts': ['export const util = 1;'] }],
+  ];
+  for (const [label, specifier, extra] of forbidden) {
+    const tree = {
+      ...cleanTree(),
+      ...extra,
+      'kernel-plugins/demo/index.ts': [`import '${specifier}';`, 'export const x = 1;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `kernel-plugins -> ${label} 必须红：\n${red.output}`);
+    assert.match(red.output, /kernel-plugins 不得直接依赖宿主内部实现/);
+  }
+
+  const allowedTree = {
+    ...cleanTree(),
+    'src/contracts/shared.ts': ['export type Shared = string;'],
+    'src/kernel/public.ts': ['export const k = 1;'],
+    'kernel-plugins/tsconfig.json': [
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            'pi-bot/kernel': ['../src/kernel/public.ts'],
+            'pi-bot/client': ['./types/pi-bot-client.d.ts'],
+          },
+        },
+      }),
+    ],
+    'kernel-plugins/types/pi-bot-client.d.ts': ["declare module 'pi-bot/client' { export const a: number; }"],
+    'kernel-plugins/demo/index.ts': [
+      "import { k } from 'pi-bot/kernel';",
+      "import type { Shared } from '../../src/contracts/shared.js';",
+      'export const x: Shared = String(k);',
+    ],
+    'kernel-plugins/demo/client.ts': ["import { a } from 'pi-bot/client';", 'export const c = a;'],
+  };
+  const ok = runGuard({ ...allowedTree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(ok.status, 0, `kernel-plugins 合法边界导入必须绿：\n${ok.output}`);
+});

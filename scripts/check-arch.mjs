@@ -41,8 +41,8 @@ import { parseSync } from 'oxc-parser';
 /** 单文件行数上限：不在基线里的文件到了这个数就该拆了。 */
 const MAX_LINES = 800;
 
-/** 要扫的目录（相对 `<root>`）。缺的目录直接跳过，夹具不需要把两棵树都建出来。 */
-const ROOTS = ['src', 'web/src'];
+/** 要扫的目录（相对 `<root>`）。缺的目录直接跳过，夹具不需要把三棵树都建出来。 */
+const ROOTS = ['src', 'web/src', 'kernel-plugins'];
 
 /** 行数规则看哪些扩展名。CSS 也算 —— 一个 1500 行的 `index.css` 和一个 1500 行的 `.ts` 一样难读。 */
 const SOURCE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.js', '.jsx', '.mjs', '.css'];
@@ -119,6 +119,23 @@ const IMPORT_RULES = [
     allow: [],
     why: 'src/ops 是无 config/runtime/cli 依赖的运维原语层（备份、升级守护、changelog、git/升级流水线），供 CLI 与服务端共用。'
       + ' 引入 config.ts 会在 PI_BOT_TEST=1 下触发模块加载期抛错，反向依赖上层会破坏分层。',
+  },
+  {
+    id: 'kernel-plugins-no-host-internals',
+    title: 'kernel-plugins 不得直接依赖宿主内部实现',
+    from: [/^kernel-plugins\//],
+    to: [
+      /^src\/runtime(?:\.ts$|\/)/,
+      /^src\/routes(?:\.ts$|\/)/,
+      /^src\/db(?:\.ts$|\/)/,
+      /^src\/server(?:\.ts$|\/)/,
+      /^src\/cli(?:\.ts$|\/)/,
+      /^src\/ops(?:\.ts$|\/)/,
+      /^web\/src(?:\.ts$|\/)/,
+    ],
+    allow: [],
+    why: 'kernel-plugins 只能通过公开边界（pi-bot/kernel、pi-bot/client、src/contracts）与宿主交互，'
+      + '不得直接耦合宿主运行时、路由、数据库、服务入口、CLI、运维层或前端实现。',
   },
 ];
 
@@ -270,6 +287,22 @@ function readAliases(root) {
     for (const match of text.matchAll(pattern)) add(match[2], path.posix.join('web', match[4]));
   }
 
+  const kernelTsconfig = path.join(root, 'kernel-plugins', 'tsconfig.json');
+  if (fs.existsSync(kernelTsconfig)) {
+    try {
+      const paths = JSON.parse(fs.readFileSync(kernelTsconfig, 'utf-8')).compilerOptions?.paths ?? {};
+      for (const [key, targets] of Object.entries(paths)) {
+        const target = Array.isArray(targets) ? targets[0] : undefined;
+        if (typeof target !== 'string' || key.includes('*')) continue;
+        const normalizedTarget = path.posix.normalize(path.posix.join('kernel-plugins', target));
+        if (normalizedTarget.includes('node_modules')) continue;
+        aliases.push([key, normalizedTarget, true]);
+      }
+    } catch {
+      // 配置坏了不在这里报：tsc 自己会红。
+    }
+  }
+
   if (aliases.length === 0) add('@', 'web/src');
   // 前缀长的排前面：`@foo/` 必须先于 `@/` 之类被匹配（这里同前缀不会重叠，但顺序稳定更省心）。
   return aliases.sort((a, b) => b[0].length - a[0].length);
@@ -310,13 +343,16 @@ function resolveSpecifier(root, fromRelative, specifier, aliases) {
     base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
   } else {
     const project = fromRelative.split('/')[0];
-    const alias = aliases.find(
-      ([prefix, target]) => specifier.startsWith(prefix) && target.split('/')[0] === project,
-    );
+    const alias = aliases.find(([prefix, target, exact]) => {
+      if (exact) return project === 'kernel-plugins' && specifier === prefix;
+      return specifier.startsWith(prefix) && target.split('/')[0] === project;
+    });
     // 裸包名（`react`、`@radix-ui/…`），或别名不属于 importer 所在的项目（`src/` 里写 `@/x`：tsc 自己会报
     // TS2307，这里不去猜一个跨项目的目标）。
     if (alias === undefined) return undefined;
-    base = path.posix.normalize(path.posix.join(alias[1], specifier.slice(alias[0].length)));
+    base = alias[2]
+      ? alias[1]
+      : path.posix.normalize(path.posix.join(alias[1], specifier.slice(alias[0].length)));
   }
 
   const stem = base.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
