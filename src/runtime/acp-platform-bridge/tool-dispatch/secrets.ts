@@ -17,6 +17,8 @@ import { applyShellIsolation } from '../../shell-isolation.js';
 import type { PluginServices } from '../../services.js';
 import { awaitBridgeToolApproval, type BridgeApprovalDeps } from '../bridge-approval.js';
 import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
+import { createBotCommPlugin } from '../../../plugins/bot-comm.js';
+import { buildBridgeToolApi, executePluginTool } from '../plugin-adapter.js';
 import { resolveAcpWorkspaceRoot } from './messaging.js';
 
 function extractEffectiveVncPassword(raw: string | undefined): string | undefined {
@@ -116,20 +118,21 @@ export async function runRequestSecretTool(
   } catch {
     // 读不到线程元数据就按传入上下文交给 requestSecret 进一步校验
   }
-  const result = await services.requestSecret({
-    botId: bot.id,
-    conversationId,
-    name: typeof args.name === 'string' ? args.name : '',
-    label: typeof args.label === 'string' ? args.label : '',
-    reason: typeof args.reason === 'string' ? args.reason : '',
-    envId: 'local',
-    threadKind,
-    taskId,
+  // 强制 envId='local'（外部 CLI 进程只通过本机 secret_bash 使用隔离凭据库），其余校验与落库委托原生实现。
+  const localSecretServices: PluginServices = {
+    ...services,
+    requestSecret: (input) => services.requestSecret!({ ...input, envId: 'local' }),
+  };
+  return await executePluginTool({
+    plugin: createBotCommPlugin(localSecretServices),
+    toolName: 'request_secret',
+    args,
+    api: buildBridgeToolApi({
+      conversationId,
+      thread: { botId: bot.id, kind: threadKind ?? 'dm', taskId },
+    }),
+    validate: false,
   });
-  if (!result.ok) {
-    return { text: result.error, isError: true };
-  }
-  return { text: result.message };
 }
 
 export function runListSecretsTool(botId: string): BridgeToolResult {

@@ -332,7 +332,7 @@ export async function dispatchBridgeTool(
     case 'memory':
       return await runMemoryTool(services, bot, context.conversationId, args);
     case 'memory_files':
-      return runMemoryFilesTool(services, bot, context.conversationId, args);
+      return await runMemoryFilesTool(services, bot, context.conversationId, args);
     case 'memory_search':
       return await runMemorySearchTool(services, context.conversationId, args);
     case 'send_file':
@@ -346,7 +346,7 @@ export async function dispatchBridgeTool(
     case 'platform':
       return await runPlatformAdminBridgeTool(deps, services, context, args);
     case 'list_tasks':
-      return runListTasksTool(services, bot.id, args);
+      return await runListTasksTool(services, bot.id, args, context.conversationId);
     case 'send_message':
       return await runSendMessageTool(services, bot.id, context.conversationId, args);
     case 'assign_task':
@@ -354,13 +354,13 @@ export async function dispatchBridgeTool(
     case 'message_task':
       return await runMessageTaskTool(services, bot.id, context.conversationId, args);
     case 'cancel_task':
-      return await runCancelTaskTool(services, bot.id, args);
+      return await runCancelTaskTool(services, bot.id, args, context);
     case 'report_to_user':
       return await runReportToUserTool(services, bot.id, context.conversationId, args);
     case 'spawn_subagent':
       return await runSpawnSubagentTool(services, context.conversationId, args);
     case 'cancel_subagent':
-      return await runCancelSubagentTool(services, bot.id, args);
+      return await runCancelSubagentTool(services, bot.id, args, context);
     case 'routine_list':
       return runRoutineListTool(services, bot);
     case 'routine_create':
@@ -378,9 +378,9 @@ export async function dispatchBridgeTool(
     case 'routine_cancel_run':
       return await runRoutineCancelRunTool(services, bot, args);
     case 'routine_history':
-      return runRoutineHistoryTool(services, bot, args);
+      return await runRoutineHistoryTool(services, bot, args);
     case 'routine_complete':
-      return runRoutineCompleteTool(context.conversationId, args, deps.options.onRoutineComplete);
+      return await runRoutineCompleteTool(context.conversationId, args, deps.options.onRoutineComplete);
     case 'swarm':
       return await runSwarmManagementBridgeTool(services, context, args);
     case 'swarm_post':

@@ -1,11 +1,13 @@
 import path from 'node:path';
 import { PATHS } from '../../../config.js';
 import { loadAcpConfig } from '../../../domain/acp-config.js';
+import { resolveCanonicalPath } from '../../../domain/path-normalize.js';
 import type { BotConfig } from '../../../domain/types.js';
 import { createLogger } from '../../../log.js';
-import { resolveCanonicalPath } from '../../../domain/path-normalize.js';
+import { createBotCommPlugin } from '../../../plugins/bot-comm.js';
 import { isEqualOrChild } from '../../acp/direct-chat/shared.js';
 import type { PluginServices } from '../../services.js';
+import { buildBridgeToolApi, executePluginTool } from '../plugin-adapter.js';
 import type { BridgeToolResult } from '../types.js';
 
 const log = createLogger('acp-platform-bridge');
@@ -99,14 +101,28 @@ export async function runSendMessageTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const result = await services.sendBotMessage({
-    fromBotId,
-    toBotId: typeof args.to === 'string' ? args.to.trim() : '',
-    text: typeof args.text === 'string' ? args.text.trim() : '',
+  // ACP 桥历来默认 followUp（原生工具默认 steer）；显式传入归一化后的 mode 后委托原生实现。
+  const normalizedArgs: Record<string, unknown> = {
+    ...args,
     mode: args.mode === 'steer' ? 'steer' : 'followUp',
-    fromConversationId: conversationId,
+  };
+  const wrappedServices: PluginServices =
+    typeof services.whoIs === 'function'
+      ? services
+      : ({
+          ...services,
+          whoIs: async () => ({
+            bot: { id: fromBotId },
+            thread: { botId: fromBotId, kind: 'dm', taskId: '' },
+          }),
+        } as unknown as PluginServices);
+  return await executePluginTool({
+    plugin: createBotCommPlugin(wrappedServices),
+    toolName: 'send_message',
+    args: normalizedArgs,
+    api: buildBridgeToolApi({ conversationId }),
+    validate: false,
   });
-  return { text: result.message, isError: !result.ok };
 }
 
 export async function runReportToUserTool(
@@ -115,14 +131,14 @@ export async function runReportToUserTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const result = await services.reportToUser({
-    fromBotId,
-    conversationId,
-    text: typeof args.text === 'string' ? args.text : '',
-    kind: (typeof args.kind === 'string' && args.kind ? args.kind : 'progress') as never,
-    options: Array.isArray(args.options) ? (args.options as never) : undefined,
-    multiSelect: typeof args.multiSelect === 'boolean' ? args.multiSelect : undefined,
-    questions: Array.isArray(args.questions) ? (args.questions as never) : undefined,
+  return await executePluginTool({
+    plugin: createBotCommPlugin(services),
+    toolName: 'report_to_user',
+    args,
+    api: buildBridgeToolApi({
+      conversationId,
+      thread: { botId: fromBotId, kind: 'task', taskId: '' },
+    }),
+    validate: false,
   });
-  return { text: result.message, isError: !result.ok };
 }
