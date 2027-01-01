@@ -4,7 +4,7 @@ import path from 'node:path';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryDraft, EntryId } from '@earendil-works/pi-durable';
-import { vacuumIntoInChild } from '../../cli/upgrade-backup.js';
+import { vacuumIntoInChild } from '../../ops/backup/index.js';
 import { botDir, botMemoryDir, botSkillsDir, ensureDir, PATHS } from '../../config.js';
 import { BOT_TRANSFER_TOKEN_TTL_MS } from '../../contracts/bot-transfer.js';
 import type {

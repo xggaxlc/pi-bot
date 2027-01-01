@@ -21,7 +21,7 @@ import {
 } from '../domain/trash.js';
 import { createLogger } from '../log.js';
 import type { MemoryDb } from '../memory/db.js';
-import { backupDatabases } from '../cli/upgrade-guard.js';
+import { backupDatabases } from '../ops/backup/index.js';
 import { botConversationIds, markWorkItemsPurged, purgeRuntimeConversationsAsync } from './delete-cascade.js';
 import type { BotPurgeResult } from './delete-cascade.js';
 import { deleteDmTopicsForConversations } from './dm-topics-index.js';

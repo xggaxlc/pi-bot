@@ -2,12 +2,13 @@
 //
 // 为什么把这两条从 `src/server.ts` 搬出来：`POST /api/system/upgrade` 的实现在 `runUpgrade()`（CLI 与网页
 // 共用同一条路径），而「拒绝升级」「备份位置」「是否回滚」这些结果要能单独测——不需要起整个 Platform、
-// 也不需要真的升级。这里只做路由注册：真正的准入与回滚在 `src/cli/update.ts` + `src/cli/upgrade-guard.ts`。
+// 也不需要真的升级。这里只做路由注册：真正的准入与回滚在 `src/ops/upgrade/` + `src/ops/upgrade-guard.ts`。
 import type { Context, Hono } from 'hono';
-import { findRepoRoot, readUpgradeLogTail, runUpgrade, validateUpgradeTarget } from '../cli/update.js';
-import type { RunUpgradeOptions, UpgradeResult } from '../cli/update.js';
-import { readUpgradeReport } from '../cli/upgrade-guard.js';
-import type { UpgradeReport } from '../cli/upgrade-guard.js';
+import { findRepoRoot, validateUpgradeTarget } from '../ops/update-git/index.js';
+import { readUpgradeLogTail, runUpgrade } from '../ops/upgrade/index.js';
+import type { RunUpgradeOptions, UpgradeResult } from '../ops/upgrade/index.js';
+import { readUpgradeReport } from '../ops/upgrade-guard.js';
+import type { UpgradeReport } from '../ops/upgrade-guard.js';
 import { PATHS } from '../config.js';
 
 export type UpgradeRunner = (options: RunUpgradeOptions) => Promise<UpgradeResult>;

@@ -4,8 +4,8 @@ import path from 'node:path';
 import { PATHS, ensureDir } from '../../config.js';
 import type { TrashEntry } from '../../domain/trash.js';
 import { fsStamp, readJson, writeTextAtomic } from '../../util/files.js';
-import { backupDatabases, discoverPluginDataTargets } from '../../cli/upgrade-guard.js';
-import type { BackupFile } from '../../cli/upgrade-guard.js';
+import { backupDatabases, discoverPluginDataTargets } from '../../ops/backup/index.js';
+import type { BackupFile } from '../../ops/backup/index.js';
 import { uploadsGcPolicy, uploadsUsage } from '../../media/uploads-gc.js';
 import {
   DAILY_BACKUP_DIR,

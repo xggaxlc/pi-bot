@@ -1,1 +1,1 @@
-export * from './update-git/index.js';
+export * from '../ops/update-git/index.js';
