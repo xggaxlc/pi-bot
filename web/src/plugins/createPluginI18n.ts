@@ -1,5 +1,12 @@
 import { useCallback } from 'react';
-import { getActiveLocale, interpolate, useI18n, type TranslationParams, type UiLocale } from '../lib/i18n';
+import {
+  getActiveLocale,
+  interpolate,
+  matchLocaleTag,
+  useI18n,
+  type TranslationParams,
+  type UiLocale,
+} from '../lib/i18n';
 
 export interface PluginI18n<K extends string> {
   t: (key: K, params?: TranslationParams, locale?: UiLocale) => string;
@@ -12,13 +19,16 @@ export interface PluginI18n<K extends string> {
 function resolvePluginLocale(locale?: string): UiLocale {
   const raw =
     locale ??
-    ((typeof document !== 'undefined' ? document.documentElement?.lang : undefined) || getActiveLocale());
-  const norm = raw.trim().toLowerCase().replace(/_/g, '-');
-  if (norm === 'en' || norm.startsWith('en-')) return 'en';
-  if (norm === 'zh-hant' || norm === 'zh-tw' || norm === 'zh-hk' || norm === 'zh-mo') {
-    return 'zh-Hant';
-  }
-  return 'zh-Hans';
+    (getActiveLocale() || (typeof document !== 'undefined' ? document.documentElement?.lang : undefined));
+  return matchLocaleTag(raw) ?? 'zh-Hans';
+}
+
+function readBundleEntry<K extends string>(
+  bundle: Record<K, string> | undefined,
+  key: K,
+): string | undefined {
+  if (!bundle || !Object.prototype.hasOwnProperty.call(bundle, key)) return undefined;
+  return bundle[key];
 }
 
 /**
@@ -34,10 +44,13 @@ export function createPluginI18n<K extends string>(
   const lookup = (locale: UiLocale, key: K, params?: TranslationParams): string => {
     const template =
       locale === 'zh-Hant'
-        ? (bundles['zh-Hant']?.[key] ?? bundles['zh-Hans']?.[key] ?? bundles.en?.[key] ?? key)
+        ? (readBundleEntry(bundles['zh-Hant'], key) ??
+          readBundleEntry(bundles['zh-Hans'], key) ??
+          readBundleEntry(bundles.en, key) ??
+          key)
         : locale === 'zh-Hans'
-          ? (bundles['zh-Hans']?.[key] ?? bundles.en?.[key] ?? key)
-          : (bundles.en?.[key] ?? key);
+          ? (readBundleEntry(bundles['zh-Hans'], key) ?? readBundleEntry(bundles.en, key) ?? key)
+          : (readBundleEntry(bundles.en, key) ?? key);
     return interpolate(template, params);
   };
 

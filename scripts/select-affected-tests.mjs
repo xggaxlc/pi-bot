@@ -20,8 +20,12 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+const SKIP_TOP_LEVEL_TEST_DIRS = new Set(['helpers', 'fixtures', '__snapshots__']);
+
 export const REPO_ROOT = path.resolve(HERE, '..');
-export const TEST_FILE_RE = /^test\/(?!helpers\/|fixtures\/)(?:(?!\.{1,2}\/)[^/\\]+\/)*[^/\\]+\.test\.ts$/;
+export const TEST_FILE_RE = new RegExp(
+  `^test\\/(?!(?:${[...SKIP_TOP_LEVEL_TEST_DIRS].join('|')})\\/)(?:(?!\\.{1,2}\\/)[^/\\\\]+\\/)*[^/\\\\]+\\.test\\.ts$`,
+);
 export const MAX_FAST_TESTS = 25;
 
 // 纯文档 / 非代码改动：不需要 typecheck，也不需要测试。
@@ -148,8 +152,6 @@ function testStem(testFile) {
 function buildFragmentMatcher(fragment) {
   return new RegExp(`(?:^|[/'"\`])${escapeRegExp(fragment)}(?:\\.(?:[cm]?[jt]sx?)|['"\`/])`);
 }
-
-const SKIP_TOP_LEVEL_TEST_DIRS = new Set(['helpers', 'fixtures', '__snapshots__']);
 
 /**
  * 递归列出 `test/` 下所有 `*.test.ts`（跳过顶层 `helpers/`、`fixtures/`、`__snapshots__/` 与任意层 `node_modules/`），

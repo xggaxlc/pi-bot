@@ -361,6 +361,7 @@ test('selectAffectedTests：支持嵌套 test/<domain>/*.test.ts，跳过 helper
   assert.equal(TEST_FILE_RE.test('test/runtime/acp/watchdog.test.ts'), true);
   assert.equal(TEST_FILE_RE.test('test/helpers/helper.test.ts'), false);
   assert.equal(TEST_FILE_RE.test('test/fixtures/fixture.test.ts'), false);
+  assert.equal(TEST_FILE_RE.test('test/__snapshots__/snap.test.ts'), false);
   assert.equal(TEST_FILE_RE.test('test/../root-a.test.ts'), false);
   assert.equal(TEST_FILE_RE.test('test/db\\schema-check.test.ts'), false);
 

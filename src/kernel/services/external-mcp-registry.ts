@@ -7,6 +7,7 @@ const log = createLogger('kernel-external-mcp');
 
 const UNBOUND_HOST_TOOLS = new Proxy({} as KernelExternalMcpHostTools, {
   get(_target, prop) {
+    if (prop === 'then' || typeof prop === 'symbol') return undefined;
     throw new Error(`KernelExternalMcpService.hostTools.${String(prop)} is not bound`);
   },
 });

@@ -32,11 +32,16 @@ export function resolveTsxEntry(repoRoot) {
   return path.join(repoRoot, 'node_modules/tsx/dist/cli.mjs');
 }
 
+function resolveTestTargets(selection, repoRoot = REPO_ROOT) {
+  if (selection.mode === 'full') {
+    return fs.existsSync(path.join(repoRoot, 'test')) ? listTestFiles(repoRoot) : ['test/**/*.test.ts'];
+  }
+  return selection.tests;
+}
+
 /** 组装一次测试运行参数（`--test ...` + 选中的测试文件 / 全量测试文件清单）。 */
 export function buildTestArgs(selection, repoRoot = REPO_ROOT) {
-  const targets = selection.mode === 'full'
-    ? (fs.existsSync(path.join(repoRoot, 'test')) ? listTestFiles(repoRoot) : ['test/**/*.test.ts'])
-    : selection.tests;
+  const targets = resolveTestTargets(selection, repoRoot);
   return [
     '--test',
     '--test-concurrency=8',
@@ -66,6 +71,9 @@ export function buildTsxInvocation(repoRoot, selection) {
 export function runTests(selection, repoRoot, options = {}) {
   const spawn = options.spawn ?? spawnSync;
   const invocation = buildTsxInvocation(repoRoot, selection);
+  if (resolveTestTargets(selection, repoRoot).length === 0) {
+    return { status: 0, launchError: null, invocation };
+  }
   const res = spawn(invocation.executable, invocation.args, {
     cwd: repoRoot,
     stdio: 'inherit',

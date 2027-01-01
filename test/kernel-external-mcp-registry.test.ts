@@ -651,8 +651,11 @@ test('pi-bot/kernel hides internal host tools and exposes them via ctx.externalM
     assert.equal(name in kernelPublic, false, `pi-bot/kernel must not export internal host tool '${name}'`);
   }
 
-  // Unbound registry fails closed when hostTools is accessed.
+  // Unbound registry fails closed on method access, while staying safe for promise assimilation and symbol probes.
   const unbound = new KernelExternalMcpService();
+  assert.equal((unbound.hostTools as unknown as { then?: unknown }).then, undefined);
+  assert.equal(await Promise.resolve(unbound.hostTools), unbound.hostTools);
+  assert.equal((unbound.hostTools as unknown as Record<symbol, unknown>)[Symbol.toStringTag], undefined);
   assert.throws(() => unbound.hostTools.getCodingToolDefinitions(), /not bound/i);
 
   // PluginKernel wires the full typed hostTools bundle onto externalMcp.

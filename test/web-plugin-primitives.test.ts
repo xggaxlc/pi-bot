@@ -861,29 +861,56 @@ test('createPluginI18n: interpolation, fallback (zh-Hant -> zh-Hans -> en, en ne
   const pluginI18n = createPluginI18n({
     'zh-Hans': {
       greet: '你好，{name}',
+      proto: 'count={count} {toString} {__proto__}',
       onlyHans: '仅简中',
       onlyEn: undefined as unknown as string,
       onlyHant: undefined as unknown as string,
     },
     'zh-Hant': {
       greet: '你好，{name}（繁）',
+      proto: 'count={count} {toString} {__proto__}',
       onlyHans: undefined as unknown as string,
       onlyEn: undefined as unknown as string,
       onlyHant: '僅繁中',
     },
     en: {
       greet: 'Hello, {name}',
+      proto: 'count={count} {toString} {__proto__}',
       onlyHans: undefined as unknown as string,
       onlyEn: 'English only',
       onlyHant: undefined as unknown as string,
     },
   });
 
-  // Interpolation and preserving missing params
+  // Interpolation preserves missing & prototype keys and formats numeric 0
   assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'en'), 'Hello, Ada');
   assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hans'), '你好，Ada');
   assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hant'), '你好，Ada（繁）');
   assert.equal(pluginI18n.t('greet', {}, 'en'), 'Hello, {name}');
+  assert.equal(pluginI18n.t('proto', { count: 0 }, 'en'), 'count=0 {toString} {__proto__}');
+  assert.equal(
+    pluginI18n.t('toString' as 'greet', undefined, 'en'),
+    'toString',
+  );
+
+  // Regional BCP-47 tags reuse host matchLocaleTag
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hant-TW' as 'zh-Hant'), '你好，Ada（繁）');
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-Hant-HK' as 'zh-Hant'), '你好，Ada（繁）');
+  assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'zh-TW-u-ca-gregory' as 'zh-Hant'), '你好，Ada（繁）');
+
+  // When locale is omitted, active host locale wins over stale document.documentElement.lang
+  const prevDocument = (globalThis as { document?: unknown }).document;
+  (globalThis as { document?: unknown }).document = { documentElement: { lang: 'en' } };
+  try {
+    i18n.setLocalePreference('zh-Hant');
+    assert.equal(pluginI18n.t('greet', { name: 'Ada' }), '你好，Ada（繁）');
+    // Explicit override still wins over active host locale
+    assert.equal(pluginI18n.t('greet', { name: 'Ada' }, 'en'), 'Hello, Ada');
+  } finally {
+    i18n.setLocalePreference('zh-Hans');
+    if (prevDocument === undefined) delete (globalThis as { document?: unknown }).document;
+    else (globalThis as { document?: unknown }).document = prevDocument;
+  }
 
   // Fallback chain: zh-Hant -> zh-Hans -> en; zh-Hans -> en; en -> key (never zh-Hans)
   assert.equal(pluginI18n.t('onlyHant', undefined, 'zh-Hant'), '僅繁中');

@@ -128,3 +128,27 @@ test('check-fast：full 模式发现嵌套 test/<domain>/*.test.ts 并跳过 hel
   });
   assert.ok(nestedSubset.args.includes('test/db/nested.test.ts'));
 });
+
+test('check-fast：full 模式在 test/ 为空或仅含忽略目录时不启动 node --test', () => {
+  const { root } = makeTsxFixture();
+  const write = (rel: string) => {
+    const abs = path.join(root, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, 'export {};\n', 'utf8');
+  };
+  write('test/helpers/ignored.test.ts');
+  write('test/__snapshots__/ignored.test.ts');
+
+  let spawnCount = 0;
+  const result = runTests({ mode: 'full', reason: '', tests: [] }, root, {
+    tempDataDir: path.join(root, 'data'),
+    spawn: () => {
+      spawnCount += 1;
+      return { status: 1 };
+    },
+  });
+  assert.equal(spawnCount, 0);
+  assert.equal(result.status, 0);
+  assert.equal(result.launchError, null);
+  assert.ok(result.invocation.executable);
+});
