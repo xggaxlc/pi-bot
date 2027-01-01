@@ -18,11 +18,10 @@ import type {
 import type { AcpDirectChatRunnerState } from './internal.js';
 import { trySteerDirectInput } from './steer.js';
 import { enqueueTurn } from './turn-loop.js';
+import { createTurnWatchdog, normalizeWorkerTurnTimeoutMs } from './turn-watchdog.js';
 import { discardPersistedWake, discardPendingWakeRetriesForConversation } from './wake-state.js';
 export { drainLoop, writeDeferredEntry } from './turn-loop.js';
 export { resolveTurnWaiters, recordCancelledNote, executeOneTurn } from './turn-execute.js';
-
-const DEFAULT_WORKER_IDLE_TIMEOUT_MS = 30 * 60_000;
 
 export async function sendMessage(
     state: AcpDirectChatRunnerState,
@@ -125,12 +124,7 @@ export async function deliverSystemInput(
 export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpWorkerTurnInput): Promise<AcpWorkerTurnOutcome> {
     const submissionId = `acp-work-${crypto.randomUUID()}`;
     const idleTimeout = input.idleTimeout === true;
-    // 非法/非有限值回退安全默认，避免 setTimeout(NaN) 触发 TimeoutNaNWarning 并 1ms 空转。
-    const timeoutMs = Number.isFinite(input.timeoutMs)
-      ? Math.max(idleTimeout ? 1 : 1000, Math.floor(input.timeoutMs))
-      : idleTimeout
-        ? DEFAULT_WORKER_IDLE_TIMEOUT_MS
-        : 1000;
+    const timeoutMs = normalizeWorkerTurnTimeoutMs(input.timeoutMs, idleTimeout);
     const cancelOnTimeout = input.cancelOnTimeout !== false;
     // 调用方可能传「带 acpAgentId 的 bot 副本」（Swarm ACP 成员）：平台侧仍按 bot.id 归属，
     // 但这一轮选外部智能体用副本上的 acpAgentId。
@@ -168,9 +162,6 @@ export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpW
       input.taskId,
     );
 
-    let timedOut = false;
-    let externallyAborted = Boolean(input.signal?.aborted);
-
     const stopRun = () => {
       // 清空队列里其余的消息并逐条结算 cancelled（并发等待的 worker 不会挂住），再中止当前回合。
       active.clearQueueRequested = true;
@@ -182,24 +173,6 @@ export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpW
       active.currentAbort?.abort();
     };
 
-    const onAbort = () => {
-      externallyAborted = true;
-      stopRun();
-    };
-
-    if (externallyAborted) {
-      stopRun();
-    } else {
-      input.signal?.addEventListener('abort', onAbort, { once: true });
-    }
-
-    // 超时只唤醒这次等待（`cancelOnTimeout:false` 时循环与当前回合不受影响）。
-    let waitDone = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let wakeTimeoutWait!: () => void;
-    const timeoutWait = new Promise<'timeout'>((resolve) => {
-      wakeTimeoutWait = () => resolve('timeout');
-    });
     const removeOwnQueuedItem = () => {
       const idx = active.queue.findIndex((entry) => entry.id === item.id);
       if (idx >= 0) {
@@ -213,52 +186,17 @@ export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpW
         state.projector.emitNow(input.conversationId, active);
       }
     };
-    const fireTimeout = () => {
-      if (waitDone || timedOut || externallyAborted) return;
-      timedOut = true;
-      if (cancelOnTimeout) {
-        // 排队中且还没轮到自己时只摘除自身，绝不 stopRun() 误杀正在跑的前一条与其余队列。
-        if (active.currentItem?.id === item.id) stopRun();
-        else removeOwnQueuedItem();
-      }
-      wakeTimeoutWait();
-    };
-    let armIdleWatchdog: (() => void) | undefined;
-    const clearTimer = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-    };
-    if (idleTimeout) {
-      // 空闲看门狗循环：hold 期间暂停，endHold/活动/通知刷新 lastActivityAt 并重新武装；
-      // 连续空闲满 `timeoutMs` 才触发超时逻辑。
-      const turnStartedAt = Date.now();
-      armIdleWatchdog = () => {
-        clearTimer();
-        if (waitDone || timedOut || externallyAborted || active.holdCount > 0) return;
-        const activityAt = Math.max(turnStartedAt, active.lastActivityAt ?? 0);
-        const remaining = timeoutMs - Math.max(0, Date.now() - activityAt);
-        if (remaining <= 0) {
-          fireTimeout();
-          return;
-        }
-        timer = setTimeout(() => {
-          timer = undefined;
-          armIdleWatchdog?.();
-        }, remaining);
-        timer.unref?.();
-      };
-      active.idleWatchdogWakers.add(armIdleWatchdog);
-      armIdleWatchdog();
-    } else {
-      // 墙钟模式（默认，assignment / subagent / routine 的剩余墙钟预算）：到点就超时，活动不续期。
-      timer = setTimeout(() => {
-        timer = undefined;
-        fireTimeout();
-      }, timeoutMs);
-      timer.unref?.();
-    }
+
+    const watchdog = createTurnWatchdog({
+      active,
+      itemId: item.id,
+      timeoutMs,
+      idleTimeout,
+      cancelOnTimeout,
+      signal: input.signal,
+      onStopRun: stopRun,
+      onRemoveQueuedItem: removeOwnQueuedItem,
+    });
 
     let itemResult: DirectTurnResult | undefined;
     try {
@@ -269,7 +207,7 @@ export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpW
       } else {
         const winner = await Promise.race([
           settlement.promise.then((result) => ({ kind: 'settled' as const, result })),
-          timeoutWait.then(() => ({ kind: 'timeout' as const })),
+          watchdog.timeoutWait.then(() => ({ kind: 'timeout' as const })),
         ]);
         if (winner.kind === 'settled') {
           itemResult = winner.result;
@@ -281,20 +219,17 @@ export async function runWorkerTurn(state: AcpDirectChatRunnerState, input: AcpW
         }
       }
     } finally {
-      waitDone = true;
-      if (armIdleWatchdog) active.idleWatchdogWakers.delete(armIdleWatchdog);
-      clearTimer();
-      input.signal?.removeEventListener('abort', onAbort);
+      watchdog.dispose();
     }
 
-    if (timedOut) {
+    if (watchdog.timedOut()) {
       return {
         status: 'timeout',
         text: '',
         error: cancelOnTimeout ? '任务超时，已停止。' : '任务超时。',
       };
     }
-    if (externallyAborted || input.signal?.aborted || itemResult?.cancelled) {
+    if (watchdog.externallyAborted() || input.signal?.aborted || itemResult?.cancelled) {
       return { status: 'cancelled', text: itemResult?.text ?? '' };
     }
     if (itemResult?.ok) {
