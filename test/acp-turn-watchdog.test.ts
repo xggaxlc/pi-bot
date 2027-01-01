@@ -537,3 +537,70 @@ test('dispose is idempotent and removes timer (including falsy handle 0), waker,
   assert.equal(watchdog.timedOut(), false);
   assert.equal(watchdog.externallyAborted(), false);
 });
+
+test('abort after timeout and before dispose is ignored and listener is detached on timeout', async () => {
+  const fake = createFakeClock(100_000);
+  const target = makeTarget({ currentItem: { id: 'item-timeout-then-abort' } });
+  const tracked = makeTrackedAbortController();
+  let stopCalls = 0;
+
+  const watchdog = createTurnWatchdog({
+    active: target,
+    itemId: 'item-timeout-then-abort',
+    timeoutMs: 1_000,
+    idleTimeout: true,
+    signal: tracked.signal,
+    clock: fake.clock,
+    onStopRun: () => {
+      stopCalls += 1;
+    },
+    onRemoveQueuedItem: () => {},
+  });
+
+  assert.equal(tracked.addCount(), 1);
+  fake.advance(1_000);
+  await Promise.resolve();
+  assert.equal(watchdog.timedOut(), true);
+  assert.equal(watchdog.externallyAborted(), false);
+  assert.equal(stopCalls, 1);
+  assert.equal(tracked.removeCount(), 1);
+
+  // Abort after timeout before dispose must not flip externallyAborted or re-trigger onStopRun
+  tracked.controller.abort();
+  assert.equal(watchdog.timedOut(), true);
+  assert.equal(watchdog.externallyAborted(), false);
+  assert.equal(stopCalls, 1);
+
+  watchdog.dispose();
+  assert.equal(tracked.removeCount(), 1);
+});
+
+test('synchronous abort inside timeout onStopRun does not flip externallyAborted or re-enter onStopRun', async () => {
+  const fake = createFakeClock(110_000);
+  const target = makeTarget({ currentItem: { id: 'item-sync-abort' } });
+  const tracked = makeTrackedAbortController();
+  let stopCalls = 0;
+
+  const watchdog = createTurnWatchdog({
+    active: target,
+    itemId: 'item-sync-abort',
+    timeoutMs: 1_000,
+    idleTimeout: false,
+    signal: tracked.signal,
+    clock: fake.clock,
+    onStopRun: () => {
+      stopCalls += 1;
+      tracked.controller.abort();
+    },
+    onRemoveQueuedItem: () => {},
+  });
+
+  fake.advance(1_000);
+  await Promise.resolve();
+  assert.equal(watchdog.timedOut(), true);
+  assert.equal(watchdog.externallyAborted(), false);
+  assert.equal(stopCalls, 1);
+  assert.equal(tracked.removeCount(), 1);
+  watchdog.dispose();
+  assert.equal(tracked.removeCount(), 1);
+});

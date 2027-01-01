@@ -17,9 +17,12 @@ const SETTINGS_KEY = 'settings';
 
 export class ExternalMcpToolsStore {
   private readonly db: DatabaseSync;
-  private readonly hostTools?: KernelExternalMcpHostTools;
+  private readonly hostTools: KernelExternalMcpHostTools;
 
-  constructor(db: DatabaseSync, hostTools?: KernelExternalMcpHostTools) {
+  constructor(db: DatabaseSync, hostTools: KernelExternalMcpHostTools) {
+    if (!hostTools) {
+      throw new Error('ExternalMcpToolsStore requires hostTools');
+    }
     this.db = db;
     this.hostTools = hostTools;
     this.db.exec(`
@@ -96,9 +99,6 @@ export class ExternalMcpToolsStore {
         if (typeof item.path !== 'string') {
           return { ok: false, error: '白名单目录 path 必须是字符串' };
         }
-        if (!this.hostTools) {
-          return { ok: false, error: '宿主路径校验工具不可用，无法添加白名单目录' };
-        }
         const checked = validateAllowedRootPath(item.path, this.hostTools);
         if (!checked.ok) {
           return { ok: false, error: checked.message };
@@ -159,7 +159,6 @@ export class ExternalMcpToolsStore {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         const entry = item as Record<string, unknown>;
         if (typeof entry.path !== 'string') continue;
-        if (!this.hostTools) continue;
         const checked = validateAllowedRootPath(entry.path, this.hostTools);
         if (!checked.ok) continue;
         allowedRoots.push({

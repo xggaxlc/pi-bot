@@ -72,26 +72,26 @@ export type CodingToolName = 'read' | 'write' | 'edit' | 'list_dir' | 'grep' | '
  * to cordis plugins declaring `inject: ['externalMcp']` via `ctx.externalMcp.hostTools`.
  */
 export interface KernelExternalMcpHostTools {
-  callPlatformMcpTool: typeof callPlatformMcpTool;
-  executeRemoteBash: typeof executeRemoteBash;
-  expandToolPath: typeof expandToolPath;
-  formatEnvListText: typeof formatEnvListText;
-  getBrowserExtToolDefinitions: typeof getBrowserExtToolDefinitions;
-  getCodingToolDefinitions: typeof getCodingToolDefinitions;
-  isPathInside: typeof isPathInside;
-  isProtectedSecretsTarget: typeof isProtectedSecretsTarget;
-  listPlatformMcpTools: typeof listPlatformMcpTools;
-  listSkillsForExternalMcp: typeof listSkillsForExternalMcp;
-  readSkillForExternalMcp: typeof readSkillForExternalMcp;
-  realpathIfExists: typeof realpathIfExists;
-  resolveCanonicalPath: typeof resolveCanonicalPath;
-  resolveCanonicalPathChecked: typeof resolveCanonicalPathChecked;
-  resolveCanonicalToolPath: typeof resolveCanonicalToolPath;
-  runBrowserExtTool: typeof runBrowserExtTool;
-  runCodingTool: typeof runCodingTool;
-  runLocalBash: typeof runLocalBash;
-  samePath: typeof samePath;
-  scanShellPathCandidates: typeof scanShellPathCandidates;
+  readonly callPlatformMcpTool: typeof callPlatformMcpTool;
+  readonly executeRemoteBash: typeof executeRemoteBash;
+  readonly expandToolPath: typeof expandToolPath;
+  readonly formatEnvListText: typeof formatEnvListText;
+  readonly getBrowserExtToolDefinitions: typeof getBrowserExtToolDefinitions;
+  readonly getCodingToolDefinitions: typeof getCodingToolDefinitions;
+  readonly isPathInside: typeof isPathInside;
+  readonly isProtectedSecretsTarget: typeof isProtectedSecretsTarget;
+  readonly listPlatformMcpTools: typeof listPlatformMcpTools;
+  readonly listSkillsForExternalMcp: typeof listSkillsForExternalMcp;
+  readonly readSkillForExternalMcp: typeof readSkillForExternalMcp;
+  readonly realpathIfExists: typeof realpathIfExists;
+  readonly resolveCanonicalPath: typeof resolveCanonicalPath;
+  readonly resolveCanonicalPathChecked: typeof resolveCanonicalPathChecked;
+  readonly resolveCanonicalToolPath: typeof resolveCanonicalToolPath;
+  readonly runBrowserExtTool: typeof runBrowserExtTool;
+  readonly runCodingTool: typeof runCodingTool;
+  readonly runLocalBash: typeof runLocalBash;
+  readonly samePath: typeof samePath;
+  readonly scanShellPathCandidates: typeof scanShellPathCandidates;
 }
 
 const CODING_TOOL_MAP = {
@@ -477,7 +477,7 @@ export async function callPlatformMcpTool(input: {
   }
 }
 
-export const externalMcpHostTools: KernelExternalMcpHostTools = {
+export const externalMcpHostTools: Readonly<KernelExternalMcpHostTools> = Object.freeze({
   callPlatformMcpTool,
   executeRemoteBash,
   expandToolPath,
@@ -498,4 +498,4 @@ export const externalMcpHostTools: KernelExternalMcpHostTools = {
   runLocalBash,
   samePath,
   scanShellPathCandidates,
-};
+});

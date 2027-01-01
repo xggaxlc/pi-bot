@@ -137,6 +137,7 @@ export function createTurnWatchdog<TTimer = unknown>(
     timedOut = true;
     clearTimer();
     detachWaker();
+    detachAbortListener();
     if (cancelOnTimeout) {
       // 排队中且还没轮到自己时只摘除自身，绝不 stopRun() 误杀正在跑的前一条与其余队列。
       if (active.currentItem?.id === itemId) onStopRun();
@@ -146,7 +147,7 @@ export function createTurnWatchdog<TTimer = unknown>(
   };
 
   const onAbort = () => {
-    if (disposed || externallyAborted) return;
+    if (disposed || timedOut || externallyAborted) return;
     externallyAborted = true;
     abortListenerRegistered = false;
     clearTimer();

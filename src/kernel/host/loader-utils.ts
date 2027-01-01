@@ -12,6 +12,7 @@ import type {
 import { EXTENSION_ID_RE } from '../../domain/plugin-scope.js';
 import { isPathInside, realpathIfExists, samePath } from '../../domain/path-normalize.js';
 import { KernelStorageService } from '../services/storage-service.js';
+import type { KernelExternalMcpHostTools } from '../services/external-mcp-host-tools.js';
 
 const FORBIDDEN_CONFIG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export const MAX_CONFIG_JSON_BYTES = 128 * 1024;
@@ -426,6 +427,56 @@ function createInMemorySecretsStub() {
   return api;
 }
 
+function unavailableDryRunHostTool(name: string): () => Promise<never> {
+  return async () => {
+    throw new Error(`externalMcp.hostTools.${name} is unavailable during dry-run`);
+  };
+}
+
+function unavailableDryRunHostToolSync(name: string): () => never {
+  return () => {
+    throw new Error(`externalMcp.hostTools.${name} is unavailable during dry-run`);
+  };
+}
+
+function createUnavailableDryRunHostToolsProxy(): Readonly<KernelExternalMcpHostTools> {
+  return new Proxy(Object.freeze({}) as KernelExternalMcpHostTools, {
+    get(_target, prop) {
+      if (prop === 'then' || typeof prop === 'symbol') return undefined;
+      return unavailableDryRunHostToolSync(String(prop));
+    },
+  });
+}
+
+async function buildDryRunExternalMcpHostTools(): Promise<Readonly<KernelExternalMcpHostTools>> {
+  // Load lazily so lightweight callers of loader-utils do not pull in runtime tool modules.
+  const { externalMcpHostTools } = await import('../services/external-mcp-host-tools.js');
+  return Object.freeze<KernelExternalMcpHostTools>({
+    // Pure / read-only helpers reuse the real host implementation.
+    expandToolPath: externalMcpHostTools.expandToolPath,
+    getBrowserExtToolDefinitions: externalMcpHostTools.getBrowserExtToolDefinitions,
+    getCodingToolDefinitions: externalMcpHostTools.getCodingToolDefinitions,
+    isPathInside: externalMcpHostTools.isPathInside,
+    isProtectedSecretsTarget: externalMcpHostTools.isProtectedSecretsTarget,
+    realpathIfExists: externalMcpHostTools.realpathIfExists,
+    resolveCanonicalPath: externalMcpHostTools.resolveCanonicalPath,
+    resolveCanonicalPathChecked: externalMcpHostTools.resolveCanonicalPathChecked,
+    resolveCanonicalToolPath: externalMcpHostTools.resolveCanonicalToolPath,
+    samePath: externalMcpHostTools.samePath,
+    scanShellPathCandidates: externalMcpHostTools.scanShellPathCandidates,
+    // Host-state readers and side-effecting runners stay disabled during dry-run.
+    listSkillsForExternalMcp: () => [],
+    formatEnvListText: unavailableDryRunHostToolSync('formatEnvListText'),
+    readSkillForExternalMcp: unavailableDryRunHostToolSync('readSkillForExternalMcp'),
+    listPlatformMcpTools: unavailableDryRunHostTool('listPlatformMcpTools'),
+    callPlatformMcpTool: unavailableDryRunHostTool('callPlatformMcpTool'),
+    executeRemoteBash: unavailableDryRunHostTool('executeRemoteBash'),
+    runBrowserExtTool: unavailableDryRunHostTool('runBrowserExtTool'),
+    runCodingTool: unavailableDryRunHostTool('runCodingTool'),
+    runLocalBash: unavailableDryRunHostTool('runLocalBash'),
+  });
+}
+
 /**
  * Mounts a draft kernel plugin component inside an isolated disposable Cordis `Context`
  * backed by spy/in-memory stubs, records registered routes/tools/channels/extensions,
@@ -535,16 +586,6 @@ export async function runKernelDryRunMount(options: {
       throw new Error('acp.removeAgent is unavailable during dry-run');
     },
   });
-  tempCtx.provide('externalMcp', {
-    registerTool: (reg: { name: string; risk?: 'read' | 'write' }) => {
-      recordTool(reg.name, reg.risk, 'externalMcp');
-      return () => {};
-    },
-    hasTool: () => false,
-    toolsOf: () => [],
-    listToolDefinitions: () => [],
-    callTool: async () => ({ found: false as const }),
-  });
   tempCtx.provide('channels', {
     registerAdapter: (_pid: string, adapter: { channelId: string }) => {
       registeredChannels.push(adapter.channelId);
@@ -599,6 +640,20 @@ export async function runKernelDryRunMount(options: {
   });
 
   try {
+    const hostTools = inject.includes('externalMcp')
+      ? await buildDryRunExternalMcpHostTools()
+      : createUnavailableDryRunHostToolsProxy();
+    tempCtx.provide('externalMcp', {
+      hostTools,
+      registerTool: (reg: { name: string; risk?: 'read' | 'write' }) => {
+        recordTool(reg.name, reg.risk, 'externalMcp');
+        return () => {};
+      },
+      hasTool: () => false,
+      toolsOf: () => [],
+      listToolDefinitions: () => [],
+      callTool: async () => ({ found: false as const }),
+    });
     const fiber = tempCtx.use(
       {
         name: `dryrun:${id}`,
