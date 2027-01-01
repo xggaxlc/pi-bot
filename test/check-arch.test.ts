@@ -1085,6 +1085,207 @@ test('createRequire 真实加载器与 switch 判别式依赖不得被误当成 
   }
 });
 
+test('createRequire 工厂名与 module 命名空间被局部绑定遮蔽后不计为依赖（#1274）', () => {
+  const baseTree = {
+    'src/runtime/thing.js': ['export const thing = 1;'],
+    'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+  };
+
+  // 被遮蔽的工厂名/命名空间：不应提取 ./label（否则既多记边，也会触发悬空边误报）
+  const shadowedCases: Array<[string, string, string[]]> = [
+    [
+      'aliased-factory-param',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'export const loader = make(import.meta.url);',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  return require("./label");',
+        '}',
+      ],
+    ],
+    [
+      'namespace-param',
+      'src/db/a.js',
+      [
+        'import * as m from "node:module";',
+        'export function f(m) {',
+        '  const require = m.createRequire(import.meta.url);',
+        '  return require("./label");',
+        '}',
+      ],
+    ],
+    [
+      'default-module-param',
+      'src/db/a.js',
+      [
+        'import m from "node:module";',
+        'export function f(m) {',
+        '  const require = m.createRequire(import.meta.url);',
+        '  return require("./label");',
+        '}',
+      ],
+    ],
+    [
+      'factory-local-bindings',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as m from "node:module";',
+        'export function localConst(cb) {',
+        '  const make = cb;',
+        '  const require = make(import.meta.url);',
+        '  return require("./const-make");',
+        '}',
+        'export function localLet(cb) {',
+        '  let m = cb;',
+        '  const require = m.createRequire(import.meta.url);',
+        '  return require("./let-ns");',
+        '}',
+        'export function hoistedVar(cb) {',
+        '  const require = make(import.meta.url);',
+        '  if (Math.random() > 0.5) { var make = cb; }',
+        '  return require("./hoisted-var-make");',
+        '}',
+        'export function nestedBlockVarRequire(cb) {',
+        '  if (cb) {',
+        '    const make = cb;',
+        '    var require = make(import.meta.url);',
+        '    return require("./block-var-require");',
+        '  }',
+        '  return null;',
+        '}',
+        'export function localFn() {',
+        '  function make() { return (x) => x; }',
+        '  const require = make(import.meta.url);',
+        '  return require("./fn-make");',
+        '}',
+        'export function localClass() {',
+        '  class m { static createRequire() { return (x) => x; } }',
+        '  const require = m.createRequire(import.meta.url);',
+        '  return require("./class-ns");',
+        '}',
+        'export const namedFnExpr = function make() {',
+        '  const require = make(import.meta.url);',
+        '  return require("./fn-expr-make");',
+        '};',
+        'export const namedClassExpr = class m {',
+        '  run() {',
+        '    const require = m.createRequire(import.meta.url);',
+        '    return require("./class-expr-ns");',
+        '  }',
+        '};',
+        'export function inCatch() {',
+        '  try {} catch (make) {',
+        '    const require = make(import.meta.url);',
+        '    return require("./catch-make");',
+        '  }',
+        '}',
+        'export function inForOf(fns) {',
+        '  for (const make of fns) {',
+        '    const require = make(import.meta.url);',
+        '    return require("./for-of-make");',
+        '  }',
+        '}',
+        'export function inSwitchShared(x, cb) {',
+        '  switch (x) {',
+        '    case 1:',
+        '      const make = cb;',
+        '      void make;',
+        '      break;',
+        '    case 2:',
+        '      const require = make(import.meta.url);',
+        '      return require("./switch-make");',
+        '  }',
+        '}',
+        'export const destructuredParam = ({ make }) => {',
+        '  const require = make(import.meta.url);',
+        '  return require("./destructured-make");',
+        '};',
+      ],
+    ],
+  ];
+
+  for (const [label, filePath, lines] of shadowedCases) {
+    const ok = runGuard({ ...baseTree, [filePath]: lines });
+    assert.equal(ok.status, 0, `${label} 不应误报：\n${ok.output}`);
+    assert.match(ok.output, /0 条依赖边/, `${label} 不应计入依赖边：\n${ok.output}`);
+  }
+
+  // 对照：去掉遮蔽参数、只重命名属性键或遮蔽仅在兄弟/内层函数内时，真实加载器仍须提取依赖边
+  const mustReportCases: Array<[string, string, string[]]> = [
+    [
+      'aliased-factory-unshadowed',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'export const loader = make(import.meta.url);',
+        'export function f() {',
+        '  const require = make(import.meta.url);',
+        '  return require("../runtime/thing.js");',
+        '}',
+      ],
+    ],
+    [
+      'namespace-unshadowed',
+      'src/db/a.js',
+      [
+        'import * as m from "node:module";',
+        'export function f() {',
+        '  const require = m.createRequire(import.meta.url);',
+        '  return require("../runtime/thing.js");',
+        '}',
+      ],
+    ],
+    [
+      'aliased-factory-sibling-and-inner-var',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'export function shadowed(make) {',
+        '  const require = make(import.meta.url);',
+        '  return require("./label");',
+        '}',
+        'export function real({ make: renamed }) {',
+        '  void renamed;',
+        '  const inner = (cb) => { var make = cb; void make; };',
+        '  void inner;',
+        '  const require = make(import.meta.url);',
+        '  return require("../runtime/thing.js");',
+        '}',
+      ],
+    ],
+    [
+      'switch-discriminant-before-case-factory-shadow',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'const require = make(import.meta.url);',
+        'export function f(x, cb) {',
+        '  switch (require("../runtime/thing.js")) {',
+        '    case 0: {',
+        '      const make = cb;',
+        '      const require = make(import.meta.url);',
+        '      return require("./case-shadowed");',
+        '    }',
+        '    default:',
+        '      return null;',
+        '  }',
+        '}',
+      ],
+    ],
+  ];
+
+  for (const [label, filePath, lines] of mustReportCases) {
+    const red = runGuard({ ...baseTree, [filePath]: lines });
+    assert.equal(red.status, 1, `${label} 必须报跨层违规：\n${red.output}`);
+    assert.match(red.output, new RegExp(`${filePath.replace('.', '\\.')} -> src/runtime/thing\\.js`));
+    assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+    assert.match(red.output, /1 条依赖边/, `${label} 仅应计入 1 条真实依赖边：\n${red.output}`);
+  }
+});
+
 test('kernel-plugins-no-host-internals 默认拒绝：非白名单宿主目录与 kernel 内部文件均红，仅放行自身/contracts/public.ts', () => {
   const forbidden: Array<[string, string, Record<string, string[]>]> = [
     ['domain', '../../src/domain/thing.js', {}],
