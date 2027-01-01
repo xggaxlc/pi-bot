@@ -24,7 +24,7 @@ const SITES: ReadonlyArray<readonly [string, string]> = [
   ['src/ops/update-git/core.ts', 'child_process.spawnSync(resolveGitExecutable(), args, {'],
   ['src/ops/update-git/async-git.ts', 'child_process.spawn(executable, args, {'],
   [
-    'src/server.ts',
+    'src/server/routes.ts',
     "child_process.spawnSync(resolveGitExecutable(), ['rev-parse', '--short', 'HEAD'], {",
   ],
   ['src/cli/daemon/service.ts', "child_process.spawnSync(cmd, args, { encoding: 'utf8'"],

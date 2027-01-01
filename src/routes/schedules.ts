@@ -2,10 +2,25 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { bool, nullable, num, obj, oneOf, opt, str, union, unknown } from '@earendil-works/pi-schema';
+import type { ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
 import type { CreateScheduledTaskInput, UpdateScheduledTaskPatch } from '../runtime/scheduler.js';
-import type { Platform } from '../runtime/platform.js';
+import type { ThreadEntry } from '../runtime/live-view.js';
 import { projectClientThreadEntries } from '../runtime/client-entry.js';
 import { parseJsonBody } from './http.js';
+
+export interface SchedulesRouteDeps {
+  listScheduledTasks(botId?: string): ScheduledTask[];
+  getScheduledTask(id: string): ScheduledTask | undefined;
+  createScheduledTask(input: CreateScheduledTaskInput): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
+  updateScheduledTask(id: string, patch: UpdateScheduledTaskPatch): Promise<{ ok: true; schedule: ScheduledTask } | { ok: false; message: string }>;
+  triggerScheduledTaskNow(id: string): Promise<{ ok: true; [key: string]: unknown } | { ok: false; message: string }>;
+  cancelScheduledTaskRun(id: string): Promise<{ ok: true; [key: string]: unknown } | { ok: false; message: string }>;
+  deleteScheduledTask(id: string): Promise<{ ok: true } | { ok: false; message: string }>;
+  listScheduledTaskRuns(id: string, limit?: number): ScheduledTaskRun[];
+  getScheduledTaskRun(id: string): ScheduledTaskRun | undefined;
+  followScheduledRun(scheduleId: string, runId: string): Promise<{ ok: true } | { ok: false; status: 404 | 409 | 500 | 502; message: string }>;
+  transcript(conversationId: string, limit?: number): Promise<ThreadEntry[]>;
+}
 
 const createScheduleSchema = obj(
   {
@@ -53,7 +68,7 @@ const updateScheduleSchema = obj(
   { open: true },
 );
 
-export function registerSchedules(app: Hono, platform: Platform): void {
+export function registerSchedules(app: Hono, platform: SchedulesRouteDeps): void {
   app.get('/api/schedules', (c) => {
     const botId = c.req.query('botId');
     return c.json(platform.listScheduledTasks(botId || undefined));

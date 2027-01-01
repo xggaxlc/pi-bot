@@ -24,8 +24,12 @@ import {
 import { globalMcpElicitationManager } from '../runtime/mcp-elicitation.js';
 import { McpOAuthHttpError, globalMcpOAuthFlow } from '../runtime/mcp-oauth.js';
 import { createLogger } from '../log.js';
-import type { Platform } from '../runtime/platform.js';
+import type { EventBus } from '../runtime/events.js';
 import { parseJsonBody } from './http.js';
+
+export interface McpRouteDeps {
+  readonly events: EventBus;
+}
 
 const log = createLogger('mcp-route');
 
@@ -96,7 +100,7 @@ const mcpElicitationDecisionSchema = obj(
   { open: true },
 );
 
-export function registerMcp(app: Hono, platform: Platform): void {
+export function registerMcp(app: Hono, platform: McpRouteDeps): void {
   globalMcpElicitationManager.setEventBus(platform.events);
   app.get('/api/mcp', (c) => {
     return c.json(listMcpServersStatus());

@@ -20,7 +20,14 @@ import { checkSharePath, inspectLocalDirectory } from '../domain/workspace-path.
 import { isLocalEnvId, resolveConversationEnvId } from '../runtime/conversation-env.js';
 import { AppThread } from '../domain/docs.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
+
+export interface EditorRouteDeps {
+  readonly store: Pick<DomainStore, 'getBot' | 'resolveCwd'>;
+  readonly harnessInstance: {
+    snapshot(doc: typeof AppThread, conversationId: ReturnType<typeof conversationIdOf>, ctx: typeof BACKGROUND_CONTEXT): Promise<{ botId?: string; env?: string } | undefined>;
+  };
+}
 
 /** 当前系统用户；容器里 uid 没有 passwd 条目时 `os.userInfo()` 会抛，回退到 `$USER` / `root`。 */
 function currentUsername(): string {
@@ -37,7 +44,7 @@ function currentUsername(): string {
  * `botId` 对不上（会话 id 属于别的 Bot）同样当没选环境：会话 id 由前端传入，不能让 B 的 `env` 改掉 A 的项目路径。
  */
 async function conversationEnvId(
-  platform: Platform,
+  platform: EditorRouteDeps,
   conversationId: string,
   botId: string,
 ): Promise<string | undefined> {
@@ -60,7 +67,7 @@ function checkLocalDirectory(absPath: string): { status: 400 | 404; message: str
   return { status: problem.reason === 'missing' ? 404 : 400, message: problem.message };
 }
 
-export function registerEditor(app: Hono, platform: Platform): void {
+export function registerEditor(app: Hono, platform: EditorRouteDeps): void {
   app.get('/api/editor/target', async (c) => {
     const botId = c.req.query('botId')?.trim() ?? '';
     if (!botId) return c.json({ error: 'botId 必填' }, 400);

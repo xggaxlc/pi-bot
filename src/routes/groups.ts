@@ -2,8 +2,12 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { arr, bool, obj, opt, str, unknown } from '@earendil-works/pi-schema';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
 import { parseJsonBody, reorderFailure } from './http.js';
+
+export interface GroupsRouteDeps {
+  readonly store: Pick<DomainStore, 'listGroups' | 'reorderGroups' | 'createGroup' | 'updateGroup' | 'deleteGroup'>;
+}
 
 const createGroupSchema = obj({
   name: opt(str()),
@@ -19,7 +23,7 @@ const reorderGroupsSchema = obj({
   groupIds: arr(str(), { minItems: 1, uniqueItems: true }),
 });
 
-export function registerGroups(app: Hono, platform: Platform): void {
+export function registerGroups(app: Hono, platform: GroupsRouteDeps): void {
   app.get('/api/groups', (c) => c.json(platform.store.listGroups()));
 
   app.put('/api/groups/reorder', async (c) => {

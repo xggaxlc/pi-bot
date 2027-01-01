@@ -15,8 +15,17 @@ import {
   listBotSecrets,
   setBotSecret,
 } from '../domain/secrets.js';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
 import { parseJsonBody } from './http.js';
+
+export interface SecretsRouteDeps {
+  readonly store: Pick<DomainStore, 'getBot'>;
+  submitSecretRequest(input: {
+    id: string;
+    value?: string;
+    decline?: boolean;
+  }): Promise<{ status: number; body: Record<string, unknown> }>;
+}
 
 const putSecretSchema = obj({
   value: str(),
@@ -28,7 +37,7 @@ const submitSecretRequestSchema = obj({
   decline: opt(bool()),
 });
 
-export function registerSecrets(app: Hono, platform: Platform): void {
+export function registerSecrets(app: Hono, platform: SecretsRouteDeps): void {
   app.get('/api/bots/:botId/secrets', (c) => {
     const botId = c.req.param('botId');
     try {

@@ -19,9 +19,15 @@ import {
   restoreTrashedUpload,
 } from '../domain/uploads-trash.js';
 import { createLogger } from '../log.js';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
+import type { GlobalChange } from '../domain/types.js';
 import { invalidateUploadsIndex, isStoredUploadPresent } from '../media/uploads-gc.js';
 import { parseJsonBody } from './http.js';
+
+export interface TrashRouteDeps {
+  readonly store: Pick<DomainStore, 'getBot' | 'invalidateBotsListing' | 'invalidateBotCache'>;
+  markGlobal(what: GlobalChange): void;
+}
 
 const log = createLogger('trash-route');
 
@@ -34,7 +40,7 @@ const restoreUploadSchema = obj(
   { open: true },
 );
 
-export function registerTrash(app: Hono, platform: Platform): void {
+export function registerTrash(app: Hono, platform: TrashRouteDeps): void {
   /**
    * 设置「数据」页用：id + 删除时间，**不返回绝对路径**（与 `/api/system/backup` 同一条口径）。
    * `retentionDays` 一并给出，前端不用再猜保留期。

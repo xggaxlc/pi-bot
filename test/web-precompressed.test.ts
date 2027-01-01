@@ -21,6 +21,8 @@ const { app, platform } = await import('../src/server.js');
 const SCRIPT = fileURLToPath(new URL('../web/scripts/precompress.mjs', import.meta.url));
 /** 真实接线（`compress()` / `precompressed` 挂在哪、注册在哪个位置）用源码断言锁住。 */
 const SERVER_SOURCE = fileURLToPath(new URL('../src/server.ts', import.meta.url));
+const SERVER_MIDDLEWARE_SOURCE = fileURLToPath(new URL('../src/server/middleware.ts', import.meta.url));
+const SERVER_ROUTES_SOURCE = fileURLToPath(new URL('../src/server/routes.ts', import.meta.url));
 /** `/api/events` 处理器本体（`registerEvents(app, platform)`），由 server.ts 挂在 `compress()` 之后。 */
 const EVENTS_SOURCE = fileURLToPath(new URL('../src/routes/events.ts', import.meta.url));
 
@@ -180,12 +182,14 @@ test('GET /api/events（SSE）不压缩：compress() 挂在 /api/* 上也不碰�
 
   // 真实接线：注册顺序错了（compress 在路由之后）SSE 就会绕过中间件，所以顺序也是被测行为。
   // 路由本体在 `src/routes/events.ts` 的 `registerEvents(app, platform)` 里，server.ts 只负责把它挂在 compress() 之后。
-  const source = fs.readFileSync(SERVER_SOURCE, 'utf8');
-  const compressAt = source.indexOf("app.use('/api/*', compress())");
-  const eventsAt = source.indexOf('\nregisterEvents(app, platform);');
-  assert.ok(compressAt > -1, 'server.ts 必须挂 app.use(\'/api/*\', compress())');
-  assert.ok(eventsAt > -1, 'server.ts 里应当调 registerEvents(app, platform) 注册 /api/events');
-  assert.ok(compressAt < eventsAt, 'compress() 必须在 registerEvents 之前注册，否则 SSE 路由先匹配、中间件根本不跑');
+  const serverSource = fs.readFileSync(SERVER_SOURCE, 'utf8');
+  const middlewareSource = fs.readFileSync(SERVER_MIDDLEWARE_SOURCE, 'utf8');
+  const routesSource = fs.readFileSync(SERVER_ROUTES_SOURCE, 'utf8');
+  assert.ok(middlewareSource.includes("app.use('/api/*', compress())"), 'server/middleware.ts 必须挂 app.use(\'/api/*\', compress())');
+  assert.ok(routesSource.includes('\n  registerEvents(app, platform);'), 'server/routes.ts 里应当调 registerEvents(app, platform) 注册 /api/events');
+  const mwAt = serverSource.indexOf('registerServerMiddleware(app)');
+  const routesAt = serverSource.indexOf('registerServerRoutes(app,');
+  assert.ok(mwAt > -1 && routesAt > -1 && mwAt < routesAt, 'registerServerMiddleware 必须在 registerServerRoutes 之前调用，否则 SSE 路由先匹配、中间件根本不跑');
   const eventsSource = fs.readFileSync(EVENTS_SOURCE, 'utf8');
   assert.match(eventsSource, /app\.get\('\/api\/events'/, 'src/routes/events.ts 里应当注册 GET /api/events');
 });

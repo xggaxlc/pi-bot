@@ -18,8 +18,14 @@ import {
   setAcpAgentEnabled,
   upsertAcpAgent,
 } from '../runtime/acp-manager.js';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
+import type { GlobalChange } from '../domain/types.js';
 import { parseJsonBody } from './http.js';
+
+export interface AcpRouteDeps {
+  readonly store: Pick<DomainStore, 'listBots'>;
+  markGlobal(what: GlobalChange): void;
+}
 
 const acpAgentSchema = obj(
   {
@@ -65,7 +71,7 @@ function decodeParam(raw: string | undefined): string | undefined {
   }
 }
 
-export function registerAcp(app: Hono, platform: Platform): void {
+export function registerAcp(app: Hono, platform: AcpRouteDeps): void {
   app.get('/api/acp', (c) => {
     return c.json(listAcpAgentsStatus());
   });
