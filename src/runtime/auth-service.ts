@@ -4,7 +4,7 @@ import path from 'node:path';
 import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import { forwardedClientAddress, isLoopbackAddress } from '../util/client-address.js';
-import { BrowserSessions, defaultBrowserSessions } from './browser-sessions.js';
+import { BrowserSessions, defaultBrowserSessions } from './browser-ext/sessions.js';
 
 export { isLoopbackAddress };
 

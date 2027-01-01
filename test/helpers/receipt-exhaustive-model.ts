@@ -10,7 +10,7 @@ import { after } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 
 const { createEmptyLedger } = await import('./workitems-ledger.js');
-const { createReceiptOutbox } = await import('../../src/runtime/receipt-outbox.js');
+const { createReceiptOutbox } = await import('../../src/runtime/delivery/receipt-outbox.js');
 const {
   RECEIPT_LATE_LANDING_WATCH_MS,
   clearReceiptWithdrawn,
@@ -19,14 +19,14 @@ const {
   markReceiptWithdrawn,
   receiptRequestHistory,
   setLegacyCopies,
-} = await import('../../src/runtime/receipt-outbox-store.js');
-type ReceiptRecord = import('../../src/runtime/delivery-confirm.js').ReceiptRecord;
-const { RECEIPT_GIVE_UP_MS } = await import('../../src/runtime/delivery-sweep.js');
+} = await import('../../src/runtime/delivery/receipt-outbox-store.js');
+type ReceiptRecord = import('../../src/runtime/delivery/confirm.js').ReceiptRecord;
+const { RECEIPT_GIVE_UP_MS } = await import('../../src/runtime/delivery/sweep.js');
 const { reportBatchRequestId, reportRequestId } = await import(
   '../../src/runtime/work-ids.js'
 );
-type ReceiptOutbox = import('../../src/runtime/receipt-outbox.js').ReceiptOutbox;
-type ReceiptOutboxRow = import('../../src/runtime/receipt-outbox-store.js').ReceiptOutboxRow;
+type ReceiptOutbox = import('../../src/runtime/delivery/receipt-outbox.js').ReceiptOutbox;
+type ReceiptOutboxRow = import('../../src/runtime/delivery/receipt-outbox-store.js').ReceiptOutboxRow;
 
 export { getReceipt };
 

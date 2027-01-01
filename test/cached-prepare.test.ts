@@ -20,7 +20,7 @@ process.env.PI_BOT_DATA = data;
 
 const { openDb, cachedPrepare, cachedStatementCount } = await import('../src/util/db.js');
 const { createReceiptOutboxSchema, enqueueReceipt, getReceipt } = await import(
-  '../src/runtime/receipt-outbox-store.js'
+  '../src/runtime/delivery/receipt-outbox-store.js'
 );
 const { createThreadIndexSchema, threadIndexRow, upsertThreadIndexRows } = await import(
   '../src/db/thread-index.js'

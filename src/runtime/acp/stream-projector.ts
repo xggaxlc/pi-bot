@@ -1,7 +1,7 @@
 import type { ModelRef, ThinkingLevel } from '../../domain/types.js';
 import type { LiveStateView, QueuedSubmission, ThreadAttachment } from '../../contracts/thread.js';
 import type { AcpPromptStreamEvent } from '../acp-manager.js';
-import { sanitizeLiveToolArgs } from '../live-view-entry-helpers.js';
+import { sanitizeLiveToolArgs } from '../live-view/entry-helpers.js';
 import { unwrapDeferExecuteToolInput } from './deferred-tool.js';
 import {
   mapAcpToolKindToRegisteredName,

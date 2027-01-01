@@ -22,7 +22,7 @@ const {
   batchReceiptInput,
   formatCrossResetContext,
   singleReceiptInput,
-} = await import('../src/runtime/delivery-batch-flush.js');
+} = await import('../src/runtime/delivery/batch-flush.js');
 const { detectCrossResetWorkIds } = await import('../src/runtime/work-receipts.js');
 
 after(async () => {

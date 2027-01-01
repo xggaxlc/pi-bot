@@ -4,7 +4,7 @@ import { conversationKey } from '../domain/conversation-id.js';
 import { renderPrompt } from '../prompts/render.js';
 import type { PluginServices } from '../runtime/services.js';
 import { wrapExternal } from '../security/external-content.js';
-import { prepareBrowserUploadFile } from '../runtime/browser-ext-upload.js';
+import { prepareBrowserUploadFile } from '../runtime/browser-ext/upload.js';
 import {
   MAX_PAGE_TEXT_CHARS,
   asString,

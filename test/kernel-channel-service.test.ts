@@ -479,7 +479,7 @@ describe('KernelChannelService (ctx.channels)', () => {
   });
 
   it('projects app.kernel-channel-message in formatThreadEntry to role note without raw XML', async () => {
-    const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+    const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
     const entry = formatThreadEntry(
       {
         id: 42 as never,

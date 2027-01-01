@@ -27,9 +27,9 @@ const {
   enqueueReceipt,
   getReceipt,
   migrateLegacyReceiptsToOutbox,
-} = await import('../src/runtime/receipt-outbox-store.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const workIds = await import('../src/runtime/work-ids.js');
-const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
+const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery/sweep.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const MODEL = { provider: 'pi-test', modelId: 'test-plain' };

@@ -21,7 +21,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { LiveDoc } = await import('@earendil-works/pi-durable');
-const { enqueueReceipt, getReceipt } = await import('../src/runtime/receipt-outbox-store.js');
+const { enqueueReceipt, getReceipt } = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 
 type QueuedSubmission = import('../src/contracts/thread.js').QueuedSubmission;

@@ -563,7 +563,7 @@ test('Fix 3: resolveWorkModelLabel 解析 acp:<agentId> 模型显示名，format
     'opus',
   );
 
-  const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+  const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
   const formatted = formatThreadEntry(
     {
       id: 'e-acp-1',

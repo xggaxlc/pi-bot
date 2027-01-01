@@ -13,11 +13,11 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { KernelHttpService } = await import('../src/kernel/http-registry.js');
-const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
+const { BrowserExtRelay } = await import('../src/runtime/browser-ext/relay.js');
 const { attachUpgradeDispatcher } = await import('../src/runtime/upgrade-dispatcher.js');
 const { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.js');
 const { AUTH_COOKIE_NAME, createSessionToken, verifySessionToken } = await import('../src/routes/auth.js');
-const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { BrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });

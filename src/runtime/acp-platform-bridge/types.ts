@@ -1,4 +1,4 @@
-import type { RoutineCompletion } from '../routine-outcome.js';
+import type { RoutineCompletion } from '../routines/outcome.js';
 import type { McpClientManager } from '../mcp-manager/client.js';
 
 export interface AcpPlatformBridgeOptions {

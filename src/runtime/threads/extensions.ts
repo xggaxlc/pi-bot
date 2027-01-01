@@ -4,7 +4,7 @@ import type { Extension } from '@earendil-works/pi-durable';
 import { resolvePluginIds } from '../../domain/plugins.js';
 import type { BotConfig, ThreadKind } from '../../domain/types.js';
 import { FIT_IMAGES_EXTENSION } from '../../plugins/fit-images.js';
-import { ROUTINE_WORKER_EXTENSION } from '../routine-outcome.js';
+import { ROUTINE_WORKER_EXTENSION } from '../routines/outcome.js';
 import { isRoutineWorkerSession, isSwarmCoordinatorSession, isSwarmMemberSession } from '../session-kind.js';
 import type { ThreadServiceState } from './internal.js';
 

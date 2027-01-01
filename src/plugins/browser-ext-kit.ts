@@ -8,8 +8,8 @@ import { defineTool } from '@earendil-works/pi-durable';
 import { num, opt, str } from '@earendil-works/pi-schema';
 import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
-import { browserExtBuiltinVersion } from '../runtime/browser-ext-package.js';
-import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext-relay.js';
+import { browserExtBuiltinVersion } from '../runtime/browser-ext/package.js';
+import { BROWSER_EXT_CODE_EXTENSION_ERROR } from '../runtime/browser-ext/relay.js';
 import { asRecord, formatBrowserExtOutdatedHint, formatExtensionError } from './browser-ext-format.js';
 
 type ToolApi = Parameters<Parameters<typeof defineTool>[0]['execute']>[1];

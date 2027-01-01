@@ -9,7 +9,7 @@ import type {
   ThreadAttachment,
 } from '../../../contracts/thread.js';
 import { visibleAttachments } from '../../../media/uploads-gc.js';
-import { cleanUserMessageText } from '../../live-view-text.js';
+import { cleanUserMessageText } from '../../live-view/text.js';
 import { displayMessage } from '../../../media/inbound-attachments.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
 import {

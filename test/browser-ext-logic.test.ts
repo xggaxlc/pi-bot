@@ -1285,7 +1285,7 @@ test('r16 wiring: subprotocol token, sensitive fill/read, collector metadata', (
   assert.match(collector, /domId: el\.id/);
   assert.match(collector, /autocomplete: el\.getAttribute\('autocomplete'\)/);
   assert.match(collector, /logic\.isSensitiveField\(spec\)/);
-  const relay = fs.readFileSync(path.join(here, '..', 'src/runtime/browser-ext-relay.ts'), 'utf8');
+  const relay = fs.readFileSync(path.join(here, '..', 'src/runtime/browser-ext/relay.ts'), 'utf8');
   assert.equal(relay.includes("searchParams.get('token')"), false);
   assert.match(relay, /browserExtTokenFromProtocols\(req\.headers\['sec-websocket-protocol'\]\)/);
   assert.match(relay, /handleProtocols/);

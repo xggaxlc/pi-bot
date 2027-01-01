@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeProviderGet } from '../src/domain/provider-probe.js';
-import { RoutineService, type RoutineServiceDeps } from '../src/runtime/routine-service.js';
+import { RoutineService, type RoutineServiceDeps } from '../src/runtime/routines/service.js';
 import { errorMessage } from '../src/runtime/errors.js';
 
 test('errorMessage preserves Error.message and stringifies non-Error values', () => {

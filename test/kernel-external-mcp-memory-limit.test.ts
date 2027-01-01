@@ -23,7 +23,7 @@ delete process.env.PI_BOT_BUILTIN_KERNEL_PLUGINS_DIR;
 const { PluginKernel, builtinKernelPluginsDir } = await import('../src/kernel/index.js');
 const { MemoryDb } = await import('../src/memory/db.js');
 const { MemoryService } = await import('../src/memory/service.js');
-const { ExternalMcpService } = await import('../src/runtime/external-mcp.js');
+const { ExternalMcpService } = await import('../src/runtime/external-mcp/service.js');
 
 interface McpCallResponse {
   result?: {

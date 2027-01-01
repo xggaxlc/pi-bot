@@ -32,7 +32,7 @@ import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from 
 import { EventBus, type DmActivity } from './events.js';
 import { KernelPluginCreatorService, PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
 import type { BackgroundJobService } from './background-jobs.js';
-import type { BrowserExtRelay } from './browser-ext-relay.js';
+import type { BrowserExtRelay } from './browser-ext/relay.js';
 import type { FollowUpService } from './followups.js';
 import type { SwarmService } from './swarm/index.js';
 import { CardHoldService } from './card-hold.js';

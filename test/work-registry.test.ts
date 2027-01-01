@@ -101,7 +101,7 @@ test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.wo
 test('G4b-wire 换的四处：work.ts 三处 + routine-service.ts 一处都指向 app.work，scheduler.ts 无 defineRunTask', () => {
   const work = workModuleSource();
   const scheduler = source('src/runtime/scheduler.ts');
-  const routineService = source('src/runtime/routine-service.ts');
+  const routineService = source('src/runtime/routines/service.ts');
 
   assert.equal(
     (work.match(/tx\.createTask\(state\.deps\.workTask\(\),/g) ?? []).length,
@@ -166,7 +166,7 @@ test('S-h 第一刀之后：投递方法整块在 routine-delivery.ts，修饰�
   // H4 当初锁的是「这三条还在 `scheduler.ts` 里、修饰符没动」。S-h 按规格 §4 第 1 步把投递半边整块搬去
   // `routine-delivery.ts`，所以锁的对象跟着文件走，锁的内容不变：`writeReportCard` 仍 private；
   // `notifyOwningBot` / `submitWake` 由网关（`launchRun` / `followScheduledRun`）调用，必须 public。
-  const delivery = source('src/runtime/routine-delivery.ts');
+  const delivery = source('src/runtime/routines/delivery.ts');
   assert.match(delivery, /private async writeReportCard\(/, 'writeReportCard 的修饰符被改了（H4 的文件）');
   assert.match(delivery, /async submitWake\(/, 'submitWake 被网关的 followScheduledRun 调用，必须是 public');
   assert.match(delivery, /async notifyOwningBot\(/, 'notifyOwningBot 仍在（launchRun 与 deliverRunResult 都走它）');

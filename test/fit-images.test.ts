@@ -433,7 +433,7 @@ test('extensionsForThread keeps fit-images last for routine/swarm worker/coordin
   const { extensionsForThread, SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } = await import(
     '../src/runtime/threads/extensions.js'
   );
-  const { ROUTINE_WORKER_EXTENSION } = await import('../src/runtime/routine-outcome.js');
+  const { ROUTINE_WORKER_EXTENSION } = await import('../src/runtime/routines/outcome.js');
   const codingExt = defineExtension({ name: 'coding' });
   const swarmExt = defineExtension({ name: 'swarm' });
   const fitExt = defineExtension({ name: 'fit-images' });

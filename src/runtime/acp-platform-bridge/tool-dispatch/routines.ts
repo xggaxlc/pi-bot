@@ -1,7 +1,7 @@
 import type { BotConfig } from '../../../domain/types.js';
 import { createRoutineWorkerPlugin } from '../../../plugins/routine-worker.js';
 import { createSchedulePlugin, formatScheduleLine } from '../../../plugins/schedule.js';
-import type { RoutineCompletion } from '../../routine-outcome.js';
+import type { RoutineCompletion } from '../../routines/outcome.js';
 import type { PluginServices } from '../../services.js';
 import { buildBridgeToolApi, executePluginTool } from '../plugin-adapter.js';
 import type { BridgeToolResult } from '../types.js';

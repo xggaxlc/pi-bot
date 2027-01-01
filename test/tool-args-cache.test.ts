@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createToolCallArgsCache } from '../src/runtime/live-view-entry-helpers.js';
+import { createToolCallArgsCache } from '../src/runtime/live-view/entry-helpers.js';
 
 /** 用参数里的 `n` 当字节数，测试不依赖真实 JSON 长度。 */
 const measure = (args: Record<string, unknown>): number => Number(args.n ?? 0);

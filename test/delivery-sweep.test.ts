@@ -13,10 +13,10 @@ const {
   createReceiptSweep,
   nextReceiptCheckAt,
   receiptBackoffMs,
-} = await import('../src/runtime/delivery-sweep.js');
+} = await import('../src/runtime/delivery/sweep.js');
 
-const { decideReceiptStep } = await import('../src/runtime/receipt-outbox.js');
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
+const { decideReceiptStep } = await import('../src/runtime/delivery/receipt-outbox.js');
+type ReceiptRecord = import('../src/runtime/delivery/confirm.js').ReceiptRecord;
 const { receiptAttemptRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
 
 const S = 1_000;
@@ -348,7 +348,7 @@ test('8. decideReceiptStep：故障重交只许一次（failureRetries 0→1）�
 
 test('9. 源码：delivery-sweep.ts 不 import 任何平台 / 账本 / 底座模块，纯零依赖叶子模块', () => {
   const code = fs
-    .readFileSync(new URL('../src/runtime/delivery-sweep.ts', import.meta.url), 'utf8')
+    .readFileSync(new URL('../src/runtime/delivery/sweep.ts', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
   for (const banned of ['Date.now', 'performance.now', 'new Date(', 'node:sqlite', 'platform', 'harness', 'setTimeout']) {

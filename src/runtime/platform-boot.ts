@@ -19,7 +19,7 @@ import { createLogger } from '../log.js';
 import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
-import { ROUTINE_WORKER_EXTENSION } from './routine-outcome.js';
+import { ROUTINE_WORKER_EXTENSION } from './routines/outcome.js';
 import { SWARM_COORDINATOR_EXTENSION, SWARM_WORKER_EXTENSION } from './threads/extensions.js';
 import { PLUGIN_META } from '../plugins/index.js';
 import { buildConversationEnv, resolveConversationEnvId } from './conversation-env.js';

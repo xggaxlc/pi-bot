@@ -2,7 +2,7 @@ import type { Context, Hono, MiddlewareHandler } from 'hono';
 import { getConnInfo } from '@hono/node-server/conninfo';
 import { obj, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
-import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
+import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-ext/sessions.js';
 import {
   AUTH_COOKIE_NAME,
   AUTH_EXEMPT_API_PATHS,
@@ -58,7 +58,7 @@ import {
   type VerifiedSessionToken,
 } from '../runtime/auth-service.js';
 import { parseJsonBody } from './http.js';
-import { BROWSER_EXT_WS_PATH, isBrowserExtInstanceId } from '../runtime/browser-ext-tokens.js';
+import { BROWSER_EXT_WS_PATH, isBrowserExtInstanceId } from '../runtime/browser-ext/tokens.js';
 import { forwardedClientAddress } from '../util/client-address.js';
 
 export {

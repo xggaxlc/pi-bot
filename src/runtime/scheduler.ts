@@ -22,19 +22,19 @@ import type { BotConfig, ModelRef, ScheduledTask, ScheduledTaskRun, ThinkingLeve
 import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
 import type { ModelManager } from './models.js';
-import type { RoutineCompletion } from './routine-outcome.js';
-import { RoutineDelivery } from './routine-delivery.js';
-import type { ScheduledRunDelivery } from './routine-delivery.js';
-import { shouldDeliverRunResult } from './routine-delivery.js';
-import { resolveRoutineExecutionModel } from './routine-model.js';
-import { RoutineService, shortId } from './routine-service.js';
+import type { RoutineCompletion } from './routines/outcome.js';
+import { RoutineDelivery } from './routines/delivery.js';
+import type { ScheduledRunDelivery } from './routines/delivery.js';
+import { shouldDeliverRunResult } from './routines/delivery.js';
+import { resolveRoutineExecutionModel } from './routines/model.js';
+import { RoutineService, shortId } from './routines/service.js';
 import type {
   AlarmAuditReport,
   CreateScheduledTaskInput,
   UpdateScheduledTaskPatch,
-} from './routine-service.js';
-import { settleRoutine, type RoutineSettleInput, type RoutineSettleResult } from './routine-settle.js';
-import { RoutineTaskDefinition, type RoutineTask } from './routine-task.js';
+} from './routines/service.js';
+import { settleRoutine, type RoutineSettleInput, type RoutineSettleResult } from './routines/settle.js';
+import { RoutineTaskDefinition, type RoutineTask } from './routines/task.js';
 import { scheduledRunClock } from './work-kind.js';
 import { renderRoutineExecutionPrompt, type WorkTask } from './work-task.js';
 
@@ -42,26 +42,26 @@ export { scheduledRunClock };
 
 // 投递半边在 S-h 第一刀搬去了 `routine-delivery.ts`（规格 §4 的第 1 步）。这三个名字是它的公开面，
 // **在这里再导出**：`platform.ts` 与既有测试都还从 `scheduler.js` 取，签名与取值不变。
-export { shouldDeliverRunResult } from './routine-delivery.js';
-export type { ScheduledRunDelivery } from './routine-delivery.js';
+export { shouldDeliverRunResult } from './routines/delivery.js';
+export type { ScheduledRunDelivery } from './routines/delivery.js';
 // 计划与闹钟那一半（第二刀）搬去了 `routine-service.ts`；常量与 `app.routine` 的定义在 `routine-task.ts`（第三刀）。
 // 下面这些都是它们的公开面，**在这里再导出**：`platform.ts`、`services.ts`、`routes/`、既有测试的 import 都不变。
-export { RoutineService } from './routine-service.js';
+export { RoutineService } from './routines/service.js';
 export type {
   AlarmAuditItem,
   AlarmAuditReport,
   CreateScheduledTaskInput,
   RoutineServiceDeps,
   UpdateScheduledTaskPatch,
-} from './routine-service.js';
+} from './routines/service.js';
 export {
   MAX_CONCURRENT_SCHEDULED_RUNS,
   RESTART_CATCHUP_GRACE_MS,
   ROUTINE_GATE_RETRY_MS,
   ROUTINE_TASK_NAME,
   WATCH_CHECK_SLICE_MS,
-} from './routine-task.js';
-export type { RoutineCheckpoint, RoutineInput, RoutineTask, RoutineTaskDeps } from './routine-task.js';
+} from './routines/task.js';
+export type { RoutineCheckpoint, RoutineInput, RoutineTask, RoutineTaskDeps } from './routines/task.js';
 
 const log = createLogger('scheduler');
 const bgCtx = BACKGROUND_CONTEXT;
