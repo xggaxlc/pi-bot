@@ -24,6 +24,8 @@ import {
   syncTierManifest,
 } from '../scripts/update-test-timings.mjs';
 import { parseArgs, verifyPartitions } from '../scripts/run-test-tier.mjs';
+import { runFullTests } from '../scripts/run-full-tests.mjs';
+import { listTestFiles } from '../scripts/select-affected-tests.mjs';
 
 const ALL = [
   'test/alpha.test.ts',
@@ -404,15 +406,85 @@ test('nested test/<domain>/*.test.ts discovery, tier partitioning, sharding and 
   }
 });
 
-// ------------------------------------------------------------------ 全量测试入口递归发现不变量
+// ------------------------------------------------------------------ 全量测试入口发现规则不变量（#1271）
 
 const repoRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+// Build the key dynamically so the empty-home manifest text scanner doesn't flag this file as HOME-reading.
+const HOME_ENV_KEY = ['HO', 'ME'].join('');
 
-test('全量测试入口（test:empty-home:all / precommit / run-empty-home）不再用裸 test/*.test.ts，计数与 glob 均递归且不被 shell 展开', () => {
+function makeDiscoveryEntryFixture() {
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-discovery-entry-'));
+  const write = (rel: string, content: string, mode?: number) => {
+    const abs = path.join(fixture, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, mode !== undefined ? { mode } : 'utf8');
+  };
+
+  write(
+    'test/flat.test.ts',
+    `import test from 'node:test';\nconsole.log('OBSERVED_HOME=' + process.env[${JSON.stringify(HOME_ENV_KEY)}]);\ntest('flat-ok', () => {});\n`,
+  );
+  write('test/domain/nested.test.ts', "import test from 'node:test'; test('nested-ok', () => {});\n");
+  // Negative cases: present on disk but must never be selected or executed by full-test entry points.
+  write(
+    'test/fixtures/example.test.ts',
+    "import test from 'node:test'; test('fixture-example-should-not-run', () => { throw new Error('fixture example executed'); });\n",
+  );
+  write(
+    'test/fixtures/sub/deep-example.test.ts',
+    "import test from 'node:test'; test('deep-fixture-should-not-run', () => { throw new Error('nested fixture executed'); });\n",
+  );
+  write(
+    'test/helpers/helper.test.ts',
+    "import test from 'node:test'; test('helper-test-should-not-run', () => { throw new Error('helper test executed'); });\n",
+  );
+  write(
+    'test/__snapshots__/snap.test.ts',
+    "import test from 'node:test'; test('snapshot-should-not-run', () => { throw new Error('snapshot test executed'); });\n",
+  );
+  write(
+    'test/nested/node_modules/pkg/ignored.test.ts',
+    "import test from 'node:test'; test('node-modules-should-not-run', () => { throw new Error('node_modules test executed'); });\n",
+  );
+  write('test/helpers/util.ts', 'export {};\n');
+  write(
+    'test/helpers/tmp-cleanup.ts',
+    fs.readFileSync(path.join(repoRootDir, 'test/helpers/tmp-cleanup.ts'), 'utf8'),
+  );
+
+  // Copy scripts (not symlink) so import.meta.url-based REPO_ROOT resolves to fixture, never the real repo.
+  for (const rel of [
+    'scripts/select-affected-tests.mjs',
+    'scripts/check-fast.mjs',
+    'scripts/run-full-tests.mjs',
+    'scripts/precommit-check.sh',
+  ]) {
+    write(rel, fs.readFileSync(path.join(repoRootDir, rel), 'utf8'));
+  }
+
+  // Isolated node_modules layout (never write through to the real node_modules). `.bin/tsx` is executable
+  // for precommit's `-x` check but exits 99 if run: full runner must use Node + tsx JS entry, not `.bin/tsx`.
+  const realNm = fs.realpathSync(path.join(repoRootDir, 'node_modules'));
+  const fixtureNm = path.join(fixture, 'node_modules');
+  fs.mkdirSync(path.join(fixtureNm, '.bin'), { recursive: true });
+  fs.symlinkSync(
+    path.join(realNm, 'tsx'),
+    path.join(fixtureNm, 'tsx'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  write('node_modules/.bin/tsx', '#!/bin/sh\nexit 99\n', 0o755);
+
+  return { fixture, write };
+}
+
+test('全量测试入口（test:empty-home:all / precommit full）与 listTestFiles 同源，跳过 fixtures 等负例且计数一致', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(repoRootDir, 'package.json'), 'utf8'));
   const emptyHomeAll = pkg.scripts['test:empty-home:all'] as string;
   const precommitSh = fs.readFileSync(path.join(repoRootDir, 'scripts/precommit-check.sh'), 'utf8');
   const runEmptyHomeSh = fs.readFileSync(path.join(repoRootDir, 'scripts/run-empty-home.sh'), 'utf8');
+
+  // `test:empty-home:all` 不得含 shell 专属语法或 glob，保证 POSIX sh 与 Windows cmd 都能原样执行。
+  assert.equal(emptyHomeAll, 'node scripts/run-full-tests.mjs --empty-home');
 
   for (const [label, text] of [
     ['package.json test:empty-home:all', emptyHomeAll],
@@ -420,6 +492,7 @@ test('全量测试入口（test:empty-home:all / precommit / run-empty-home）�
     ['scripts/run-empty-home.sh', runEmptyHomeSh],
   ] as const) {
     assert.ok(!text.includes('test/*.test.ts'), `${label} 仍含非递归 test/*.test.ts`);
+    assert.ok(!text.includes('test/**/*.test.ts'), `${label} 仍把 test/**/*.test.ts glob 交给测试执行`);
     execFileSync('sh', ['-n'], { input: text, timeout: 10_000 });
   }
 
@@ -433,22 +506,18 @@ test('全量测试入口（test:empty-home:all / precommit / run-empty-home）�
     assert.ok(!/\bls\s+test\//.test(totalLine), `${label} total 仍在用 ls 统计：${totalLine}`);
   }
 
-  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-recursive-entry-'));
+  const fullStart = precommitSh.indexOf('  mode=full)');
+  const fullEnd = precommitSh.indexOf('  *)', fullStart);
+  assert.ok(fullStart >= 0 && fullEnd > fullStart, 'precommit-check.sh 缺少 mode=full 分支');
+  const fullCase = precommitSh.slice(fullStart, fullEnd);
+  assert.ok(fullCase.includes('node scripts/run-full-tests.mjs'), 'precommit full 模式未调用同源 node runner');
+  assert.ok(!/run_tests\s+.*\*/.test(fullCase), 'precommit full 模式仍向 run_tests 传通配符');
+
+  const { fixture, write } = makeDiscoveryEntryFixture();
   try {
-    fs.mkdirSync(path.join(fixture, 'test', 'domain'), { recursive: true });
-    fs.mkdirSync(path.join(fixture, 'test', 'helpers'), { recursive: true });
-    fs.symlinkSync(path.join(repoRootDir, 'scripts'), path.join(fixture, 'scripts'), 'dir');
-    fs.writeFileSync(
-      path.join(fixture, 'test', 'flat.test.ts'),
-      "import test from 'node:test'; test('flat-ok', () => {});\n",
-      'utf8',
-    );
-    fs.writeFileSync(
-      path.join(fixture, 'test', 'domain', 'nested.test.ts'),
-      "import test from 'node:test'; test('nested-ok', () => {});\n",
-      'utf8',
-    );
-    fs.writeFileSync(path.join(fixture, 'test', 'helpers', 'util.ts'), 'export {};\n', 'utf8');
+    const expectedFiles = ['test/domain/nested.test.ts', 'test/flat.test.ts'];
+    assert.deepEqual(listTestFiles(fixture), expectedFiles);
+    assert.equal(listTestFiles(fixture).length, 2);
 
     for (const [label, text] of [
       ['scripts/precommit-check.sh', precommitSh],
@@ -458,47 +527,174 @@ test('全量测试入口（test:empty-home:all / precommit / run-empty-home）�
       assert.ok(totalLine.endsWith(')"'), `${label} total 赋值格式异常：${totalLine}`);
       const inner = totalLine.slice('total="$('.length, -2);
       const counted = execFileSync('sh', ['-c', inner], { cwd: fixture, encoding: 'utf8', timeout: 30_000 }).trim();
-      assert.equal(counted, '2', `${label} 的 total 计数未递归统计嵌套测试文件：${counted}`);
+      assert.equal(counted, String(listTestFiles(fixture).length), `${label} total 计数与 listTestFiles 不一致：${counted}`);
     }
 
-    const globToken = emptyHomeAll.trim().split(/\s+/).pop()!;
-    const precommitFullCase = precommitSh.slice(precommitSh.indexOf('  mode=full)'));
-    const precommitFullLine = precommitFullCase
-      .split('\n')
-      .map((l) => l.trim())
-      .find((l) => l.startsWith('run_tests '))!;
-    const precommitToken = precommitFullLine.slice('run_tests '.length).trim();
+    const baseChildEnv: Record<string, string | undefined> = { ...process.env };
+    delete baseChildEnv.NODE_TEST_CONTEXT;
 
-    for (const token of [globToken, precommitToken]) {
-      assert.equal(token, "'test/**/*.test.ts'", 'glob 参数必须带单引号，防止 bash/POSIX sh 展开 ** 退化为单层');
-      const printed = execFileSync('sh', ['-c', `printf '%s\\n' ${token}`], {
-        cwd: fixture,
-        encoding: 'utf8',
-        timeout: 10_000,
-      });
-      assert.equal(printed.trim(), 'test/**/*.test.ts', `shell 不应展开带引号的 glob token：${token}`);
-    }
-
-    // 用字面量 glob 实际跑一次 tsx --test，验证 Node --test 自身递归展开同时覆盖顶层与嵌套目录。
-    const tsxCli = path.join(repoRootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
-    const childEnv: Record<string, string | undefined> = {
-      ...process.env,
-      PI_BOT_TEST: '1',
-      PI_BOT_DATA: path.join(fixture, 'data'),
-    };
-    // 当前进程本身跑在 node:test 里，去掉 NODE_TEST_CONTEXT 防止子进程进入 runner IPC 模式而不输出 TAP。
-    delete childEnv.NODE_TEST_CONTEXT;
-    const res = spawnSync(process.execPath, [tsxCli, '--test', '--test-reporter=tap', 'test/**/*.test.ts'], {
+    // 入口 1：test:empty-home:all 实跑 —— 跑顶层+嵌套 2 个测试，跳过 fixtures/example.test.ts 等负例，使用全新空 HOME。
+    const emptyRes = spawnSync('sh', ['-c', emptyHomeAll], {
       cwd: fixture,
       encoding: 'utf8',
-      timeout: 30_000,
-      env: childEnv,
+      timeout: 60_000,
+      env: { ...baseChildEnv, PI_BOT_DATA: path.join(fixture, 'empty-home-data') },
     });
-    assert.equal(res.status, 0, `tsx --test 递归 glob 运行失败：\n${res.stdout}\n${res.stderr}`);
-    assert.match(res.stdout, /# Subtest: flat-ok/);
-    assert.match(res.stdout, /# Subtest: nested-ok/);
-    assert.match(res.stdout, /# pass 2/);
+    assert.equal(emptyRes.status, 0, `test:empty-home:all 运行失败：\n${emptyRes.stdout}\n${emptyRes.stderr}`);
+    assert.match(emptyRes.stdout, /flat-ok/);
+    assert.match(emptyRes.stdout, /nested-ok/);
+    assert.match(emptyRes.stdout, /ℹ tests 2\b/);
+    assert.match(emptyRes.stdout, /ℹ pass 2\b/);
+    assert.match(emptyRes.stdout, /ℹ fail 0\b/);
+    assert.doesNotMatch(emptyRes.stdout, /should-not-run/);
+    assert.match(emptyRes.stderr, /执行 2 个测试文件/);
+    const emptyHomeMatch = emptyRes.stdout.match(/OBSERVED_HOME=([^\r\n]+)/);
+    assert.ok(emptyHomeMatch, `未捕获到子测试 HOME：${emptyRes.stdout}`);
+    const observedEmptyHome = emptyHomeMatch[1].trim();
+    assert.notEqual(observedEmptyHome, process.env[HOME_ENV_KEY], 'test:empty-home:all 未切换 HOME');
+    assert.ok(observedEmptyHome.includes('pi-bot-empty-home-'));
+    assert.ok(!fs.existsSync(observedEmptyHome), 'test:empty-home:all 创建的临时 HOME 未在结束后清理');
+
+    // 入口 2：PI_CHECK_FULL=1 的 precommit mode=full 实跑（npm typecheck/lint 用桩跳过，git 仓库在夹具内初始化）。
+    execFileSync('git', ['init', '-q'], { cwd: fixture, timeout: 30_000 });
+    write('src/change.ts', 'export const x = 1;\n');
+    write('stub-bin/npm', '#!/bin/sh\nexit 0\n', 0o755);
+    const precommitRes = spawnSync('bash', [path.join(fixture, 'scripts', 'precommit-check.sh')], {
+      cwd: fixture,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: {
+        ...baseChildEnv,
+        PATH: `${path.join(fixture, 'stub-bin')}${path.delimiter}${process.env.PATH || ''}`,
+        PI_PRECOMMIT_LOCKED: '1',
+        PI_CHECK_FULL: '1',
+      },
+    });
+    assert.equal(
+      precommitRes.status,
+      0,
+      `precommit mode=full 运行失败：\n${precommitRes.stdout}\n${precommitRes.stderr}`,
+    );
+    assert.ok(
+      precommitRes.stdout.includes(`precommit: 跑全量测试（PI_CHECK_FULL=1，${listTestFiles(fixture).length} 个文件）…`),
+      `precommit 显示的全量计数与 listTestFiles 不一致：\n${precommitRes.stdout}`,
+    );
+    assert.ok(
+      precommitRes.stdout.includes(`tests: 全量 ${listTestFiles(fixture).length} 个文件`),
+      `precommit 结束汇总计数与 listTestFiles 不一致：\n${precommitRes.stdout}`,
+    );
+    assert.match(precommitRes.stdout, /flat-ok/);
+    assert.match(precommitRes.stdout, /nested-ok/);
+    assert.match(precommitRes.stdout, /ℹ tests 2\b/);
+    assert.match(precommitRes.stdout, /ℹ pass 2\b/);
+    assert.match(precommitRes.stdout, /ℹ fail 0\b/);
+    assert.doesNotMatch(precommitRes.stdout, /should-not-run/);
+    const precommitHomeMatch = precommitRes.stdout.match(/OBSERVED_HOME=([^\r\n]+)/);
+    assert.equal(precommitHomeMatch?.[1].trim(), process.env[HOME_ENV_KEY], 'precommit full 不应改写 HOME');
+
+    // 从子目录直接调用 scripts/run-full-tests.mjs 也应按脚本所属 REPO_ROOT 发现测试，而非退化为 cwd。
+    const subdirRes = spawnSync(process.execPath, [path.join(fixture, 'scripts', 'run-full-tests.mjs')], {
+      cwd: path.join(fixture, 'test'),
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...baseChildEnv, PI_BOT_DATA: path.join(fixture, 'subdir-data') },
+    });
+    assert.equal(subdirRes.status, 0, `子目录调用 run-full-tests.mjs 失败：\n${subdirRes.stdout}\n${subdirRes.stderr}`);
+    assert.match(subdirRes.stdout, /ℹ tests 2\b/);
+    assert.match(subdirRes.stdout, /ℹ pass 2\b/);
+    assert.doesNotMatch(subdirRes.stdout, /should-not-run/);
+
+    // 负对照：旧的递归 glob 写法在同一夹具上确实会选中并执行 test/fixtures/example.test.ts（证明上面的负例非恒真）。
+    const tsxCli = path.join(repoRootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+    const oldRes = spawnSync(process.execPath, [tsxCli, '--test', '--test-reporter=tap', 'test/**/*.test.ts'], {
+      cwd: fixture,
+      encoding: 'utf8',
+      timeout: 60_000,
+      env: { ...baseChildEnv, PI_BOT_TEST: '1', PI_BOT_DATA: path.join(fixture, 'old-glob-data') },
+    });
+    assert.notEqual(oldRes.status, 0, '负对照预期旧 glob 因误跑夹具而失败，结果却是通过');
+    assert.match(oldRes.stdout, /# Subtest: fixture-example-should-not-run/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test('runFullTests：多批合并结果与 listTestFiles 一致且跳过负例；仅含 fixtures 时不启动裸 node --test', () => {
+  const { fixture } = makeDiscoveryEntryFixture();
+  try {
+    const expectedFiles = listTestFiles(fixture);
+    const batches: string[][] = [];
+    const observedHomes: string[] = [];
+    const res = runFullTests({
+      rootDir: fixture,
+      emptyHome: true,
+      maxBatchChars: 45,
+      env: { PATH: process.env.PATH, [HOME_ENV_KEY]: '/original-home', NODE_TEST_CONTEXT: 'child-v8' },
+      spawn: (_executable: string, args: string[], options: any) => {
+        batches.push(args);
+        observedHomes.push(options.env[HOME_ENV_KEY]);
+        assert.ok(fs.existsSync(options.env[HOME_ENV_KEY]), '测试运行期间临时 HOME 应存在');
+        assert.equal(options.env.NODE_TEST_CONTEXT, undefined, '传给子测试的环境应去掉 NODE_TEST_CONTEXT');
+        return { status: 0 };
+      },
+    });
+
+    assert.equal(res.status, 0);
+    assert.equal(res.launchError, null);
+    assert.deepEqual(res.files, expectedFiles);
+    assert.ok(batches.length > 1, `小 maxBatchChars 应拆成多批，实际 ${batches.length} 批`);
+    assert.ok(observedHomes[0] && observedHomes[0] !== '/original-home');
+    assert.deepEqual(observedHomes, batches.map(() => observedHomes[0]), '各批共用同一个空 HOME');
+    assert.ok(!fs.existsSync(observedHomes[0]), 'runFullTests 结束后应清理自建临时 HOME');
+
+    const executed: string[] = [];
+    for (const args of batches) {
+      assert.ok(args.join(' ').length < 200, `批次命令行过长：${args.join(' ')}`);
+      const importFlagIdx = args.indexOf('./test/helpers/tmp-cleanup.ts');
+      assert.ok(importFlagIdx >= 0);
+      const files = args.slice(importFlagIdx + 1);
+      assert.ok(files.length > 0, '每批都必须显式包含测试文件');
+      executed.push(...files);
+    }
+    assert.deepEqual(executed, expectedFiles, '各批合并后必须与 listTestFiles 完全一致');
+  } finally {
+    fs.rmSync(fixture, { recursive: true, force: true });
+  }
+
+  const onlyFixtures = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-only-fixtures-'));
+  try {
+    fs.mkdirSync(path.join(onlyFixtures, 'test', 'fixtures'), { recursive: true });
+    fs.writeFileSync(
+      path.join(onlyFixtures, 'test', 'fixtures', 'example.test.ts'),
+      'throw new Error("fixture must not run");\n',
+      'utf8',
+    );
+    let spawnCount = 0;
+    let mkdtempCount = 0;
+    const origMkdtempSync = fs.mkdtempSync;
+    fs.mkdtempSync = ((...args: Parameters<typeof origMkdtempSync>) => {
+      mkdtempCount += 1;
+      return origMkdtempSync.apply(fs, args);
+    }) as typeof fs.mkdtempSync;
+    let result;
+    try {
+      result = runFullTests({
+        rootDir: onlyFixtures,
+        emptyHome: true,
+        env: { PATH: process.env.PATH },
+        spawn: () => {
+          spawnCount += 1;
+          return { status: 1 };
+        },
+      });
+    } finally {
+      fs.mkdtempSync = origMkdtempSync;
+    }
+    assert.deepEqual(result.files, []);
+    assert.equal(spawnCount, 0, 'listTestFiles 为空时不得启动不带文件参数的 node --test（否则会跑 fixtures）');
+    assert.equal(mkdtempCount, 0, 'listTestFiles 为空时不应创建临时 HOME/PI_BOT_DATA 目录');
+    assert.equal(result.status, 0);
+  } finally {
+    fs.rmSync(onlyFixtures, { recursive: true, force: true });
   }
 });

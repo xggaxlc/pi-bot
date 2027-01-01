@@ -96,6 +96,7 @@ export function buildTsxInvocation(repoRoot, selection, targets) {
  */
 export function runTests(selection, repoRoot, options = {}) {
   const spawn = options.spawn ?? spawnSync;
+  const baseEnv = options.env ?? process.env;
   const batches = chunkTestTargets(
     resolveTestTargets(selection, repoRoot),
     options.maxBatchChars ?? MAX_TEST_TARGETS_CHARS_PER_BATCH,
@@ -112,8 +113,8 @@ export function runTests(selection, repoRoot, options = {}) {
       cwd: repoRoot,
       stdio: 'inherit',
       env: {
-        ...process.env,
-        PI_BOT_DATA: process.env.PI_BOT_DATA || options.tempDataDir,
+        ...baseEnv,
+        PI_BOT_DATA: baseEnv.PI_BOT_DATA || options.tempDataDir,
         PI_BOT_TEST: '1',
       },
     });
