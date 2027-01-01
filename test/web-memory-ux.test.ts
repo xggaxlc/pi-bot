@@ -290,10 +290,10 @@ test('MemoryEntriesPanel / MemoryTopicsPanel / MemoryHistoryPanel：整篇编辑
   assert.ok(whitespaceAfterHtml.includes('删除前的记忆正文'), 'after 仅为空白字符时预览应回退展示 before');
 });
 
-test('App.tsx：EditBotModal 的 onOpenMemory 已接入懒加载 MemoryManagerModal', () => {
-  const appSource = readWebSource('app/App.tsx');
-  assert.match(appSource, /<EditBotModal[\s\S]*onOpenMemory=\{handleOpenBotMemory\}/);
-  assert.match(appSource, /<MemoryManagerModal[\s\S]*conversationId=\{memoryModalTarget\.conversationId\}/);
+test('AppModalsHost.tsx：EditBotModal 的 onOpenMemory 已接入懒加载 MemoryManagerModal', () => {
+  const appSource = readWebSource('app/AppModalsHost.tsx');
+  assert.match(appSource, /<EditBotModal[\s\S]*onOpenMemory=\{modals\.handleOpenBotMemory\}/);
+  assert.match(appSource, /<MemoryManagerModal[\s\S]*conversationId=\{modals\.memoryModalTarget\.conversationId\}/);
 });
 
 test('新话题 reset 后仍保留 conversationId，侧边栏记忆卡片不会在首条消息前掉空', () => {

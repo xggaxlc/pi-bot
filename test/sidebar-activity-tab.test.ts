@@ -1301,13 +1301,13 @@ test('CommandPalette 与 App.tsx 接线：切换动态面板、通知点击记�
     assert.match(appSrc, /findNextAttentionBot\(/);
     assert.match(appSrc, /onSelectBot:\s*handleSelectBot/);
     assert.match(appSrc, /unreadRows=\{unreadRows\}/);
-    assert.match(appSrc, /onChangeViewMode=\{handleChangeSidebarViewMode\}/);
+    assert.match(appSrc, /onChangeViewMode=\{sidebarShell\.handleChangeSidebarViewMode\}/);
     assert.match(appSrc, /onMarkAllRead=\{handleMarkAllRead\}/);
-    assert.match(appSrc, /onToggleSidebarViewMode=\{handleToggleSidebarViewMode\}/);
+    assert.match(appSrc, /onToggleSidebarViewMode=\{sidebarShell\.handleToggleSidebarViewMode\}/);
     assert.match(appSrc, /onJumpToNextAttention=\{handleJumpToNextAttention\}/);
 
     const sidebarSrc = readWebSource('features/sidebar/Sidebar.tsx');
-    assert.match(sidebarSrc, /!normalizedQuery && effectiveViewMode === 'activity'/);
+    assert.match(sidebarSrc, /!activity\.normalizedQuery && activity\.effectiveViewMode === 'activity'/);
   } finally {
     i18n.resetLocaleStateForTests();
   }

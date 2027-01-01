@@ -160,8 +160,8 @@ test('落点线矩形同时带容器相对坐标与视口坐标：滚动/偏移�
   assert.equal(line.top, 349 - 120 + 40, 'top 仍是容器相对坐标（指示线渲染用）');
 });
 
-test('Sidebar 浮层定位接线：必须走 computeOverlayTop 并读落点线的视口坐标', () => {
-  const src = readWebSource('features/sidebar/Sidebar.tsx');
+test('SidebarDragOverlayCard 浮层定位接线：必须走 computeOverlayTop 并读落点线的视口坐标', () => {
+  const src = readWebSource('features/sidebar/SidebarDragOverlayCard.tsx');
   assert.ok(src.includes('computeOverlayTop('), '窄屏分支必须用 computeOverlayTop 计算 top');
   assert.ok(!src.includes('pointerY - 64'), '不许再写死「指针上方 64px」的旧偏移');
   assert.ok(src.includes('viewportTop'), '浮层必须拿落点线的视口坐标 line.viewportTop 来选边');
