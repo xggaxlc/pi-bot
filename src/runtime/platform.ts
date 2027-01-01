@@ -60,7 +60,12 @@ import {
   skillCatalog as skillCatalogImpl,
 } from './platform-facets.js';
 import { buildPluginServices } from './platform-services.js';
-import { startPlatform, stopPlatform } from './platform-lifecycle.js';
+import {
+  startPlatform,
+  stopPlatform,
+  type PlatformLifecycleHost,
+  type PlatformRuntimeState,
+} from './platform-lifecycle.js';
 import { createPlatformCollaborators } from './platform-wiring.js';
 import type { PlatformRuntimeRefs } from './platform-wiring-helpers.js';
 import { reindexPlatformThreads } from './platform-reindex.js';
@@ -121,10 +126,13 @@ export class Platform {
   readonly kernelCreator: KernelPluginCreatorService;
 
   private readonly refs = {} as PlatformRuntimeRefs;
+  private readonly lifecycleState: PlatformRuntimeState = { stopping: false };
   private get harness(): Harness { return this.refs.harness; }
   private set harness(value: Harness) { this.refs.harness = value; }
-  private registry!: ReturnType<typeof createRegistry>;
-  private extensions!: Map<string, Extension>;
+  private get registry(): ReturnType<typeof createRegistry> { return this.lifecycleState.registry!; }
+  private set registry(value: ReturnType<typeof createRegistry> | undefined) { this.lifecycleState.registry = value; }
+  private get extensions(): Map<string, Extension> { return this.lifecycleState.extensions!; }
+  private set extensions(value: Map<string, Extension> | undefined) { this.lifecycleState.extensions = value; }
   private get threads(): ThreadService { return this.refs.threads; }
   private set threads(value: ThreadService) { this.refs.threads = value; }
   private get workTask(): WorkTask { return this.refs.workTask; }
@@ -138,10 +146,13 @@ export class Platform {
   private readonly usagePost: UsagePost;
   private get memoryDistillTask(): ReturnType<typeof createMemoryDistillTask> { return this.refs.memoryDistillTask; }
   private set memoryDistillTask(value: ReturnType<typeof createMemoryDistillTask>) { this.refs.memoryDistillTask = value; }
-  private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
+  private get dmDistillTask(): ReturnType<typeof createDmDistillTask> { return this.lifecycleState.dmDistillTask!; }
+  private set dmDistillTask(value: ReturnType<typeof createDmDistillTask> | undefined) { this.lifecycleState.dmDistillTask = value; }
   private readonly riskClassifier: RiskClassifier;
-  private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
-  private runtimeLock?: RuntimeLock;
+  private get storage(): Awaited<ReturnType<typeof openNodeSqliteStorage>> | undefined { return this.lifecycleState.storage; }
+  private set storage(value: Awaited<ReturnType<typeof openNodeSqliteStorage>> | undefined) { this.lifecycleState.storage = value; }
+  private get runtimeLock(): RuntimeLock | undefined { return this.lifecycleState.runtimeLock; }
+  private set runtimeLock(value: RuntimeLock | undefined) { this.lifecycleState.runtimeLock = value; }
   private readonly subscriptions = new Map<string, ThreadSubscription>();
   private readonly decodeTiming = new DecodeTimingStore();
   private readonly live: ReturnType<typeof createLiveView>;
@@ -160,9 +171,12 @@ export class Platform {
   private readonly runningConversations = new Map<string, string>();
   private readonly waitingConversations = new Set<string>();
   private readonly publishedBotStatuses = new Map<string, 'idle' | 'busy' | 'waiting'>();
-  private stopping = false;
-  private reindexCancel?: () => void;
-  private eventsUnsub?: () => void;
+  private get stopping(): boolean { return this.lifecycleState.stopping; }
+  private set stopping(value: boolean) { this.lifecycleState.stopping = value; }
+  private get reindexCancel(): (() => void) | undefined { return this.lifecycleState.reindexCancel; }
+  private set reindexCancel(value: (() => void) | undefined) { this.lifecycleState.reindexCancel = value; }
+  private get eventsUnsub(): (() => void) | undefined { return this.lifecycleState.eventsUnsub; }
+  private set eventsUnsub(value: (() => void) | undefined) { this.lifecycleState.eventsUnsub = value; }
   private globalRevision = 0;
 
   constructor() {
@@ -293,15 +307,85 @@ export class Platform {
   async sweepReceiptsOnce() { return this.workRuntime.sweepReceiptsOnce(); }
 
   // ------------------------------------------------------------------ boot
+  private createLifecycleHost(): PlatformLifecycleHost {
+    const { lifecycleState, refs } = this;
+    return {
+      db: this.db,
+      store: this.store,
+      memory: this.memory,
+      memoryDb: this.memoryDb,
+      memoryService: this.memoryService,
+      telemetryDb: this.telemetryDb,
+      models: this.models,
+      events: this.events,
+      environmentsPool: this.environmentsPool,
+      approvals: this.approvals,
+      conversations: this.conversations,
+      work: this.work,
+      collab: this.collab,
+      scheduler: this.scheduler,
+      followUps: this.followUps,
+      swarms: this.swarms,
+      browserExt: this.browserExt,
+      backgroundJobs: this.backgroundJobs,
+      workRuntime: this.workRuntime,
+      cardHold: this.cardHold,
+      compaction: this.compaction,
+      decodeTiming: this.decodeTiming,
+      kernel: this.kernel,
+      migrations: this.migrations,
+      uploads: this.uploads,
+      live: this.live,
+      subscriptions: this.subscriptions,
+      runningConversations: this.runningConversations,
+      waitingConversations: this.waitingConversations,
+      publishedBotStatuses: this.publishedBotStatuses,
+      get runtimeLock() { return lifecycleState.runtimeLock; },
+      set runtimeLock(v) { lifecycleState.runtimeLock = v; },
+      get storage() { return lifecycleState.storage; },
+      set storage(v) { lifecycleState.storage = v; },
+      get registry() { return lifecycleState.registry; },
+      set registry(v) { lifecycleState.registry = v; },
+      get extensions() { return lifecycleState.extensions; },
+      set extensions(v) { lifecycleState.extensions = v; },
+      get services() { return refs.services; },
+      set services(v) { refs.services = v; },
+      get harness() { return refs.harness; },
+      set harness(v) { if (v) refs.harness = v; },
+      get threads() { return refs.threads; },
+      set threads(v) { if (v) refs.threads = v; },
+      get workTask() { return refs.workTask; },
+      set workTask(v) { if (v) refs.workTask = v; },
+      get memoryDistillTask() { return refs.memoryDistillTask; },
+      set memoryDistillTask(v) { if (v) refs.memoryDistillTask = v; },
+      get dmDistillTask() { return lifecycleState.dmDistillTask; },
+      set dmDistillTask(v) { lifecycleState.dmDistillTask = v; },
+      get stopping() { return lifecycleState.stopping; },
+      set stopping(v) { lifecycleState.stopping = v; },
+      get reindexCancel() { return lifecycleState.reindexCancel; },
+      set reindexCancel(v) { lifecycleState.reindexCancel = v; },
+      get eventsUnsub() { return lifecycleState.eventsUnsub; },
+      set eventsUnsub(v) { lifecycleState.eventsUnsub = v; },
+      buildServices: () => this.buildServices(),
+      markGlobal: (what) => this.markGlobal(what),
+      resetThread: (conversationId) => this.resetThread(conversationId),
+      subscribe: (conversationId) => this.subscribe(conversationId),
+      ensureDmThread: (botId) => this.ensureDmThread(botId),
+      reindexThreads: () => this.reindexThreads(),
+      applyRetention: () => this.applyRetention(),
+      startUploadsGc: () => this.startUploadsGc(),
+    };
+  }
+
   /** Boot order is a hard constraint; step bodies live in `platform-boot.ts`. */
   async start(): Promise<void> {
-    await startPlatform(this);
+    await startPlatform(this.createLifecycleHost());
   }
 
   async reloadModels(): Promise<void> { await this.models.reload(); }
 
   async stop(): Promise<void> {
-    await stopPlatform(this);
+    await stopPlatform(this.createLifecycleHost());
   }
 
   get threadService(): ThreadService { return this.threads; }

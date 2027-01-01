@@ -29,14 +29,8 @@ import type { StopAllResult } from './work.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
 import type { BrowserExtCallResult } from './browser-ext/relay.js';
 
-/** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
-export interface PluginServices {
-  readonly store: DomainStore;
-  readonly db: BotDb;
-  readonly memory: MemoryStore;
-  readonly events: EventBus;
-  readonly environmentsPool: EnvironmentsPool;
-
+/** Conversation lifecycle, messaging, transcript, and thread state capabilities. */
+export interface ConversationPort {
   /** Resolve who is speaking for a conversation. */
   whoIs(conversationId: string): Promise<{ bot: BotConfig; thread?: { env?: string; taskId?: string } | undefined }>;
   /**
@@ -79,104 +73,17 @@ export interface PluginServices {
     thinkingLevel?: ThinkingLevel;
   }): Promise<{ conversationId: string; created: boolean }>;
 
-  assignTask(input: {
-    fromConversationId: string;
-    toBotId: string;
-    title: string;
-    spec: string;
-    priority?: BoardTask['priority'];
-    fromTool?: boolean;
-  }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
-  messageTask(input: {
-    taskId: string;
-    text: string;
-    mode?: 'steer' | 'followUp' | 'interrupt';
-    fromBotId: string;
-    fromConversationId?: string;
-    source?: 'bot' | 'user';
-  }): Promise<{ ok: boolean; message: string }>;
-  /**
-   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
-   *
-   * The one continuation path: `message_task` on such a row calls it, and so does `POST /api/tasks/:id/continue`.
-   * `already: true` means the row was already `running` — a second click of the same button opens no second round.
-   */
-  continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
-    ok: boolean;
-    message: string;
-    already?: boolean;
-    round?: number;
-  }>;
-  cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
-  /**
-   * 「全部停止」(C1-c): the same orchestration the UI button runs (`Platform.stopAllWork`), never a second
-   * implementation. The tool refuses any conversation that is not the bot's own dm.
-   */
-  stopAllWork(input: {
-    botId: string;
-    conversationId: string;
-    reason?: string;
-    /** The caller is a tool inside that conversation's own round: the platform must not abort it (G-60). */
-    fromOwnRun?: boolean;
-  }): Promise<StopAllResult>;
   /**
    * Whether `conversationId` is this bot's **dm**. `stop_all_work` needs it to refuse a work-order, subagent or
    * `sched:` session: there is no "all of this bot's work" to stop from there (C1-c).
    */
   isBotDm(botId: string, conversationId: string): Promise<boolean>;
-  getTask(taskId: string): BoardTask | undefined;
-  listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
-  updateTaskProgress(taskId: string, progress: string): void;
-  /**
-   * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
-   * the product state's authority and its writes live in one place. None of them touches the harness.
-   *
-   * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D131).
-   */
-  markTaskRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void;
-  markTaskSettled(
-    taskId: string,
-    input: {
-      status: TaskStatus;
-      answer: string;
-      runtimeTaskId: string;
-      error?: string;
-      /** `'turn_limit'` / `'provider_error'` / `'unknown'` (D146); timeout / cancel leave the column empty. */
-      failureReason?: string;
-      /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
-      turns?: number;
-      /** The conversation's `pi.agent.maxTurns` — the denominator of the round-cap copy. */
-      maxTurns?: number;
-      /** Provider error text, kept verbatim (truncated) in `tasks.error`. */
-      errorText?: string;
-    },
-  ): void;
-  markTaskCancelled(taskId: string): void;
-  markTaskFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void;
 
   /**
    * Whether a conversation still has a model run, or a steer/followUp waiting in its inbox (D131). Display-only
    * writes do not count. Optional: a unit-test stub that omits it is treated as idle, so a drain reports at once.
    */
   conversationBusy?(conversationId: string): Promise<boolean>;
-
-  /**
-   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a work-order session (D260),
-   * a subagent session, and a cron worker. The run is not a board task. With `continueId`, continue (or steer) the
-   * run this conversation already opened (D149).
-   */
-  spawnSubagent(input: {
-    conversationId: string;
-    spec: string;
-    title?: string;
-    done?: string;
-    continueId?: string;
-    mode?: 'steer' | 'followUp' | 'interrupt';
-    model?: string;
-    thinkingLevel?: string;
-  }): Promise<{ ok: boolean; message: string; runId?: string }>;
-  /** Stop one private subagent. `fromBotId`, when set, must be the owner. */
-  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }>;
 
   sendBotMessage(input: {
     fromBotId: string;
@@ -230,6 +137,134 @@ export interface PluginServices {
     source?: OutboundSourceBytes;
   }): Promise<{ ok: boolean; code: OutboundCode; message: string }>;
 
+  /**
+   * The newest user message of a conversation. `memory add`/`replace` consults it to decide whether the entry the
+   * model just wrote is one the user explicitly asked to remember (M-c: the only tool path that earns a `pin`).
+   */
+  lastUserMessage(conversationId: string): Promise<string>;
+  /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
+  refreshThreadMemory(conversationId: string): Promise<void>;
+  /**
+   * 压缩落地后的第一次请求前：从该会话 `modelTools.add` 里删掉指定名字（压缩开始前已载入的
+   * 延迟工具），常驻工具不在名单里、不受影响。只由 tool-search 扩展在压缩真正提交后调用；
+   * 压缩被拒绝/失败根本不会走到。Optional：单元测试桩可不实现，钩子按「已清」处理。
+   */
+  clearLoadedDeferredTools?(conversationId: string, names: readonly string[]): Promise<void>;
+  /**
+   * Whether this bot's own compaction line has been crossed. The harness fires at the earliest
+   * line of any bot; a bot under its own line declines so the others are not pulled along.
+   */
+  allowThresholdCompaction(conversationId: string): Promise<boolean>;
+  /**
+   * The conversation's own tool-round cap (`pi.agent.maxTurns`), which is what the harness compares
+   * `pi.live.run.turns` against. Read when a run settles, so the round-cap copy quotes the cap the run actually hit
+   * rather than today's settings. Optional: a unit-test stub without it writes the copy's denominator-free form.
+   */
+  maxTurnsOf?(conversationId: string): Promise<number | undefined>;
+  snapshotTodos?(conversationId: string): Promise<TodosDoc | undefined>;
+  refreshBotThreads(botId: string): Promise<void>;
+}
+
+/** Board tasks, subagents, work-order transitions, driver tracking, and swarm collaboration capabilities. */
+export interface WorkPort {
+  assignTask(input: {
+    fromConversationId: string;
+    toBotId: string;
+    title: string;
+    spec: string;
+    priority?: BoardTask['priority'];
+    fromTool?: boolean;
+  }): Promise<{ ok: boolean; message: string; task?: BoardTask }>;
+  messageTask(input: {
+    taskId: string;
+    text: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
+    fromBotId: string;
+    fromConversationId?: string;
+    source?: 'bot' | 'user';
+  }): Promise<{ ok: boolean; message: string }>;
+  /**
+   * Resume a work order that stopped at its tool-round cap, in the same session (D146).
+   *
+   * The one continuation path: `message_task` on such a row calls it, and so does `POST /api/tasks/:id/continue`.
+   * `already: true` means the row was already `running` — a second click of the same button opens no second round.
+   */
+  continueTask(input: { taskId: string; fromBotId?: string }): Promise<{
+    ok: boolean;
+    message: string;
+    already?: boolean;
+    round?: number;
+  }>;
+  cancelTask(input: { taskId: string; reason: string; fromBotId: string }): Promise<{ ok: boolean; message: string }>;
+  /**
+   * 「全部停止」(C1-c): the same orchestration the UI button runs (`Platform.stopAllWork`), never a second
+   * implementation. The tool refuses any conversation that is not the bot's own dm.
+   */
+  stopAllWork(input: {
+    botId: string;
+    conversationId: string;
+    reason?: string;
+    /** The caller is a tool inside that conversation's own round: the platform must not abort it (G-60). */
+    fromOwnRun?: boolean;
+  }): Promise<StopAllResult>;
+  getTask(taskId: string): BoardTask | undefined;
+  listTasks(filter: { botId?: string; status?: TaskStatus | TaskStatus[] }): BoardTask[];
+  updateTaskProgress(taskId: string, progress: string): void;
+  /**
+   * Board-row transitions (D48 step 2). The assignment phases call these instead of writing the row: the row is
+   * the product state's authority and its writes live in one place. None of them touches the harness.
+   *
+   * `conversationId` is the executor's dm. `taskConversationId` is the work-order session `open` just created (D131).
+   */
+  markTaskRunning(taskId: string, input: { conversationId: string; taskConversationId?: string }): void;
+  markTaskSettled(
+    taskId: string,
+    input: {
+      status: TaskStatus;
+      answer: string;
+      runtimeTaskId: string;
+      error?: string;
+      /** `'turn_limit'` / `'provider_error'` / `'unknown'` (D146); timeout / cancel leave the column empty. */
+      failureReason?: string;
+      /** Tool rounds the run took, from `settled.detail` (`"3 turns"`). */
+      turns?: number;
+      /** The conversation's `pi.agent.maxTurns` — the denominator of the round-cap copy. */
+      maxTurns?: number;
+      /** Provider error text, kept verbatim (truncated) in `tasks.error`. */
+      errorText?: string;
+    },
+  ): void;
+  markTaskCancelled(taskId: string): void;
+  markTaskFailed(taskId: string, phase: 'open' | 'run' | 'drain', error: unknown): void;
+
+  /**
+   * Open a private subagent of the bot that owns `conversationId` (D131). Refused from a work-order session (D260),
+   * a subagent session, and a cron worker. The run is not a board task. With `continueId`, continue (or steer) the
+   * run this conversation already opened (D149).
+   */
+  spawnSubagent(input: {
+    conversationId: string;
+    spec: string;
+    title?: string;
+    done?: string;
+    continueId?: string;
+    mode?: 'steer' | 'followUp' | 'interrupt';
+    model?: string;
+    thinkingLevel?: string;
+  }): Promise<{ ok: boolean; message: string; runId?: string }>;
+  /** Stop one private subagent. `fromBotId`, when set, must be the owner. */
+  cancelSubagent(input: { runId: string; reason?: string; fromBotId?: string }): Promise<{ ok: boolean; message: string }>;
+
+  /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
+  markTaskDriver(conversationId: string, taskId: string): void;
+  clearTaskDriver(conversationId: string, taskId: string): void;
+
+  // ------------------------------------------------------- swarm collaboration rooms
+  readonly swarms?: import('./swarm/service.js').SwarmService;
+}
+
+/** Security policy evaluation, approval flow, and secret request capabilities. */
+export interface ApprovalSecurityPort {
   /** Security: decide a call, asking the user when the policy says `ask`. */
   evaluateCall(input: {
     conversationId: string;
@@ -252,6 +287,23 @@ export interface PluginServices {
     opts?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<ApprovalWaitResult>;
   releaseApprovals?(conversationId: string): void;
+
+  // ----------------------------------------------------------------- secrets
+  requestSecret?(input: {
+    botId: string;
+    conversationId: string;
+    name: string;
+    label: string;
+    reason: string;
+    envId: string;
+    threadKind?: ThreadKind;
+    taskId?: string;
+  }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }>;
+}
+
+/** Memory store, recall, distillation, journal, and skill management capabilities. */
+export interface MemorySkillPort {
+  readonly memory: MemoryStore;
 
   searchMemory(input: {
     conversationId: string;
@@ -291,33 +343,6 @@ export interface PluginServices {
     aroundEntryId?: string;
     window: number;
   }): Promise<string>;
-  /**
-   * The newest user message of a conversation. `memory add`/`replace` consults it to decide whether the entry the
-   * model just wrote is one the user explicitly asked to remember (M-c: the only tool path that earns a `pin`).
-   */
-  lastUserMessage(conversationId: string): Promise<string>;
-  /** Re-freeze the memory snapshot: after a compaction or a reset, where the prompt changes anyway. */
-  refreshThreadMemory(conversationId: string): Promise<void>;
-  /**
-   * 压缩落地后的第一次请求前：从该会话 `modelTools.add` 里删掉指定名字（压缩开始前已载入的
-   * 延迟工具），常驻工具不在名单里、不受影响。只由 tool-search 扩展在压缩真正提交后调用；
-   * 压缩被拒绝/失败根本不会走到。Optional：单元测试桩可不实现，钩子按「已清」处理。
-   */
-  clearLoadedDeferredTools?(conversationId: string, names: readonly string[]): Promise<void>;
-  /** Register / clear the board task driving a conversation's current run (depth accounting, D36). */
-  markTaskDriver(conversationId: string, taskId: string): void;
-  clearTaskDriver(conversationId: string, taskId: string): void;
-  /**
-   * Whether this bot's own compaction line has been crossed. The harness fires at the earliest
-   * line of any bot; a bot under its own line declines so the others are not pulled along.
-   */
-  allowThresholdCompaction(conversationId: string): Promise<boolean>;
-  /**
-   * The conversation's own tool-round cap (`pi.agent.maxTurns`), which is what the harness compares
-   * `pi.live.run.turns` against. Read when a run settles, so the round-cap copy quotes the cap the run actually hit
-   * rather than today's settings. Optional: a unit-test stub without it writes the copy's denominator-free form.
-   */
-  maxTurnsOf?(conversationId: string): Promise<number | undefined>;
   /** One bot's memory plugin config (limits / injection / autoReview / reviewModel). */
   memoryConfig(bot: BotConfig): MemoryConfig;
   /**
@@ -336,14 +361,10 @@ export interface PluginServices {
    * Optional so unit-test stubs need not implement it.
    */
   enqueueDmDistill?(conversationId: string, reason: 'compact' | 'reset'): Promise<void>;
-  /**
-   * G-7 用量采集（R-01 段 2）：把这个会话 `pi.usage` 的**增量**记进 `usage_daily`（游标挡重复）。
-   *
-   * 幂等、永不抛：同一个会话调几次都只入账一次，失败只 log（记账失败不能拖垮收尾）。`afterRun` 钩子
-   * （`plugins/usage.ts`）与工单 / 定时的终态口都调它。可选，单元测试的假 `PluginServices` 不必实现。
-   */
-  recordUsage?(conversationId: string): Promise<void>;
+}
 
+/** Scheduled tasks and delayed follow-up reminder capabilities. */
+export interface SchedulePort {
   // --------------------------------------------------------- scheduled tasks
   listScheduledTasks(botId: string): ScheduledTask[];
   listScheduledTaskRuns(scheduleId: string, limit?: number): ScheduledTaskRun[];
@@ -376,25 +397,6 @@ export interface PluginServices {
     actorBotId: string,
   ): Promise<{ ok: true; message: string } | { ok: false; message: string }>;
 
-  // ----------------------------------------------------------------- models & bots
-  listModels(): ModelInfo[];
-  defaultModelRef(): ModelRef | undefined;
-  deleteBot?(botId: string): Promise<{ ok: true; settledTasks: number; deletedSchedules: number } | { ok: false; message: string }>;
-  knownPlugins?(): readonly PluginMeta[];
-  refreshBotThreads(botId: string): Promise<void>;
-
-  // ----------------------------------------------------------------- secrets
-  requestSecret?(input: {
-    botId: string;
-    conversationId: string;
-    name: string;
-    label: string;
-    reason: string;
-    envId: string;
-    threadKind?: ThreadKind;
-    taskId?: string;
-  }): Promise<{ ok: true; id: string; message: string } | { ok: false; error: string }>;
-
   // ------------------------------------------------------------- follow-ups
   scheduleFollowUp(input: {
     botId: string;
@@ -408,7 +410,28 @@ export interface PluginServices {
     conversationId: string;
   }): Promise<{ ok: true; followUp: FollowUpRecord } | { ok: false; message: string }>;
   listFollowUps(input: { conversationId: string; status?: FollowUpStatus }): FollowUpRecord[];
-  snapshotTodos?(conversationId: string): Promise<TodosDoc | undefined>;
+}
+
+/** Platform infrastructure, storage, models, background jobs, browser relay, and kernel plugin capabilities. */
+export interface RuntimeInfraPort {
+  readonly store: DomainStore;
+  readonly db: BotDb;
+  readonly events: EventBus;
+  readonly environmentsPool: EnvironmentsPool;
+
+  /**
+   * G-7 用量采集（R-01 段 2）：把这个会话 `pi.usage` 的**增量**记进 `usage_daily`（游标挡重复）。
+   *
+   * 幂等、永不抛：同一个会话调几次都只入账一次，失败只 log（记账失败不能拖垮收尾）。`afterRun` 钩子
+   * （`plugins/usage.ts`）与工单 / 定时的终态口都调它。可选，单元测试的假 `PluginServices` 不必实现。
+   */
+  recordUsage?(conversationId: string): Promise<void>;
+
+  // ----------------------------------------------------------------- models & bots
+  listModels(): ModelInfo[];
+  defaultModelRef(): ModelRef | undefined;
+  deleteBot?(botId: string): Promise<{ ok: true; settledTasks: number; deletedSchedules: number } | { ok: false; message: string }>;
+  knownPlugins?(): readonly PluginMeta[];
 
   // ------------------------------------------------------- background jobs
   startBackgroundJob?(input: StartBackgroundJobInput): Promise<StartBackgroundJobResult>;
@@ -453,10 +476,16 @@ export interface PluginServices {
   // ------------------------------------------------------- cordis kernel plugins
   readonly kernelAcpTools?: import('../kernel/services/acp-registry.js').KernelAcpService;
   readonly kernelCreator?: import('../kernel/creator/creator.js').KernelPluginCreatorService;
-
-  // ------------------------------------------------------- swarm collaboration rooms
-  readonly swarms?: import('./swarm/service.js').SwarmService;
 }
+
+/** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
+export interface PluginServices
+  extends ConversationPort,
+    WorkPort,
+    ApprovalSecurityPort,
+    MemorySkillPort,
+    SchedulePort,
+    RuntimeInfraPort {}
 
 /** Everything a thread needs at creation time. */
 export interface ThreadInit {

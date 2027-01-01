@@ -31,7 +31,50 @@ import {
   recoverFromStorageFailure,
   runBootRepairs,
 } from './platform-boot.js';
-import type { Platform } from './platform.js';
+import type { Conversation, Extension, Harness, Tx } from '@earendil-works/pi-durable';
+import type { createRegistry } from '@earendil-works/pi-durable';
+import type { JsonValue } from '@earendil-works/chord/json';
+import type { SubmissionId } from '@earendil-works/pi-durable';
+import type { AcpAgentInput } from '../contracts/acp.js';
+import type { BotDb } from '../db.js';
+import type { EntryTelemetryDb } from '../db/entry-telemetry.js';
+import type { DomainStore } from '../domain/store.js';
+import type { GlobalChange } from '../domain/types.js';
+import type { PluginKernel } from '../kernel/index.js';
+import type { KernelAcpRunAgentCommandInput } from '../kernel/services/acp-registry.js';
+import type {
+  KernelChannelAcpSendInput,
+  KernelChannelNativeSendInput,
+  KernelPersistedAcpWakeInput,
+  KernelSubmitNativeInput,
+} from '../kernel/services/channel-service.js';
+import type { MemoryDb } from '../memory/db.js';
+import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import type { MemoryService } from '../memory/service.js';
+import type { MemoryStore } from '../memory/store.js';
+import type { ApprovalsController } from './approvals.js';
+import type { BackgroundJobService } from './background-jobs.js';
+import type { BrowserExtRelay } from './browser-ext/relay.js';
+import type { CardHoldService } from './card-hold.js';
+import type { CollabService } from './collab-service.js';
+import type { CompactionGate } from './compaction-gate.js';
+import type { ConversationService, ThreadSubscription } from './conversation-service.js';
+import type { EnvironmentsPool } from './environments-pool.js';
+import type { EventBus } from './events.js';
+import type { FollowUpService } from './followups.js';
+import type { createLiveView } from './live-view.js';
+import type { createMigrations } from './migrations.js';
+import type { ModelManager } from './models.js';
+import type { RuntimeLock } from './runtime-lock.js';
+import type { SchedulerService } from './scheduler.js';
+import type { PluginServices } from './services.js';
+import type { DecodeTimingStore } from './stream-timing.js';
+import type { SwarmService } from './swarm/index.js';
+import type { ThreadService } from './threads.js';
+import type { UploadsService } from './uploads-service.js';
+import type { WorkService } from './work.js';
+import type { WorkRuntime } from './work-runtime.js';
+import type { WorkTask } from './work-task.js';
 import { bootWorkItems } from './work-items-boot.js';
 import { migrateLegacyPerfMetricsState, warnLegacyV1Extensions } from './legacy-extensions-migration.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
@@ -41,18 +84,89 @@ import { createLogger } from '../log.js';
 const log = createLogger('platform');
 const ctx = BACKGROUND_CONTEXT;
 
+export type PlatformStorage = Awaited<ReturnType<typeof openNodeSqliteStorage>>;
+export type PlatformRegistry = ReturnType<typeof createRegistry>;
+export type PlatformMemoryDistillTask = ReturnType<typeof createMemoryDistillTask>;
+export type PlatformDmDistillTask = ReturnType<typeof createDmDistillTask>;
+
 /**
- * Platform 的启动 / 停止流程（从 platform.ts 拆出，启动顺序不变）。
- * 这些步骤要读写 Platform 的私有字段；类的私有成员只在类体内可见，所以这里经一个宽松视图访问，
- * 对外仍只通过 `Platform.start()` / `Platform.stop()` 调用。
+ * Mutable lifecycle state owned by `Platform` and updated during `startPlatform` / `stopPlatform`.
+ * Separated from `PlatformRuntimeRefs` so collaborator wiring keeps its narrow late-bound contract.
  */
-// 生命周期内部桥接有意访问 Platform 的私有成员（friend 模块），故保留宽松索引签名，不收紧成 Pick<Platform, …>。
-type PlatformInternals = Record<string, any>;
+export interface PlatformRuntimeState {
+  runtimeLock?: RuntimeLock;
+  storage?: PlatformStorage;
+  registry?: PlatformRegistry;
+  extensions?: Map<string, Extension>;
+  dmDistillTask?: PlatformDmDistillTask;
+  stopping: boolean;
+  reindexCancel?: () => void;
+  eventsUnsub?: () => void;
+}
+
+/**
+ * Strongly-typed bridge exposing the exact `Platform` surface needed by boot and shutdown.
+ * Replaces the former `Record<string, any>` friend view so all lifecycle accesses are type-checked.
+ */
+export interface PlatformLifecycleHost {
+  readonly db: BotDb;
+  readonly store: DomainStore;
+  readonly memory: MemoryStore;
+  readonly memoryDb: MemoryDb;
+  readonly memoryService: MemoryService;
+  readonly telemetryDb: EntryTelemetryDb;
+  readonly models: ModelManager;
+  readonly events: EventBus;
+  readonly environmentsPool: EnvironmentsPool;
+  readonly approvals: ApprovalsController;
+  readonly conversations: ConversationService;
+  readonly work: WorkService;
+  readonly collab: CollabService;
+  readonly scheduler: SchedulerService;
+  readonly followUps: FollowUpService;
+  readonly swarms: SwarmService;
+  readonly browserExt: BrowserExtRelay;
+  readonly backgroundJobs: BackgroundJobService;
+  readonly workRuntime: WorkRuntime;
+  readonly cardHold: CardHoldService;
+  readonly compaction: CompactionGate;
+  readonly decodeTiming: DecodeTimingStore;
+  readonly kernel: PluginKernel;
+  readonly migrations: ReturnType<typeof createMigrations>;
+  readonly uploads: UploadsService;
+  readonly live: ReturnType<typeof createLiveView>;
+  readonly subscriptions: Map<string, ThreadSubscription>;
+  readonly runningConversations: Map<string, string>;
+  readonly waitingConversations: Set<string>;
+  readonly publishedBotStatuses: Map<string, 'idle' | 'busy' | 'waiting'>;
+
+  runtimeLock: RuntimeLock | undefined;
+  storage: PlatformStorage | undefined;
+  registry: PlatformRegistry | undefined;
+  extensions: Map<string, Extension> | undefined;
+  services: PluginServices;
+  harness: Harness | undefined;
+  threads: ThreadService | undefined;
+  workTask: WorkTask | undefined;
+  memoryDistillTask: PlatformMemoryDistillTask | undefined;
+  dmDistillTask: PlatformDmDistillTask | undefined;
+  stopping: boolean;
+  reindexCancel: (() => void) | undefined;
+  eventsUnsub: (() => void) | undefined;
+
+  buildServices(): PluginServices;
+  markGlobal(what: GlobalChange): void;
+  resetThread(conversationId: string): Promise<void>;
+  subscribe(conversationId: string): () => void;
+  ensureDmThread(botId: string): Promise<Conversation>;
+  reindexThreads(): Promise<void>;
+  applyRetention(): Promise<unknown>;
+  startUploadsGc(): void;
+}
 
 export { migrateLegacyPerfMetricsState };
 
-export async function startPlatform(platform: Platform): Promise<void> {
-  const p = platform as unknown as PlatformInternals;
+export async function startPlatform(p: PlatformLifecycleHost): Promise<void> {
   const timer = createBootTimer();
   p.runtimeLock = await timer.timeAsync('lock', () => acquirePlatformLock());
   timer.time('workItems', () => bootWorkItems(p.db.db, { dataDir: PATHS.data, log: (line) => log.info(line) }));
@@ -64,15 +178,16 @@ export async function startPlatform(platform: Platform): Promise<void> {
   });
   await timer.timeAsync('initMcp', () => initMcp());
 
+  const extensions = p.extensions!;
   timer.time('registry', () => {
-    p.registry = createPluginRegistry(p.extensions);
+    p.registry = createPluginRegistry(extensions);
     const tasks = createTaskDefinitions({
       db: p.db,
       store: p.store,
       memory: p.memory,
       memoryDb: p.memoryDb,
       models: p.models,
-      harness: () => p.harness,
+      harness: () => p.harness!,
     });
     p.memoryDistillTask = tasks.memoryDistillTask;
     p.dmDistillTask = tasks.dmDistillTask;
@@ -88,28 +203,30 @@ export async function startPlatform(platform: Platform): Promise<void> {
     installSwarmTurnTask(p.registry, p.swarms.turnTask);
   });
 
-  p.storage = await timer.timeAsync('openRuntimeDb', () => openNodeSqliteStorage(PATHS.runtimeDb));
-  p.harness = await timer.timeAsync('openHarness', () =>
+  const storage = await timer.timeAsync('openRuntimeDb', () => openNodeSqliteStorage(PATHS.runtimeDb));
+  p.storage = storage;
+  const harness = await timer.timeAsync('openHarness', () =>
     openPlatformHarness(
-      p.storage,
+      storage,
       {
         models: p.models,
-        registry: p.registry,
+        registry: p.registry!,
         store: p.store,
         events: p.events,
         environmentsPool: p.environmentsPool,
-        threads: () => p.threads,
+        threads: () => p.threads!,
         compactionSettings: () => p.compaction.compactionSettings(),
         decodeTiming: p.decodeTiming,
       },
       ctx,
     ),
   );
-  p.threads = createPlatformThreads({
-    harness: p.harness,
+  p.harness = harness;
+  const threads = createPlatformThreads({
+    harness,
     store: p.store,
     memory: p.memory,
-    extensions: p.extensions,
+    extensions,
     models: p.models,
     db: p.db,
     userExtensions: {
@@ -118,8 +235,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
       renderFrozenPromptForBot: (botId: string) => p.kernel.harness.renderFrozenPromptForBot(botId, p.store.getBot(botId)),
     },
   });
+  p.threads = threads;
   // Prime ThreadService.botIds from bot.db before resuming durable tasks so commit observer resolves botId immediately.
-  await timer.timeAsync('threads.prime', () => p.threads.threads());
+  await timer.timeAsync('threads.prime', () => threads.threads());
   timer.time('kernel.bind', () => {
     p.kernel.bindCoreServices({
     store: p.store,
@@ -137,15 +255,15 @@ export async function startPlatform(platform: Platform): Promise<void> {
     browserExt: p.browserExt,
   });
   p.kernel.bindHarnessRuntime({
-    registry: p.registry,
-    reservedToolNames: collectReservedToolNames(p.extensions),
+    registry: p.registry!,
+    reservedToolNames: collectReservedToolNames(extensions),
   });
   p.kernel.acp.bindAgents({
     getAgent: (id: string) => listAcpAgentsStatus().find((agent) => agent.id === id),
     getAgentRevision: (id: string) => getAcpAgentConfigRevision(id),
-    runAgentCommand: (input: import('../kernel/services/acp-registry.js').KernelAcpRunAgentCommandInput) =>
+    runAgentCommand: (input: KernelAcpRunAgentCommandInput) =>
       runAcpAgentCommand(input),
-    upsertAgent: (id: string, input: import('../contracts/acp.js').AcpAgentInput) => {
+    upsertAgent: (id: string, input: AcpAgentInput) => {
       if (!isValidAcpAgentId(id)) {
         throw new AcpConfigValidationError(
           '无效的 ACP 智能体 ID，只允许英文字母、数字、点、下划线与连字符（最多 64 位）',
@@ -178,7 +296,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.kernel.lifecycle.bindRuntime({
     dataDir: PATHS.data,
     resetThread: (cid: string) => p.resetThread(cid),
-    harness: () => p.harness,
+    harness: () => p.harness!,
     subscribeConversation: (cid: string) => { p.subscribe(cid); },
     refreshBeforeDispatch: (cid: string) => p.collab.refreshBeforeDispatch(cid),
     isConversationRecovering: (cid: string) => p.conversations.isRecovering(cid),
@@ -187,7 +305,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.kernel.channels.bindRuntime({
     store: p.store,
     ensureDmThread: (botId: string) => p.ensureDmThread(botId),
-    sendNative: async (input: import('../kernel/services/channel-service.js').KernelChannelNativeSendInput) => {
+    sendNative: async (input: KernelChannelNativeSendInput) => {
       await p.collab.refreshBeforeDispatch(input.conversationId);
       await input.conversation.submit(
         {
@@ -195,12 +313,12 @@ export async function startPlatform(platform: Platform): Promise<void> {
           whenBusy: input.whenBusy,
           requestId: input.requestId,
           content: input.content,
-          entry: { kind: input.entry.kind, data: input.entry.data as unknown as import('@earendil-works/chord/json').JsonValue },
+          entry: { kind: input.entry.kind, data: input.entry.data as unknown as JsonValue },
         },
         ctx,
       );
     },
-    sendAcp: async (input: import('../kernel/services/channel-service.js').KernelChannelAcpSendInput) => {
+    sendAcp: async (input: KernelChannelAcpSendInput) => {
       return p.conversations.deliverAcpKernelChannelMessage({
         conversation: input.conversation,
         conversationId: input.conversationId,
@@ -210,15 +328,15 @@ export async function startPlatform(platform: Platform): Promise<void> {
         deferredEntry: {
           kind: input.deferredEntry.kind,
           requestId: input.deferredEntry.requestId,
-          data: input.deferredEntry.data as unknown as import('@earendil-works/chord/json').JsonValue,
+          data: input.deferredEntry.data as unknown as JsonValue,
         },
       });
     },
-    enqueuePersistedAcpWake: async (input: import('../kernel/services/channel-service.js').KernelPersistedAcpWakeInput) => {
+    enqueuePersistedAcpWake: async (input: KernelPersistedAcpWakeInput) => {
       await p.conversations.deliverAcpPersistedWake(input);
     },
     hasPersistedAcpWake: (sourceKind: string, sourceId: string) => p.db.hasAcpPendingWake(sourceKind, sourceId),
-    submitNativeInput: async (input: import('../kernel/services/channel-service.js').KernelSubmitNativeInput) => {
+    submitNativeInput: async (input: KernelSubmitNativeInput) => {
       await p.collab.refreshBeforeDispatch(input.conversationId);
       return await input.conversation.submit(
         {
@@ -232,15 +350,15 @@ export async function startPlatform(platform: Platform): Promise<void> {
       );
     },
     inspectSubmission: async (conversationId: string, requestId: string) => {
-      const conv = await p.harness.conversation(conversationIdOf(conversationId), ctx);
+      const conv = await p.harness!.conversation(conversationIdOf(conversationId), ctx);
       if (!conv) return undefined;
-      const rec = await conv.commit(async (tx: import('@earendil-works/pi-durable').Tx) => tx.submissionByRequest(conv.id, requestId), ctx);
+      const rec = await conv.commit(async (tx: Tx) => tx.submissionByRequest(conv.id, requestId), ctx);
       return { conversation: conv, rec };
     },
-    abortSubmission: (submissionId: import('@earendil-works/pi-durable').SubmissionId) =>
-      p.harness.abortSubmission(submissionId, ctx),
+    abortSubmission: (submissionId: SubmissionId) =>
+      p.harness!.abortSubmission(submissionId, ctx),
     listPendingApprovals: (conversationId: string) =>
-      p.db.listApprovals('pending').filter((a: { conversationId: string }) => a.conversationId === conversationId),
+      p.db.listApprovals('pending').filter((a) => a.conversationId === conversationId),
     extractAssistantText: entryAssistantText,
     isEnabledForBot: (pluginId: string, botId: string) => p.kernel.isEnabledForBot(pluginId, botId),
   });
@@ -258,9 +376,9 @@ export async function startPlatform(platform: Platform): Promise<void> {
   // Reconcile pre-boot orphans before harness.resume() so resumed/new jobs aren't marked interrupted.
   await timer.timeAsync('bg.reconcileStale', () => p.backgroundJobs.reconcileStaleOnBoot());
   await timer.timeAsync('kernel.beforeResume', () => p.kernel.lifecycle.runBeforeResume());
-  timer.time('harness.resume', () => p.harness.resume());
+  timer.time('harness.resume', () => harness.resume());
   await runBootRepairs({
-    threads: p.threads,
+    threads,
     db: p.db,
     memory: p.memory,
     memoryDb: p.memoryDb,
@@ -290,7 +408,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.workRuntime.startClocks();
   p.startUploadsGc();
 
-  p.harness.closed.then((end: { kind: string; error?: unknown }) => {
+  harness.closed.then((end) => {
     if (end.kind !== 'failed') return;
     log.error('harness failed', end.error);
     recoverFromStorageFailure(end.error);
@@ -299,8 +417,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   log.info('platform ready');
 }
 
-export async function stopPlatform(platform: Platform): Promise<void> {
-  const p = platform as unknown as PlatformInternals;
+export async function stopPlatform(p: PlatformLifecycleHost): Promise<void> {
   p.stopping = true;
   p.reindexCancel?.();
   p.reindexCancel = undefined;

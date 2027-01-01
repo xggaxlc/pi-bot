@@ -20,7 +20,7 @@ const { app, platform } = await import('../src/server.js');
 /** 构建脚本本体：测试不重写一份压缩逻辑，直接跑 `vite build` 之后跑的那个脚本。 */
 const SCRIPT = fileURLToPath(new URL('../web/scripts/precompress.mjs', import.meta.url));
 /** 真实接线（`compress()` / `precompressed` 挂在哪、注册在哪个位置）用源码断言锁住。 */
-const SERVER_SOURCE = fileURLToPath(new URL('../src/server.ts', import.meta.url));
+const SERVER_APP_SOURCE = fileURLToPath(new URL('../src/server/app.ts', import.meta.url));
 const SERVER_MIDDLEWARE_SOURCE = fileURLToPath(new URL('../src/server/middleware.ts', import.meta.url));
 const SERVER_ROUTES_SOURCE = fileURLToPath(new URL('../src/server/routes.ts', import.meta.url));
 /** `/api/events` 处理器本体（`registerEvents(app, platform)`），由 server.ts 挂在 `compress()` 之后。 */
@@ -182,7 +182,7 @@ test('GET /api/events（SSE）不压缩：compress() 挂在 /api/* 上也不碰�
 
   // 真实接线：注册顺序错了（compress 在路由之后）SSE 就会绕过中间件，所以顺序也是被测行为。
   // 路由本体在 `src/routes/events.ts` 的 `registerEvents(app, platform)` 里，server.ts 只负责把它挂在 compress() 之后。
-  const serverSource = fs.readFileSync(SERVER_SOURCE, 'utf8');
+  const serverSource = fs.readFileSync(SERVER_APP_SOURCE, 'utf8');
   const middlewareSource = fs.readFileSync(SERVER_MIDDLEWARE_SOURCE, 'utf8');
   const routesSource = fs.readFileSync(SERVER_ROUTES_SOURCE, 'utf8');
   assert.ok(middlewareSource.includes("app.use('/api/*', compress())"), 'server/middleware.ts 必须挂 app.use(\'/api/*\', compress())');

@@ -78,6 +78,7 @@ import {
   prepareUserInput as prepareUserInputImpl,
 } from './send.js';
 import {
+  deliverAcp as deliverAcpImpl,
   deliverAcpBotMessage as deliverAcpBotMessageImpl,
   deliverAcpWorkAnswer as deliverAcpWorkAnswerImpl,
   deliverAcpReceipt as deliverAcpReceiptImpl,
@@ -95,6 +96,9 @@ import {
   runAcpWorkerTurn as runAcpWorkerTurnImpl,
   abortAcpIfActive as abortAcpIfActiveImpl,
   hasActiveAcpRun as hasActiveAcpRunImpl,
+  type AcpDeliveryInputMap,
+  type AcpDeliveryKind,
+  type AcpDeliveryResultMap,
 } from './acp-delivery.js';
 import {
   abortWithQueueRecovery as abortWithQueueRecoveryImpl,
@@ -392,6 +396,11 @@ export class ConversationService {
 
   isRecovering(conversationId: string): boolean {
     return isRecoveringImpl(this.state, conversationId);
+  }
+
+  /** Unified typed ACP delivery entrypoint delegating to `acp-delivery-dispatcher`. */
+  deliverAcp<K extends AcpDeliveryKind>(kind: K, input: AcpDeliveryInputMap[K]): AcpDeliveryResultMap[K] {
+    return deliverAcpImpl(this.state, kind, input);
   }
 
   deliverAcpBotMessage(input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
