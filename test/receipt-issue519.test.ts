@@ -35,14 +35,14 @@ const {
   getReceipt,
   markReceiptWithdrawn,
   setLegacyCopies,
-} = await import('../src/runtime/receipt-outbox-store.js');
-const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
-const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
+const { createReceiptOutbox } = await import('../src/runtime/delivery/receipt-outbox.js');
+const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery/sweep.js');
 const { subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
 
-type ReceiptOutbox = import('../src/runtime/receipt-outbox.js').ReceiptOutbox;
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
+type ReceiptOutbox = import('../src/runtime/delivery/receipt-outbox.js').ReceiptOutbox;
+type ReceiptRecord = import('../src/runtime/delivery/confirm.js').ReceiptRecord;
 
 const ctx = BACKGROUND_CONTEXT;
 const MODEL = { provider: 'pi-test', modelId: 'test-plain' };
@@ -388,7 +388,7 @@ test('启动清除无法解码的副本标记，不再重复扫描该终态行',
   const fx = await fixture('boot-bad-json');
   const id = await seedReceipt(fx, 'sa-boot-bad-json', Date.now());
   platform.db.db.prepare("UPDATE receipts SET status = 'waived', legacy_copies_json = '{bad' WHERE id = ?").run(id);
-  const { listLegacyReconcileReceipts } = await import('../src/runtime/receipt-outbox-store.js');
+  const { listLegacyReconcileReceipts } = await import('../src/runtime/delivery/receipt-outbox-store.js');
   assert.ok(listLegacyReconcileReceipts(platform.db.db).some(r => r.id === id));
   await reconcileLegacy();
   assert.ok(!listLegacyReconcileReceipts(platform.db.db).some(r => r.id === id));
@@ -424,7 +424,7 @@ test('无目标：24h 内保留重试，过期只停止自动扫描，恢复会�
   assert.equal(report.failed, 0);
   assert.deepEqual(persistedLegacyCopies(id), [copy]);
   assert.equal(receiptRow(id)?.legacyCopies?.orphaned, true);
-  const { listLegacyReconcileReceipts } = await import('../src/runtime/receipt-outbox-store.js');
+  const { listLegacyReconcileReceipts } = await import('../src/runtime/delivery/receipt-outbox-store.js');
   assert.ok(!listLegacyReconcileReceipts(db).some(r => r.id === id));
   db.prepare('UPDATE receipts SET conversation_id = ? WHERE id = ?').run(fx.dmKey, id);
   await reconcileLegacy();

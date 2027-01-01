@@ -18,7 +18,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { enqueueReceipt, getReceipt, listDueReceipts } = await import('../src/runtime/receipt-outbox-store.js');
+const { enqueueReceipt, getReceipt, listDueReceipts } = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { reportBatchRequestId, reportExhaustedRequestId, reportRequestId } = await import(
   '../src/runtime/work-ids.js'
 );

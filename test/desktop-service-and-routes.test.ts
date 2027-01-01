@@ -47,7 +47,7 @@ const { verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.j
 const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'
 );
-const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { BrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
 const { isOriginAllowed, toAllowedOriginSet } = await import('../src/routes/write-guard.js');
 

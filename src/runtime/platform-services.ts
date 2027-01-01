@@ -23,7 +23,7 @@ import type { LiveStateView } from './live-view.js';
 import type { ModelManager } from './models.js';
 import type { SecretRequests } from './secret-requests.js';
 import type { BackgroundJobService } from './background-jobs.js';
-import type { BrowserExtRelay } from './browser-ext-relay.js';
+import type { BrowserExtRelay } from './browser-ext/relay.js';
 import type { FollowUpService } from './followups.js';
 import type { SwarmService } from './swarm/service.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';

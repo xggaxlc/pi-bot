@@ -24,7 +24,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const auth = await import('../src/routes/auth.js');
 const { AUTH_PASSWORD_ENV_VAR, isAcceptedScryptParams } = await import('../src/runtime/auth-service.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
-const { defaultBrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { defaultBrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const {
   AUTH_COOKIE_NAME,
   AUTH_SCRYPT_PREFIX,

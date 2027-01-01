@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 
-import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
+import { formatThreadEntry } from '../src/runtime/live-view/entries.js';
 import { h, importWeb } from './helpers/web.js';
 import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
 

@@ -17,7 +17,7 @@ process.env.PI_BOT_DATA = data;
 after(() => fs.rmSync(data, { recursive: true, force: true }));
 
 const { steerSubagentRun } = await import('../src/runtime/work-subagent.js');
-const { RoutineDelivery } = await import('../src/runtime/routine-delivery.js');
+const { RoutineDelivery } = await import('../src/runtime/routines/delivery.js');
 const { receiptCopyOf } = await import('../src/runtime/work-delivery.js');
 const { renderRoutineExecutionPrompt } = await import('../src/runtime/work-phase-routine.js');
 const { executorGoneNotice } = await import('../src/runtime/work-reconcile.js');

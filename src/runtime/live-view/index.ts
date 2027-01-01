@@ -8,7 +8,7 @@ export type {
   ThreadAttachment,
   ThreadEntry,
 } from '../../contracts/thread.js';
-export type { StreamTiming } from '../live-view-entries.js';
+export type { StreamTiming } from './entries.js';
 export {
   cacheHitRatioOf,
   cacheReadTokensOf,
@@ -34,7 +34,7 @@ export {
   storedNameOf,
   tokensPerSecondOf,
   ttftMsOf,
-} from '../live-view-entries.js';
+} from './entries.js';
 export { INDEX_QUEUE_BACKPRESSURE } from './constants.js';
 export { createLiveView } from './create.js';
 export { parkedOnSleepingTool } from './parked.js';

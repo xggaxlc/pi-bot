@@ -8,7 +8,7 @@
 import type { Context } from '@earendil-works/chord/context';
 import type { Conversation, EntryId, EntryRecord, Task, TaskId, TaskRuntime } from '@earendil-works/pi-durable';
 import type { ModelRef, ThinkingLevel } from '../domain/types.js';
-import type { RoutineCompletion } from './routine-outcome.js';
+import type { RoutineCompletion } from './routines/outcome.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkKind } from './work-kind.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';

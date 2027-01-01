@@ -11,15 +11,15 @@ const {
   batchReceiptInput,
   singleReceiptInput,
   singleReceiptRequestId,
-} = await import('../src/runtime/delivery-batch-flush.js');
-type BatchFlushRow = import('../src/runtime/delivery-batch-flush.js').BatchFlushRow;
-const { loadWorkRowsForReceipt } = await import('../src/runtime/delivery-ledger.js');
+} = await import('../src/runtime/delivery/batch-flush.js');
+type BatchFlushRow = import('../src/runtime/delivery/batch-flush.js').BatchFlushRow;
+const { loadWorkRowsForReceipt } = await import('../src/runtime/delivery/ledger.js');
 const {
   enqueueReceipt,
   getReceipt,
   markReceiptDelivered,
   markReceiptExhausted,
-} = await import('../src/runtime/receipt-outbox-store.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { receiptCopyOf } = await import('../src/runtime/work-delivery.js');
 const { reportBatchRequestId, reportRequestId, subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 

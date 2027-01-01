@@ -11,9 +11,9 @@ const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-ext-'));
 process.env.PI_BOT_DATA = dataDir;
 
 const { BrowserExtRelay, browserExtActBudget, BROWSER_EXT_ACT_TIMEOUT_CAP_MS } = await import(
-  '../src/runtime/browser-ext-relay.js',
+  '../src/runtime/browser-ext/relay.js',
 );
-const { BrowserExtTokenStore } = await import('../src/runtime/browser-ext-tokens.js');
+const { BrowserExtTokenStore } = await import('../src/runtime/browser-ext/tokens.js');
 const {
   browserExtConnectionOrigin,
   matchBrowserExtRemoteMachine,

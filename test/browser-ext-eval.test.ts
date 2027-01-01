@@ -39,7 +39,7 @@ const {
   browserToolsOfTier,
 } = await import('../src/contracts/browser-capability.js');
 const { BROWSER_EVAL_DISABLED_MESSAGE } = await import('../src/plugins/browser-ext-eval.js');
-const { BROWSER_WRITE_TOOLS } = await import('../src/runtime/browser-approval.js');
+const { BROWSER_WRITE_TOOLS } = await import('../src/runtime/browser-ext/approval.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });

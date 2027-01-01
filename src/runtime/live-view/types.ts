@@ -6,7 +6,7 @@ import type { BackgroundJobView } from '../../contracts/background-jobs.js';
 import type { FollowUpView } from '../../contracts/followup.js';
 import type { SecretRequestView } from '../../contracts/secrets.js';
 import type { EntryTelemetry, LiveStateView, ThreadEntry } from '../../contracts/thread.js';
-import type { DecodeTimingResolver } from '../live-view-entries.js';
+import type { DecodeTimingResolver } from './entries.js';
 
 export interface ThreadListener {
   onEntries(entries: ThreadEntry[]): void;
@@ -70,5 +70,5 @@ export interface LiveViewDeps {
   /** Visible managed background shell jobs (`background_jobs`). */
   backgroundJobsOf?(conversationId: string): BackgroundJobView[];
   /** Plugin entry kind projection registry (`KernelChannelService.getEntryKindSpec`). */
-  getEntryKindSpec?: import('../live-view-entries.js').FormatThreadEntryDeps['getEntryKindSpec'];
+  getEntryKindSpec?: import('./entries.js').FormatThreadEntryDeps['getEntryKindSpec'];
 }

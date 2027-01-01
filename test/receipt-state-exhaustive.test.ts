@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import test from 'node:test';
-import { RECEIPT_GIVE_UP_MS } from '../src/runtime/delivery-sweep.js';
+import { RECEIPT_GIVE_UP_MS } from '../src/runtime/delivery/sweep.js';
 import {
   ACTIONS,
   LEGACY_COPY_PREFIX,

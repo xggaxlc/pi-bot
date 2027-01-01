@@ -10,7 +10,7 @@ import type { Context } from '@earendil-works/chord/context';
 import type { EntryId, SettledSubmissionRecord, SubmissionRecord } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../prompts/render.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
-import { readRoutineCompletion, type RoutineCompletion } from './routine-outcome.js';
+import { readRoutineCompletion, type RoutineCompletion } from './routines/outcome.js';
 import { readFirstAssistantAnswer } from './session-probe.js';
 import { routineClock } from './work-kind.js';
 import {

@@ -14,7 +14,7 @@ const { AcpStreamProjector } = await import('../src/runtime/acp/stream-projector
 const { AcpClientManager } = await import('../src/runtime/acp-manager.js');
 const { AcpDirectChatRunner } = await import('../src/runtime/acp/direct-chat/runner.js');
 const { createAcpPermissionHandler } = await import('../src/runtime/acp/permission-gate.js');
-const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
 const { createToolResultFidelityTracker } = await import('../src/runtime/acp/tool-result-fidelity.js');
 
 const sdkUrl = import.meta.resolve('@agentclientprotocol/sdk/unstable');

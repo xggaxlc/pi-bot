@@ -6,7 +6,7 @@ import type { EntryRecord } from '@earendil-works/pi-durable';
 
 import { KernelClientBundler } from '../src/kernel/host/client-bundler.js';
 import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/host/module-hooks.js';
-import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
+import { formatThreadEntry } from '../src/runtime/live-view/entries.js';
 import { h, importWeb } from './helpers/web.js';
 import { installMinimalDom, renderElement, renderer } from './helpers/web-render.js';
 

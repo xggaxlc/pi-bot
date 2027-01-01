@@ -11,7 +11,7 @@ import { ConversationService } from './conversation-service.js';
 import { AppThread } from '../domain/docs.js';
 import { BackgroundJobService } from './background-jobs.js';
 import { PATHS } from '../config.js';
-import { BrowserExtRelay } from './browser-ext-relay.js';
+import { BrowserExtRelay } from './browser-ext/relay.js';
 import { FollowUpService, toFollowUpView } from './followups.js';
 import { SwarmService } from './swarm/index.js';
 import { createSwarmActivitySubscriber } from './swarm/activity.js';

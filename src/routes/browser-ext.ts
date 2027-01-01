@@ -3,14 +3,14 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { listEnvironments } from '../domain/environments.js';
 import { matchBrowserExtRemoteMachine } from '../domain/browser-ext-origin.js';
-import type { BrowserExtRelay } from '../runtime/browser-ext-relay.js';
+import type { BrowserExtRelay } from '../runtime/browser-ext/relay.js';
 import { parseJsonBody } from './http.js';
 import {
   browserExtBuiltinVersion,
   browserExtPackageInfo,
   browserExtensionPackageRoot,
   buildBrowserExtPackage,
-} from '../runtime/browser-ext-package.js';
+} from '../runtime/browser-ext/package.js';
 import { browserExtVersionState } from '../runtime/version-compare.js';
 
 const log = createLogger('browser-ext-route');

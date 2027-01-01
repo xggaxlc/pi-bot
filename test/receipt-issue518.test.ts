@@ -31,12 +31,12 @@ const {
   getReceipt,
   markReceiptWithdrawn,
   migrateLegacyReceiptsToOutbox,
-} = await import('../src/runtime/receipt-outbox-store.js');
-const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
+const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery/sweep.js');
 const { receiptRetryRequestId, subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 
-type ReceiptOutbox = import('../src/runtime/receipt-outbox.js').ReceiptOutbox;
-type LegacyReconcileReport = import('../src/runtime/receipt-outbox.js').LegacyReconcileReport;
+type ReceiptOutbox = import('../src/runtime/delivery/receipt-outbox.js').ReceiptOutbox;
+type LegacyReconcileReport = import('../src/runtime/delivery/receipt-outbox.js').LegacyReconcileReport;
 
 const ctx = BACKGROUND_CONTEXT;
 const MODEL = { provider: 'pi-test', modelId: 'test-plain' };

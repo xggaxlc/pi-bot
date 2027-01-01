@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 
-const { confirmReceipt } = await import('../src/runtime/delivery-confirm.js');
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
+const { confirmReceipt } = await import('../src/runtime/delivery/confirm.js');
+type ReceiptRecord = import('../src/runtime/delivery/confirm.js').ReceiptRecord;
 
 const {
   REPORT_BATCH_PREFIX,
@@ -27,7 +27,7 @@ const {
   subagentReportRequestId,
 } = await import('../src/runtime/work-ids.js');
 
-const { decideReceiptStep } = await import('../src/runtime/receipt-outbox.js');
+const { decideReceiptStep } = await import('../src/runtime/delivery/receipt-outbox.js');
 
 const T0 = 1_700_000_000_000;
 const WORK = 'tmw9dbs0sf91';
@@ -202,12 +202,12 @@ test('13c. D258 单调序列 id：0 → 原 id，1 → :re，>=2 → :a<k>，可
 
 test('14. 源码：delivery-confirm.ts 不读时钟、不连库、不碰 harness / platform.ts', () => {
   const source = fs
-    .readFileSync(new URL('../src/runtime/delivery-confirm.ts', import.meta.url), 'utf8')
+    .readFileSync(new URL('../src/runtime/delivery/confirm.ts', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
   for (const banned of ['Date.now', 'performance.now', 'new Date(', 'node:sqlite', 'platform', 'harness']) {
     assert.equal(source.includes(banned), false, `delivery-confirm.ts 不该出现 ${banned}`);
   }
   const imports = [...source.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1]);
-  assert.deepEqual(imports, ['./work-ids.js']);
+  assert.deepEqual(imports, ['../work-ids.js']);
 });

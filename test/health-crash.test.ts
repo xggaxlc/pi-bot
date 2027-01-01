@@ -355,7 +355,7 @@ test('/health 与 /healthz：非回环未认证只返回 { status: "ok" }，回�
   const { Hono } = await import('hono');
   const { AUTH_COOKIE_NAME, canViewHealthDetails, createSessionToken, registerAuth, verifySessionToken } =
     await import('../src/routes/auth.js');
-  const { defaultBrowserSessions } = await import('../src/runtime/browser-sessions.js');
+  const { defaultBrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 
   let dbProbeCalls = 0;
   const password = 'health-secret-password';

@@ -7,7 +7,7 @@ import test from 'node:test';
 import type { EntryRecord } from '@earendil-works/pi-durable';
 import { EntryTelemetryDb } from '../src/db/entry-telemetry.js';
 import { createLiveView } from '../src/runtime/live-view.js';
-import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
+import { formatThreadEntry } from '../src/runtime/live-view/entries.js';
 import { h, importWeb, renderUi } from './helpers/web.js';
 
 // 中文时间断言必须显式锁定 zh-Hans，不能依赖机器浏览器语言。

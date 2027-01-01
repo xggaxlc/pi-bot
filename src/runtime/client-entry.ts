@@ -17,7 +17,7 @@ import {
   type ProcessGroupToolSample,
   type ThreadEntry,
 } from '../contracts/thread.js';
-import { serializedToolArgsChars } from './live-view-entry-helpers.js';
+import { serializedToolArgsChars } from './live-view/entry-helpers.js';
 
 export const PROCESS_FOLD_MIN_ENTRIES = 4;
 const PROCESS_TOOL_SAMPLE_CAP = 16;

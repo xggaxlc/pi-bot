@@ -13,9 +13,9 @@ process.env.PI_BOT_DATA = dataDir;
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { createBrowserExtPlugin } = await import('../src/plugins/browser-ext.js');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
-const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
+const { BrowserExtRelay } = await import('../src/runtime/browser-ext/relay.js');
 const { prepareBrowserUploadFile, mimeTypeForUploadFile, BROWSER_UPLOAD_MAX_BYTES } = await import(
-  '../src/runtime/browser-ext-upload.js'
+  '../src/runtime/browser-ext/upload.js'
 );
 const { effectiveRules } = await import('../src/domain/security.js');
 const { renderPrompt } = await import('../src/prompts/render.js');

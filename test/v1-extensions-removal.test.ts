@@ -23,7 +23,7 @@ const { migrateLegacyPerfMetricsState, warnLegacyV1Extensions } = await import(
   '../src/runtime/legacy-extensions-migration.js'
 );
 const { createLiveView } = await import('../src/runtime/live-view.js');
-const { isHiddenInternalEntry } = await import('../src/runtime/live-view-entries.js');
+const { isHiddenInternalEntry } = await import('../src/runtime/live-view/entries.js');
 const { DAILY_BACKUP_TARGETS, MaintenanceService, pruneDailyDir } = await import('../src/runtime/maintenance.js');
 const { RiskClassifier, analyzeToolCallRisk } = await import('../src/runtime/risk-classifier.js');
 const { openDb } = await import('../src/util/db.js');

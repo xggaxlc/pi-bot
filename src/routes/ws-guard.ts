@@ -1,6 +1,6 @@
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
+import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-ext/sessions.js';
 import {
   authenticateWithRateLimit,
   clientIpKeyFromIncoming,

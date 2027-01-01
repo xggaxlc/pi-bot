@@ -26,7 +26,7 @@ const { checkSharePath, clipShareNote, inspectLocalDirectory, isAbsoluteMachineP
   '../src/domain/workspace-path.js'
 );
 const { saveEnvironments } = await import('../src/domain/environments.js');
-const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
 const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');
 const { renderPrompt } = await import('../src/prompts/render.js');
 

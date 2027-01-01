@@ -18,7 +18,7 @@ const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { createWorkDeliveryPorts, receiptCopyOf, copyInputOf } = await import('../src/runtime/work-delivery.js');
 const { WorkReceipts } = await import('../src/runtime/work-receipts.js');
-const { isMergeable } = await import('../src/runtime/delivery-batch.js');
+const { isMergeable } = await import('../src/runtime/delivery/batch.js');
 const { failureCopy, EMPTY_FINAL_ERROR, PROVIDER_ERROR_EMPTY } = await import('../src/runtime/turn-limit.js');
 const { subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 

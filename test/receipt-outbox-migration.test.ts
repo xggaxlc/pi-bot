@@ -13,13 +13,13 @@ const { openDb } = await import('../src/util/db.js');
 const { bootWorkItems } = await import('../src/runtime/work-items-boot.js');
 const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
 const { createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
-const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
+const { createReceiptOutbox } = await import('../src/runtime/delivery/receipt-outbox.js');
 const {
   getReceipt,
   getReceiptForWork,
   listAllPendingReceipts,
-} = await import('../src/runtime/receipt-outbox-store.js');
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
+type ReceiptRecord = import('../src/runtime/delivery/confirm.js').ReceiptRecord;
 
 const T0 = 1_700_000_000_000;
 

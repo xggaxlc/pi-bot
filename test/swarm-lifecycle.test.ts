@@ -359,7 +359,7 @@ test('swarm defaults follow global/bot settings and support large n > 16 batches
 
 test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () => {
   const { SWARM_MEMBER_CAPABILITY_VIEW } = await import('../src/runtime/capabilities.js');
-  const { isHiddenInternalEntry } = await import('../src/runtime/live-view-entries.js');
+  const { isHiddenInternalEntry } = await import('../src/runtime/live-view/entries.js');
   const { upsertEnvironment } = await import('../src/domain/environments.js');
   const { createFollowUpPlugin } = await import('../src/plugins/followup.js');
   const { createBotCommPlugin } = await import('../src/plugins/bot-comm.js');

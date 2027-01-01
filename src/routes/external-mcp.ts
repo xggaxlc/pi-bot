@@ -20,9 +20,9 @@ import {
   parseRequestedScope,
   type ExternalMcpOAuthOptions,
   type ResolvedOAuthClient,
-} from '../runtime/external-mcp-oauth.js';
-import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/external-mcp-oauth-ui.js';
-import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp.js';
+} from '../runtime/external-mcp/oauth.js';
+import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/external-mcp/oauth-ui.js';
+import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp/service.js';
 import { clientIpKey, isTrustedProxy } from './auth.js';
 
 export type ExternalMcpRouteDeps = ConstructorParameters<typeof ExternalMcpService>[0];

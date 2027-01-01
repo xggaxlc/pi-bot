@@ -23,10 +23,10 @@ import { registerAuth, formatSessionCookie, createSessionToken, verifySessionTok
 import { registerExternalMcp } from '../src/routes/external-mcp.js';
 import { hostGuard } from '../src/routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from '../src/routes/write-guard.js';
-import { BrowserSessions } from '../src/runtime/browser-sessions.js';
-import { CimdFetchError, CimdResolver, decodeBody } from '../src/runtime/external-mcp-cimd.js';
-import { ExternalMcpOAuthStore } from '../src/runtime/external-mcp-oauth.js';
-import type { ExternalMcpPlatform } from '../src/runtime/external-mcp.js';
+import { BrowserSessions } from '../src/runtime/browser-ext/sessions.js';
+import { CimdFetchError, CimdResolver, decodeBody } from '../src/runtime/external-mcp/cimd.js';
+import { ExternalMcpOAuthStore } from '../src/runtime/external-mcp/oauth.js';
+import type { ExternalMcpPlatform } from '../src/runtime/external-mcp/service.js';
 
 const testRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-ext-mcp-oauth-'));
 after(() => {

@@ -27,7 +27,7 @@ import type { OutboundCode, OutboundSourceBytes } from '../media/outbound-files.
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { StopAllResult } from './work.js';
 import type { ApprovalInput, ApprovalWaitResult, DeferApprovalResult } from './approvals.js';
-import type { BrowserExtCallResult } from './browser-ext-relay.js';
+import type { BrowserExtCallResult } from './browser-ext/relay.js';
 
 /** What a plugin needs from the platform. Implemented by `Platform`; plugins never import it. */
 export interface PluginServices {

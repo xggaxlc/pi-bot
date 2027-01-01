@@ -24,7 +24,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { InboxDoc, LiveDoc } = await import('@earendil-works/pi-durable');
-const { enqueueReceipt, getReceipt } = await import('../src/runtime/receipt-outbox-store.js');
+const { enqueueReceipt, getReceipt } = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { reportBatchRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
 
 const ctx = BACKGROUND_CONTEXT;

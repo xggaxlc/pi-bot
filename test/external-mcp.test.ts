@@ -26,12 +26,12 @@ process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 process.env.PI_BOT_EXTERNAL_MCP_ASSIGN_WAIT_MS = '5000';
 
-const { sha256Hex } = await import('../src/runtime/external-mcp-oauth.js');
+const { sha256Hex } = await import('../src/runtime/external-mcp/oauth.js');
 const {
   ExternalMcpService,
   EXTERNAL_MCP_TASKS_EXTENSION,
   DEFAULT_EXTERNAL_ASSIGN_WAIT_MS,
-} = await import('../src/runtime/external-mcp.js');
+} = await import('../src/runtime/external-mcp/service.js');
 const { EXTERNAL_MCP_SOURCE_ID, externalMcpSourceIdForClient } = await import('../src/contracts/external-mcp.js');
 
 /** 服务层直调时默认模拟的 OAuth 客户端。 */
@@ -1187,7 +1187,7 @@ test('POST /mcp：不同 OAuth 客户端之间工单隔离，并按客户端限�
 });
 
 test('限流：POST /mcp 按 clientId 令牌桶，超额 429，补充后恢复，客户端之间互不影响', async () => {
-  const { ClientRateLimiter } = await import('../src/runtime/external-mcp-limits.js');
+  const { ClientRateLimiter } = await import('../src/runtime/external-mcp/limits.js');
   let now = 0;
   const limiter = new ClientRateLimiter(2, 60, () => now);
   assert.equal(limiter.allow('a'), true);

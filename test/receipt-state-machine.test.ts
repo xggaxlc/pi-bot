@@ -26,12 +26,12 @@ process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
 const { InboxDoc, LiveDoc } = await import('@earendil-works/pi-durable');
-const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery-sweep.js');
+const { RECEIPT_GIVE_UP_MS } = await import('../src/runtime/delivery/sweep.js');
 const {
   enqueueReceipt,
   getReceipt,
   migrateLegacyReceiptsToOutbox,
-} = await import('../src/runtime/receipt-outbox-store.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { reportBatchRequestId, subagentReportRequestId } = await import('../src/runtime/work-ids.js');
 
 type QueuedSubmission = import('../src/contracts/thread.js').QueuedSubmission;

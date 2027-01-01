@@ -25,9 +25,9 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-routine-settle-'));
 process.env.PI_BOT_DATA = data;
 
 const { BotDb } = await import('../src/db.js');
-const { settleRoutine } = await import('../src/runtime/routine-settle.js');
-type RoutineSettleInput = import('../src/runtime/routine-settle.js').RoutineSettleInput;
-type RoutineSettleResult = import('../src/runtime/routine-settle.js').RoutineSettleResult;
+const { settleRoutine } = await import('../src/runtime/routines/settle.js');
+type RoutineSettleInput = import('../src/runtime/routines/settle.js').RoutineSettleInput;
+type RoutineSettleResult = import('../src/runtime/routines/settle.js').RoutineSettleResult;
 type ScheduledTask = import('../src/domain/types.js').ScheduledTask;
 type ScheduledTaskRun = import('../src/domain/types.js').ScheduledTaskRun;
 const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');

@@ -11,7 +11,7 @@ import { KernelMediaService, KernelPluginCreatorService, PluginKernel } from '..
 import { AUTH_COOKIE_NAME, createSessionToken, verifySessionToken } from '../src/routes/auth.js';
 import { registerKernelPlugins } from '../src/routes/kernel-plugins.js';
 import { verifyWebSocketHostOnly, verifyWebSocketUpgradeRequest } from '../src/routes/ws-guard.js';
-import { BrowserSessions } from '../src/runtime/browser-sessions.js';
+import { BrowserSessions } from '../src/runtime/browser-ext/sessions.js';
 
 const tempDirs: string[] = [];
 

@@ -8,7 +8,7 @@ import { ATTACHMENT_GUIDE_TEXT, ATTACHMENT_NOTE_MARK, displayMessage } from '../
 import type { UserContent } from '../../media/inbound-attachments.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
 import { isHiddenInternalEntry, QUEUED_FILE_LINE, queuedAllAttachments } from '../live-view.js';
-import { queuedText } from '../live-view-tombstones.js';
+import { queuedText } from '../live-view/tombstones.js';
 import type { ThreadAttachment } from '../live-view.js';
 import { replyContext } from '../message-reply.js';
 import type {

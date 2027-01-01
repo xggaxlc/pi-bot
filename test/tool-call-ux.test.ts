@@ -30,7 +30,7 @@ process.env.PI_BOT_NO_SERVE = '1';
 const { app, platform } = await import('../src/server.js');
 const { createLiveView } = await import('../src/runtime/live-view.js');
 const { projectClientThreadEntry } = await import('../src/runtime/client-entry.js');
-const { sanitizeLiveToolArgs } = await import('../src/runtime/live-view-entry-helpers.js');
+const { sanitizeLiveToolArgs } = await import('../src/runtime/live-view/entry-helpers.js');
 
 const { mergeLiveProcessGroup, buildProcessGroupLayout } = await importWeb<{
   mergeLiveProcessGroup: (params: any) => any;

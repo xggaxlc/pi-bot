@@ -91,17 +91,17 @@ process.env.PI_MODELS_PATH = modelsFile;
 
 const { platform } = await import('../src/server.js');
 const { createEmptyLedger } = await import('./helpers/workitems-ledger.js');
-const { createReceiptSweep } = await import('../src/runtime/delivery-sweep.js');
-const { createDeliveryLedger, receiptForMerge } = await import('../src/runtime/delivery-ledger.js');
-const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
+const { createReceiptSweep } = await import('../src/runtime/delivery/sweep.js');
+const { createDeliveryLedger, receiptForMerge } = await import('../src/runtime/delivery/ledger.js');
+const { createReceiptOutbox } = await import('../src/runtime/delivery/receipt-outbox.js');
 const {
   enqueueReceipt,
   getReceipt,
   getReceiptForWork,
   listAllPendingReceipts,
-} = await import('../src/runtime/receipt-outbox-store.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { reportRequestId, subagentReportRequestId } = await import('../src/runtime/work-ids.js');
-type ReceiptRecord = import('../src/runtime/delivery-confirm.js').ReceiptRecord;
+type ReceiptRecord = import('../src/runtime/delivery/confirm.js').ReceiptRecord;
 type WorkDelivery = import('../src/runtime/work-task.js').WorkDelivery;
 
 const ctx = BACKGROUND_CONTEXT;
