@@ -5,26 +5,26 @@
  * 区分 `value`、`dynamic` 与 `type` 三类边，并追踪当前作用域是否绑定了同名 `require`。
  */
 
-/** 判定一个值绑定模式是否绑定了名为 `require` 的标识符（不进入类型注解）。 */
-function patternBindsRequire(pattern) {
+/** 判定一个值绑定模式是否绑定了名为 `targetName` 的标识符（不进入类型注解）。 */
+function patternBindsName(pattern, targetName) {
   if (!pattern || typeof pattern !== 'object') return false;
   switch (pattern.type) {
     case 'Identifier':
-      return pattern.name === 'require';
+      return pattern.name === targetName;
     case 'AssignmentPattern':
-      return patternBindsRequire(pattern.left);
+      return patternBindsName(pattern.left, targetName);
     case 'RestElement':
-      return patternBindsRequire(pattern.argument);
+      return patternBindsName(pattern.argument, targetName);
     case 'ArrayPattern':
-      return Array.isArray(pattern.elements) && pattern.elements.some((element) => patternBindsRequire(element));
+      return Array.isArray(pattern.elements) && pattern.elements.some((element) => patternBindsName(element, targetName));
     case 'ObjectPattern':
       return Array.isArray(pattern.properties) && pattern.properties.some((property) => (
         property?.type === 'RestElement'
-          ? patternBindsRequire(property.argument)
-          : patternBindsRequire(property?.value)
+          ? patternBindsName(property.argument, targetName)
+          : patternBindsName(property?.value, targetName)
       ));
     case 'TSParameterProperty':
-      return patternBindsRequire(pattern.parameter);
+      return patternBindsName(pattern.parameter, targetName);
     default:
       return false;
   }
@@ -90,35 +90,36 @@ function isCreateRequireDeclarator(declarator, loaderSources) {
   return false;
 }
 
-/** 判定单个声明节点是否在所在词法/函数作用域绑定 `require`（排除 `declare` 环境声明、纯类型导入与 `createRequire(...)` 加载器）。 */
-function declarationBindsRequire(node, { includeVar = false, includeLexical = true, loaderSources = EMPTY_LOADER_SOURCES } = {}) {
+/** 判定单个声明节点是否在所在词法/函数作用域绑定 `targetName`（排除 `declare` 环境声明、纯类型导入与真实 `createRequire(...)` 加载器）。 */
+function declarationBindsName(node, targetName, { includeVar = false, includeLexical = true, loaderSources = EMPTY_LOADER_SOURCES } = {}) {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') {
-    return declarationBindsRequire(node.declaration, { includeVar, includeLexical, loaderSources });
+    return declarationBindsName(node.declaration, targetName, { includeVar, includeLexical, loaderSources });
   }
   if (node.type === 'VariableDeclaration') {
     if (node.declare) return false;
     const isVar = node.kind === 'var';
     if (isVar ? !includeVar : !includeLexical) return false;
-    return Array.isArray(node.declarations) && node.declarations.some(
-      (declarator) => patternBindsRequire(declarator?.id) && !isCreateRequireDeclarator(declarator, loaderSources),
-    );
+    return Array.isArray(node.declarations) && node.declarations.some((declarator) => (
+      patternBindsName(declarator?.id, targetName)
+      && !(targetName === 'require' && isCreateRequireDeclarator(declarator, loaderSources))
+    ));
   }
   if (!includeLexical) return false;
   if (
     (node.type === 'FunctionDeclaration' || node.type === 'ClassDeclaration' || node.type === 'TSEnumDeclaration' || node.type === 'TSModuleDeclaration')
     && !node.declare
   ) {
-    return node.id?.type === 'Identifier' && node.id.name === 'require';
+    return node.id?.type === 'Identifier' && node.id.name === targetName;
   }
   if (node.type === 'ImportDeclaration') {
     if (node.importKind === 'type' || !Array.isArray(node.specifiers)) return false;
     return node.specifiers.some((specifier) => (
-      specifier?.importKind !== 'type' && specifier?.local?.type === 'Identifier' && specifier.local.name === 'require'
+      specifier?.importKind !== 'type' && specifier?.local?.type === 'Identifier' && specifier.local.name === targetName
     ));
   }
   if (node.type === 'TSImportEqualsDeclaration') {
-    return node.importKind !== 'type' && node.id?.type === 'Identifier' && node.id.name === 'require';
+    return node.importKind !== 'type' && node.id?.type === 'Identifier' && node.id.name === targetName;
   }
   return false;
 }
@@ -132,82 +133,121 @@ const VAR_SCOPE_BOUNDARIES = new Set([
   'TSModuleBlock',
 ]);
 
-/** 在当前函数/模块/静态块作用域内查找被提升的 `var require` 绑定（不跨入内层作用域）。 */
-function subtreeVarBindsRequire(node, loaderSources = EMPTY_LOADER_SOURCES) {
+/** 在当前函数/模块/静态块作用域内查找被提升的 `var` 同名绑定（不跨入内层作用域）。 */
+function subtreeVarBindsName(node, targetName, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) return node.some((child) => subtreeVarBindsRequire(child, loaderSources));
+  if (Array.isArray(node)) return node.some((child) => subtreeVarBindsName(child, targetName, loaderSources));
   if (node.type === 'VariableDeclaration' && !node.declare && node.kind === 'var') {
-    return declarationBindsRequire(node, { includeVar: true, includeLexical: false, loaderSources });
+    return declarationBindsName(node, targetName, { includeVar: true, includeLexical: false, loaderSources });
   }
+  // 内层块里的 `const make = ...` 会遮蔽同块内被提升的 `var require = make(...)`。
+  const nextLoaderSources = targetName === 'require' && node.type !== 'Program' && loaderSources !== EMPTY_LOADER_SOURCES
+    ? pruneLoaderSources(node, false, loaderSources)
+    : loaderSources;
   for (const key of Object.keys(node)) {
     if (key === 'type' || key === 'start' || key === 'end') continue;
     const value = node[key];
     if (!value || typeof value !== 'object') continue;
     if (Array.isArray(value)) {
-      if (value.some((child) => !VAR_SCOPE_BOUNDARIES.has(child?.type) && subtreeVarBindsRequire(child, loaderSources))) return true;
-    } else if (!VAR_SCOPE_BOUNDARIES.has(value.type) && subtreeVarBindsRequire(value, loaderSources)) {
+      if (value.some((child) => !VAR_SCOPE_BOUNDARIES.has(child?.type) && subtreeVarBindsName(child, targetName, nextLoaderSources))) return true;
+    } else if (!VAR_SCOPE_BOUNDARIES.has(value.type) && subtreeVarBindsName(value, targetName, nextLoaderSources)) {
       return true;
     }
   }
   return false;
 }
 
-/** 判定节点自身是否为 `require` 创建新的词法/函数级绑定作用域。 */
-function nodeBindsRequire(node, isFunctionBody = false, loaderSources = EMPTY_LOADER_SOURCES) {
+/** 判定节点自身是否为 `targetName` 创建新的词法/函数级绑定作用域。 */
+function nodeBindsName(node, targetName, isFunctionBody = false, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'Program' || node.type === 'StaticBlock' || node.type === 'TSModuleBlock') {
-    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement, { loaderSources }))) return true;
-    return subtreeVarBindsRequire(node, loaderSources);
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsName(statement, targetName, { loaderSources }))) return true;
+    return subtreeVarBindsName(node, targetName, loaderSources);
   }
   if (node.type === 'BlockStatement') {
-    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement, { loaderSources }))) return true;
-    return isFunctionBody && subtreeVarBindsRequire(node, loaderSources);
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsName(statement, targetName, { loaderSources }))) return true;
+    return isFunctionBody && subtreeVarBindsName(node, targetName, loaderSources);
   }
   if (node.type === 'SwitchStatement') {
     return Array.isArray(node.cases) && node.cases.some(
       (switchCase) => Array.isArray(switchCase?.consequent)
-        && switchCase.consequent.some((statement) => declarationBindsRequire(statement, { loaderSources })),
+        && switchCase.consequent.some((statement) => declarationBindsName(statement, targetName, { loaderSources })),
     );
   }
   if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
-    if (node.type === 'FunctionExpression' && node.id?.type === 'Identifier' && node.id.name === 'require') return true;
-    return Array.isArray(node.params) && node.params.some((param) => patternBindsRequire(param));
+    if (
+      (node.type === 'FunctionExpression' || node.type === 'FunctionDeclaration')
+      && !node.declare
+      && node.id?.type === 'Identifier'
+      && node.id.name === targetName
+    ) {
+      return true;
+    }
+    return Array.isArray(node.params) && node.params.some((param) => patternBindsName(param, targetName));
   }
   if (node.type === 'ClassExpression') {
-    return !node.declare && node.id?.type === 'Identifier' && node.id.name === 'require';
+    return !node.declare && node.id?.type === 'Identifier' && node.id.name === targetName;
   }
   if (node.type === 'CatchClause') {
-    return patternBindsRequire(node.param);
+    return patternBindsName(node.param, targetName);
   }
   if (node.type === 'ForStatement') {
-    return declarationBindsRequire(node.init, { includeVar: false, includeLexical: true, loaderSources });
+    return declarationBindsName(node.init, targetName, { includeVar: false, includeLexical: true, loaderSources });
   }
   if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
-    return declarationBindsRequire(node.left, { includeVar: false, includeLexical: true, loaderSources });
+    return declarationBindsName(node.left, targetName, { includeVar: false, includeLexical: true, loaderSources });
   }
   return false;
 }
 
-/** 深度优先遍历 AST，同时追踪词法作用域是否遮蔽了 `require`。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
+/** 移除当前作用域中已被局部绑定遮蔽的指定名称集合；未变化时返回原 Set。 */
+function pruneNameSet(nameSet, node, isFunctionBody) {
+  let next = nameSet;
+  for (const name of nameSet) {
+    if (!nodeBindsName(node, name, isFunctionBody)) continue;
+    if (next === nameSet) next = new Set(nameSet);
+    next.delete(name);
+  }
+  return next;
+}
+
+/** 移除当前作用域中已被局部绑定遮蔽的 `createRequire` 工厂名与 `module` 默认/命名空间名。 */
+function pruneLoaderSources(node, isFunctionBody, loaderSources) {
+  if (loaderSources === EMPTY_LOADER_SOURCES) return EMPTY_LOADER_SOURCES;
+  const createRequireNames = pruneNameSet(loaderSources.createRequireNames, node, isFunctionBody);
+  const moduleNamespaces = pruneNameSet(loaderSources.moduleNamespaces, node, isFunctionBody);
+  if (createRequireNames === loaderSources.createRequireNames && moduleNamespaces === loaderSources.moduleNamespaces) {
+    return loaderSources;
+  }
+  return createRequireNames.size === 0 && moduleNamespaces.size === 0
+    ? EMPTY_LOADER_SOURCES
+    : { createRequireNames, moduleNamespaces };
+}
+
+/** 深度优先遍历 AST，同时追踪 `require` 与 `createRequire` 工厂/命名空间名的词法遮蔽。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
 export function walkAst(node, visit, requireShadowed = false, isFunctionBody = false, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
     for (const child of node) walkAst(child, visit, requireShadowed, false, loaderSources);
     return;
   }
-  const nextLoaderSources = node.type === 'Program' ? collectCreateRequireSources(node) : loaderSources;
   if (node.type === 'SwitchStatement') {
     visit(node, requireShadowed);
     if (node.discriminant && typeof node.discriminant === 'object') {
-      walkAst(node.discriminant, visit, requireShadowed, false, nextLoaderSources);
+      walkAst(node.discriminant, visit, requireShadowed, false, loaderSources);
     }
-    const casesShadowed = requireShadowed || nodeBindsRequire(node, false, nextLoaderSources);
+    const casesLoaderSources = pruneLoaderSources(node, false, loaderSources);
+    const casesShadowed = requireShadowed || nodeBindsName(node, 'require', false, casesLoaderSources);
     if (Array.isArray(node.cases)) {
-      walkAst(node.cases, visit, casesShadowed, false, nextLoaderSources);
+      walkAst(node.cases, visit, casesShadowed, false, casesLoaderSources);
     }
     return;
   }
-  const nextShadowed = requireShadowed || nodeBindsRequire(node, isFunctionBody, nextLoaderSources);
+  // Program 刚从顶层 ImportDeclaration 收集出 loaderSources，不能把这些 import 自身当成遮蔽剪掉。
+  const nextLoaderSources = node.type === 'Program'
+    ? collectCreateRequireSources(node)
+    : pruneLoaderSources(node, isFunctionBody, loaderSources);
+  const nextShadowed = requireShadowed || nodeBindsName(node, 'require', isFunctionBody, nextLoaderSources);
   if (typeof node.type === 'string') visit(node, nextShadowed);
   const isFunction = node.type === 'FunctionDeclaration'
     || node.type === 'FunctionExpression'
