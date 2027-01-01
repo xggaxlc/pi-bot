@@ -1,6 +1,4 @@
 import path from 'node:path';
-import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
-import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import { PATHS } from '../../config.js';
 import { redactWithNeedles } from '../../domain/secrets.js';
 import type {
@@ -14,11 +12,7 @@ import {
   BG_JOB_RETENTION_MS,
   BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC,
   BG_JOB_DEFAULT_TIMEOUT_SEC,
-  BG_JOB_MAX_TIMEOUT_SEC,
-  BG_JOB_MAX_WAIT_SEC,
   LIVE_BROADCAST_THROTTLE_MS,
-  MAX_RUNNING_BG_JOBS_PER_BOT,
-  MAX_RUNNING_BG_JOBS_PER_CONVERSATION,
   VISIBLE_BG_JOBS_LIMIT,
   newBackgroundJobId,
   toBackgroundJobView,
@@ -48,27 +42,21 @@ export {
 import { createLogger } from '../../log.js';
 import { isLocalEnvId } from '../conversation-env.js';
 import { errorMessage } from '../errors.js';
-import { prepareBackgroundJobExecution } from './exec-prep.js';
-import { buildJobLabel, deliverBackgroundJobCompletion, statusLabelOf } from './delivery.js';
-import { createJobLogWriter, readJobLogSlice, safeUnlinkJobLog } from './log-writer.js';
 import {
-  executeLocalBackgroundCommand,
-  isRemoteConnectionLost,
-  killOrphanProcessTree,
-  resolveLocalBackgroundShell,
-} from './local-exec.js';
+  STOP_GRACE_MS,
+  jobNoun,
+  resolveBackgroundJobLimits,
+  runCommandJobExecution,
+} from './command-runner.js';
+import { readBackgroundJobLogs, stopBackgroundJob, type JobControlsHost } from './controls.js';
+import { buildJobLabel, deliverBackgroundJobCompletion } from './delivery.js';
+import { prepareBackgroundJobExecution } from './exec-prep.js';
+import { createJobLogWriter, safeUnlinkJobLog } from './log-writer.js';
 import { reconcileStaleBackgroundJobs } from './reconcile.js';
 import { startAcpJobImpl, type AcpJobHost } from './start-acp.js';
 import { awaitSyncWindow, type SyncWindowHost } from './sync-window.js';
 
 const log = createLogger('bg-jobs');
-const bgCtx: Context = BACKGROUND_CONTEXT;
-
-const STOP_GRACE_MS = 3500;
-
-function jobNoun(kind: BackgroundJobRecord['kind'] | undefined): string {
-  return kind === 'acp' ? '外部智能体任务' : '后台命令';
-}
 
 export class BackgroundJobService {
   private readonly now: () => number;
@@ -106,58 +94,14 @@ export class BackgroundJobService {
     this.deps.onChanged({ botId, conversationId, jobs });
   }
 
-  /**
-   * Timeout / `waitSec` / per-conversation & per-bot quota checks shared by shell and delegated-agent jobs.
-   *
-   * Shell and delegated-agent jobs share one quota, so the copy names both kinds instead of saying only
-   * 「后台命令」 — a bare shell word would make an agent-slot refusal read like a bug.
-   */
   private resolveStartLimits(input: {
     conversationId: string;
     botId: string;
     timeoutSec: number;
     waitSec?: number;
     quotaHint: string;
-  }): { ok: true; timeoutSec: number; waitMs?: number } | { ok: false; code: string; message: string } {
-    const { timeoutSec } = input;
-    if (!Number.isFinite(timeoutSec) || timeoutSec <= 0 || timeoutSec > BG_JOB_MAX_TIMEOUT_SEC) {
-      return {
-        ok: false,
-        code: 'invalid_timeout',
-        message: `timeout 需要是 1 到 ${BG_JOB_MAX_TIMEOUT_SEC} 之间的正数（秒），收到 ${input.timeoutSec}。`,
-      };
-    }
-
-    let waitMs: number | undefined;
-    if (input.waitSec !== undefined) {
-      if (!Number.isFinite(input.waitSec) || input.waitSec <= 0 || input.waitSec > BG_JOB_MAX_WAIT_SEC) {
-        return {
-          ok: false,
-          code: 'invalid_wait_sec',
-          message: `waitSec 需要是 1 到 ${BG_JOB_MAX_WAIT_SEC} 之间的正数（秒），收到 ${input.waitSec}。`,
-        };
-      }
-      waitMs = Math.round(input.waitSec * 1000);
-    }
-
-    const convRunning = this.deps.db.countRunningBackgroundJobs({ conversationId: input.conversationId });
-    if (convRunning >= MAX_RUNNING_BG_JOBS_PER_CONVERSATION) {
-      return {
-        ok: false,
-        code: 'quota_exceeded',
-        message: `当前对话已有 ${convRunning} 个运行中的后台命令/外部智能体任务（合计上限 ${MAX_RUNNING_BG_JOBS_PER_CONVERSATION}），${input.quotaHint}`,
-      };
-    }
-    const botRunning = this.deps.db.countRunningBackgroundJobs({ botId: input.botId });
-    if (botRunning >= MAX_RUNNING_BG_JOBS_PER_BOT) {
-      return {
-        ok: false,
-        code: 'quota_exceeded',
-        message: `当前 Bot 已有 ${botRunning} 个运行中的后台命令/外部智能体任务（合计，全局上限 ${MAX_RUNNING_BG_JOBS_PER_BOT}），请稍后再试或先终止部分任务。`,
-      };
-    }
-
-    return { ok: true, timeoutSec, waitMs };
+  }) {
+    return resolveBackgroundJobLimits(this.deps.db, input);
   }
 
   /** Append a log chunk and throttle the progress broadcast (shared by shell and agent jobs). */
@@ -284,160 +228,42 @@ export class BackgroundJobService {
     this.active.set(id, activeJob);
     this.emitChanged(record.botId, record.conversationId);
 
-    const execContext = withAbortSignal(abort.signal, bgCtx);
-    void (async () => {
-      let status: Exclude<BackgroundJobStatus, 'running'> = 'failed';
-      let exitCode: number | null = null;
-      let errText = '';
-      try {
-        const onOutput = (chunk: string) => this.appendOutput(activeJob, chunk);
-
-        const resolveShell = this.deps.resolveShell ?? resolveLocalBackgroundShell;
-        const shell =
-          isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv ? resolveShell() : null;
-        if (shell !== null && shell.path === null) {
-          // execEnv.exec still kills the process tree on abort/timeout; what is lost without a
-          // tracked spawn is the recorded PID, so a server restart cannot clean up orphans.
-          activeJob.logWriter.push(
-            `[pi-bot] 未找到可追踪的 bash：${shell.reason ?? '本地环境未提供可用的 bash'}；已改用平台执行环境，本次停止仍可终止进程树，但未记录 PID，服务重启后无法清理孤儿进程\n`,
-          );
-        }
-        const useTrackedLocalSpawn =
-          isLocalEnvId(envId) && execEnv instanceof NodeExecutionEnv && shell !== null && shell.path !== null;
-        const res = useTrackedLocalSpawn
-          ? await executeLocalBackgroundCommand({
-              command,
-              cwd: resolvedCwd,
-              ...(execEnvVars ? { env: execEnvVars } : {}),
-              inheritEnv,
-              timeoutMs: timeoutSec * 1000,
-              signal: abort.signal,
-              onSpawn: (pid, identity) => {
-                activeJob.record.pid = pid;
-                activeJob.record.pidIdentity = identity;
-                this.deps.db.updateBackgroundJobPid(id, pid, identity);
-              },
-              onOutput,
-            })
-          : await execEnv.exec(
-              command,
-              {
-                cwd: resolvedCwd,
-                ...(execEnvVars ? { env: execEnvVars } : {}),
-                inheritEnv,
-                timeout: timeoutSec,
-                onOutput,
-              },
-              execContext,
-            );
-
-        if (activeJob.cancelRequested) {
-          status = 'cancelled';
-          errText = activeJob.cancelReason || '已手动终止';
-        } else if (this.stopping) {
-          status = 'interrupted';
-          errText = '服务正在停止，后台命令已中断';
-        } else if (res.ok === false) {
-          // Remote jobs run over SSH/pi-env; if the transport drops or times out, mark `interrupted`
-          // instead of pretending the remote process is still managed.
-          if (!isLocalEnvId(envId) && (isRemoteConnectionLost(res.error) || isRemoteConnectionLost(res.error.message))) {
-            status = 'interrupted';
-            errText = redactWithNeedles(`远程连接已断开，后台命令已中断：${res.error.message}`, needles);
-          } else if (res.error.code === 'timeout') {
-            status = 'timeout';
-            errText = `超时 ${timeoutSec}s，已终止进程组`;
-          } else if (res.error.code === 'aborted') {
-            status = 'cancelled';
-            errText = '命令已中止';
-          } else {
-            status = 'failed';
-            errText = redactWithNeedles(res.error.message, needles);
-          }
-        } else {
-          exitCode = res.value.exitCode;
-          status = exitCode === 0 ? 'completed' : 'failed';
-          if (exitCode !== 0) {
-            errText = `退出码 ${exitCode}`;
-          }
-        }
-      } catch (error) {
-        if (activeJob.cancelRequested) {
-          status = 'cancelled';
-          errText = activeJob.cancelReason || '已手动终止';
-        } else if (this.stopping) {
-          status = 'interrupted';
-          errText = '服务正在停止，后台命令已中断';
-        } else if (!isLocalEnvId(envId) && isRemoteConnectionLost(error)) {
-          status = 'interrupted';
-          errText = redactWithNeedles(`远程连接已断开，后台命令已中断：${errorMessage(error)}`, needles);
-        } else {
-          status = 'failed';
-          errText = redactWithNeedles(errorMessage(error), needles);
-        }
-      } finally {
-        if (activeJob.progressTimer) {
-          clearTimeout(activeJob.progressTimer);
-          activeJob.progressTimer = undefined;
-        }
-        activeJob.logWriter.close();
-        const { outputBytes } = activeJob.logWriter.stats();
-        const tailPreview = activeJob.logWriter.tailPreview();
-        const finishedAt = this.now();
-        this.deps.db.finishBackgroundJob(id, {
-          status,
-          exitCode,
-          outputBytes,
-          tailPreview,
-          error: errText,
-          finishedAt,
-        });
-        activeJob.settled = true;
-        this.active.delete(id);
-        const settledRow = this.deps.db.getBackgroundJob(id) ?? {
-          ...record,
-          status,
-          exitCode,
-          outputBytes,
-          tailPreview,
-          error: errText,
-          finishedAt,
-        };
-        this.emitChanged(settledRow.botId, settledRow.conversationId);
-
-        const shouldWake =
-          !this.stopping &&
-          !activeJob.syncWaiting &&
-          !activeJob.silentStop &&
-          settledRow.notifyOnExit &&
-          (settledRow.daemon ? status === 'failed' || status === 'timeout' : status !== 'cancelled');
-        if (shouldWake) {
-          void this.deliverCompletion(settledRow).catch((err) => {
-            log.warn(`deliverCompletion failed for ${id}`, err);
-          });
-        }
-        resolveDone(settledRow);
-      }
-    })();
+    void runCommandJobExecution({
+      id,
+      record,
+      activeJob,
+      envId,
+      command,
+      resolvedCwd,
+      execEnv,
+      execEnvVars,
+      inheritEnv,
+      timeoutSec,
+      needles,
+      resolveShell: this.deps.resolveShell,
+      db: this.deps.db,
+      now: () => this.now(),
+      isStopping: () => this.stopping,
+      appendOutput: (job, chunk) => this.appendOutput(job, chunk),
+      deactivate: (jobId) => {
+        this.active.delete(jobId);
+      },
+      emitChanged: (botId, conversationId) => this.emitChanged(botId, conversationId),
+      deliverCompletion: (row) => this.deliverCompletion(row),
+      resolveDone,
+    });
 
     if (waitMs === undefined) {
       return { ok: true, mode: 'backgrounded', job: record };
     }
-
     return await this.awaitSyncWindow(activeJob, waitMs, input.callerSignal);
   }
 
-  /**
-   * Start one delegated external-agent job (background mode of `acp_run`).
-   *
-   * Shares quota, log writer, record/emit/stop/delivery with `startJob`; the difference is what runs: there is no
-   * command line and no PID, only `run()` under a service-owned `AbortController` (the tool call's own signal is
-   * never the job's lifetime). `command` is a display summary the service builds from `promptHead`.
-   */
+  /** Start one delegated external-agent job (background mode of `acp_run`). */
   async startAcpJob(input: StartAcpJobInput): Promise<StartBackgroundJobResult> {
     return await startAcpJobImpl(this.acpJobHost(), input);
   }
 
-  /** The slice of this service `startAcpJobImpl` is allowed to touch (single live-handle owner stays here). */
   private acpJobHost(): AcpJobHost {
     return {
       deps: this.deps,
@@ -476,6 +302,19 @@ export class BackgroundJobService {
     return await awaitSyncWindow(this.syncWindowHost(), activeJob, waitMs, callerSignal);
   }
 
+  private controlsHost(): JobControlsHost {
+    return {
+      db: this.deps.db,
+      bgJobsDir: this.bgJobsDir,
+      now: () => this.now(),
+      getActive: (id) => this.active.get(id),
+      deactivate: (id) => {
+        this.active.delete(id);
+      },
+      emitChanged: (botId, conversationId) => this.emitChanged(botId, conversationId),
+    };
+  }
+
   async stopJob(input: {
     id: string;
     conversationId?: string;
@@ -486,98 +325,7 @@ export class BackgroundJobService {
     | { ok: true; job: BackgroundJobRecord }
     | { ok: false; code: 'invalid_id' | 'not_found' | 'not_running'; message: string }
   > {
-    const id = input.id.trim();
-    if (!id) {
-      return { ok: false, code: 'invalid_id', message: '请传入要终止的后台命令 jobId。' };
-    }
-    const existing = this.deps.db.getBackgroundJob(id);
-    if (!existing) {
-      return { ok: false, code: 'not_found', message: `未找到后台命令 ${id}。` };
-    }
-    if (input.conversationId && existing.conversationId !== input.conversationId) {
-      return { ok: false, code: 'not_found', message: `当前对话未找到${jobNoun(existing.kind)} ${id}。` };
-    }
-    if (input.botId && existing.botId !== input.botId) {
-      return { ok: false, code: 'not_found', message: `未找到${jobNoun(existing.kind)} ${id}。` };
-    }
-    if (existing.status !== 'running') {
-      return {
-        ok: false,
-        code: 'not_running',
-        message: `${jobNoun(existing.kind)} ${id} 当前状态为「${statusLabelOf(existing.status)}」，无需终止。`,
-      };
-    }
-
-    const reason = (input.reason ?? '').trim() || '已手动终止';
-    const activeJob = this.active.get(id);
-    if (!activeJob) {
-      // Orphan running row without an active handle (e.g., stale row): kill local orphan first, then settle.
-      // The stored PID is only signalled when its live identity still matches the one recorded at spawn.
-      if (isLocalEnvId(existing.envId) && existing.pid) {
-        await killOrphanProcessTree(existing.pid, existing.pidIdentity);
-      }
-      const finishedAt = this.now();
-      this.deps.db.finishBackgroundJob(id, {
-        status: 'cancelled',
-        exitCode: null,
-        outputBytes: existing.outputBytes,
-        tailPreview: existing.tailPreview,
-        error: reason,
-        finishedAt,
-      });
-      const fresh = this.deps.db.getBackgroundJob(id) ?? { ...existing, status: 'cancelled' as const, error: reason, finishedAt };
-      this.emitChanged(fresh.botId, fresh.conversationId);
-      return { ok: true, job: fresh };
-    }
-
-    activeJob.cancelRequested = true;
-    activeJob.cancelReason = reason;
-    if (input.silent) activeJob.silentStop = true;
-    activeJob.abort.abort();
-
-    // Delegated agents wind down over `session/cancel` (they may finish an in-flight tool call), so they get a
-    // longer grace than a shell process group that dies on SIGTERM.
-    const graceMs = existing.kind === 'acp' ? ACP_JOB_STOP_GRACE_MS : STOP_GRACE_MS;
-    const settled = await Promise.race([
-      activeJob.done.then(() => true),
-      new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), graceMs);
-        timer.unref?.();
-      }),
-    ]);
-
-    if (!settled) {
-      if (activeJob.progressTimer) {
-        clearTimeout(activeJob.progressTimer);
-        activeJob.progressTimer = undefined;
-      }
-      activeJob.logWriter.close();
-      const { outputBytes } = activeJob.logWriter.stats();
-      const tailPreview = activeJob.logWriter.tailPreview();
-      const finishedAt = this.now();
-      this.deps.db.finishBackgroundJob(id, {
-        status: 'cancelled',
-        exitCode: null,
-        outputBytes,
-        tailPreview,
-        error: reason,
-        finishedAt,
-      });
-      this.active.delete(id);
-      const fresh = this.deps.db.getBackgroundJob(id) ?? {
-        ...existing,
-        status: 'cancelled' as const,
-        outputBytes,
-        tailPreview,
-        error: reason,
-        finishedAt,
-      };
-      this.emitChanged(fresh.botId, fresh.conversationId);
-      return { ok: true, job: fresh };
-    }
-
-    const fresh = this.deps.db.getBackgroundJob(id) ?? existing;
-    return { ok: true, job: fresh };
+    return await stopBackgroundJob(this.controlsHost(), input);
   }
 
   async stopForConversation(conversationId: string, reason = '已停止当前对话全部工作'): Promise<BackgroundJobRecord[]> {
@@ -601,15 +349,11 @@ export class BackgroundJobService {
   }
 
   async deleteForBot(botId: string, createdBefore?: number): Promise<number> {
-    if (createdBefore === undefined) {
-      await this.stopForBot(botId, 'Bot 已删除');
-    } else {
-      const running = this.deps.db
-        .listBackgroundJobs({ botId, status: 'running', limit: 200 })
-        .filter((row) => row.createdAt < createdBefore);
-      for (const row of running) {
-        await this.stopJob({ id: row.id, botId, reason: 'Bot 已删除', silent: true });
-      }
+    const running = this.deps.db
+      .listBackgroundJobs({ botId, status: 'running', limit: 200 })
+      .filter((row) => createdBefore === undefined || row.createdAt < createdBefore);
+    for (const row of running) {
+      await this.stopJob({ id: row.id, botId, reason: 'Bot 已删除', silent: true });
     }
     const deleted = this.deps.db.deleteBackgroundJobsForBot(botId, createdBefore);
     for (const logPath of deleted.logPaths) {
@@ -626,41 +370,7 @@ export class BackgroundJobService {
     tail?: boolean;
     tailLines?: number;
   }): { ok: true; logs: BackgroundJobLogsResponse } | { ok: false; code: 'not_found'; message: string } {
-    const id = input.id.trim();
-    const job = id ? this.deps.db.getBackgroundJob(id) : undefined;
-    if (!job || job.conversationId !== input.conversationId) {
-      return { ok: false, code: 'not_found', message: `当前对话未找到${jobNoun(job?.kind)} ${input.id}。` };
-    }
-    const activeJob = this.active.get(job.id);
-    const liveStats = activeJob?.logWriter.stats();
-    const liveView = activeJob
-      ? {
-          ...toBackgroundJobView(job),
-          outputBytes: liveStats!.outputBytes,
-          tailPreview: activeJob.logWriter.tailPreview(),
-        }
-      : toBackgroundJobView(job);
-
-    const slice = readJobLogSlice(job.logPath, {
-      offsetBytes: input.offsetBytes,
-      maxBytes: input.maxBytes,
-      tail: input.tail,
-      tailLines: input.tailLines,
-      rootDir: this.bgJobsDir,
-      tailPreviewFallback: liveView.tailPreview,
-      reportedOutputBytes: liveView.outputBytes,
-      truncatedAtCap: liveStats?.truncated,
-    });
-    return {
-      ok: true,
-      logs: {
-        job: liveView,
-        content: slice.content,
-        totalBytes: slice.totalBytes,
-        offsetBytes: slice.offsetBytes,
-        truncated: slice.truncated,
-      },
-    };
+    return readBackgroundJobLogs(this.controlsHost(), input);
   }
 
   /** Prunes finished jobs older than `BG_JOB_RETENTION_MS` and removes their log files. */
@@ -672,11 +382,6 @@ export class BackgroundJobService {
     return pruned.count;
   }
 
-  /**
-   * Phase 1 of boot reconciliation (must run BEFORE `harness.resume()` / starting new turns):
-   * kills any surviving local orphan process trees from the prior process and marks pre-boot
-   * `running` rows `interrupted` while excluding any job already active in this process.
-   */
   async reconcileStaleOnBoot(): Promise<BackgroundJobRecord[]> {
     const now = this.now();
     const interrupted = await reconcileStaleBackgroundJobs({
@@ -687,8 +392,6 @@ export class BackgroundJobService {
     if (interrupted.length > 0) {
       this.pendingBootNotifications.push(...interrupted);
     }
-    // Delegated agents: the warm pool lives in-process, so after a restart it is already empty; this eviction is
-    // defensive only. The real residue is a reparented ACP CLI child, which v1 does not reap (documented limitation).
     for (const row of interrupted) {
       if (row.kind !== 'acp' || !row.acpAgent || !row.acpSessionId || !this.deps.evictAcpSession) continue;
       try {
@@ -701,10 +404,6 @@ export class BackgroundJobService {
     return interrupted;
   }
 
-  /**
-   * Phase 2 of boot reconciliation (runs AFTER `harness.resume()` and work/scheduler reconciliation):
-   * notifies eligible conversations about non-daemon jobs interrupted by the restart.
-   */
   async deliverBootInterruptions(): Promise<void> {
     const pending = this.pendingBootNotifications.splice(0, this.pendingBootNotifications.length);
     for (const row of pending) {
@@ -718,7 +417,6 @@ export class BackgroundJobService {
     }
   }
 
-  /** Reconciles orphaned `running` rows after a server restart and delivers interruption notices. */
   async reconcileOnBoot(): Promise<number> {
     const interrupted = await this.reconcileStaleOnBoot();
     await this.deliverBootInterruptions();
