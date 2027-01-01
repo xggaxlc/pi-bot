@@ -241,13 +241,18 @@ test('第一刀：气泡不在列表里画 —— 列表源码不再读 partial 
   assert.equal(list.includes('liveState.tools'), false, '列表不再读 liveState.tools');
 
   const area = readWebSource('features/chat/ChatArea.tsx');
-  assert.match(area, /<LiveStreamBubble/, '气泡由 ChatArea 直接渲染（列表的兄弟）');
+  const viewport = readWebSource('features/chat/area/ChatViewport.tsx');
+  assert.match(area, /<ChatViewport/, 'ChatArea 渲染 ChatViewport');
+  assert.match(viewport, /<LiveStreamBubble/, '气泡由 ChatViewport 直接渲染（列表的兄弟）');
   assert.match(area, /narrowChatLiveBanner\(liveState\)/, '列表拿的是窄化对象');
   assert.match(area, /\[liveBannerKey\]/, '窄化对象按内容指纹 memo，否则每渲染都是新对象');
-  // T4：token 字段的订阅下沉到叶子，`ChatArea` 不再把 partial / partialThinking / tools 往下传。
+  // T4：token 字段的订阅下沉到叶子，`ChatArea` 与 `ChatViewport` 都不再把 partial / partialThinking / tools 往下传。
   assert.equal(area.includes('partial={liveState'), false, 'ChatArea 不再把 partial 传给气泡');
   assert.equal(area.includes('partialThinking={liveState'), false, 'ChatArea 不再把 partialThinking 传给气泡');
   assert.equal(area.includes('tools={liveState'), false, 'ChatArea 不再把 tools 传给气泡');
+  assert.equal(viewport.includes('partial={'), false, 'ChatViewport 不再把 partial 传给气泡');
+  assert.equal(viewport.includes('partialThinking={'), false, 'ChatViewport 不再把 partialThinking 传给气泡');
+  assert.equal(viewport.includes('tools={'), false, 'ChatViewport 不再把 tools 传给气泡');
   assert.match(
     area,
     /useSlice\(\(state\) => state\.threads\.live, liveControlEqual\)/,

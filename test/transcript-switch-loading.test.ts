@@ -363,18 +363,20 @@ test('ChatArea.tsx：加载 / 失败 / 有数据三态的渲染由 resolveTransc
 
   // 接线：两个状态组件必须真的挂在这个函数的结论上，而不是挂在另一份自己算的条件上。
   const source = readWebSource('features/chat/ChatArea.tsx');
+  const viewportSource = readWebSource('features/chat/area/ChatViewport.tsx');
   assert.match(source, /const transcriptView = resolveTranscriptView\(\{/);
   assert.match(
-    source,
+    viewportSource,
     /transcriptView\.kind === 'loading' \? \(\s*<TranscriptLoadingState \/>/,
     'loading 分支渲染加载态',
   );
   assert.match(
-    source,
-    /transcriptView\.kind === 'error' \? \(\s*<TranscriptErrorState message=\{transcriptView\.message\} onRetry=\{retryTranscriptView\} \/>/,
+    viewportSource,
+    /transcriptView\.kind === 'error' \? \(\s*<TranscriptErrorState message=\{transcriptView\.message\} onRetry=\{onRetryTranscript\} \/>/,
     'error 分支渲染错误态并带上文案/重试',
   );
   assert.doesNotMatch(source, /resolveTranscriptPane\(/, '「渲染哪一块」只在一个地方决定');
+  assert.doesNotMatch(viewportSource, /resolveTranscriptPane\(/, '「渲染哪一块」只在一个地方决定');
 });
 
 test('Optimization 1/2/4：knownConversationId 跳过 listThreads、404 自愈回退、命中缓存带 sinceSeq；/topics 懒加载', async () => {
@@ -749,12 +751,14 @@ test('没有缓存的首次加载：整屏还是「正在加载聊天记录…�
 
   // 接线：同步中进顶栏标题旁（受 `transcriptView.kind === 'chat'` 门控），失败条压在滚动区之上。
   const source = readWebSource('features/chat/ChatArea.tsx');
+  const bannersSource = readWebSource('features/chat/area/ChatAreaBanners.tsx');
   assert.match(source, /transcriptSyncing=\{transcriptView\.kind === 'chat' && transcriptSyncing\}/);
   assert.match(source, /transcriptSyncError=\{transcriptView\.kind === 'chat' \? transcriptSyncError : null\}/);
-  assert.match(source, /transcriptView\.kind === 'chat' \? \(\s*<TranscriptSyncErrorBanner/);
-  const bannerAt = source.indexOf('<TranscriptSyncErrorBanner');
-  const scrollAt = source.indexOf('ref={scroll.scrollContainerRef}');
-  assert.ok(bannerAt > 0 && scrollAt > bannerAt, '失败细条要放在滚动区之前（滚动区之上），不是盖在消息上');
+  assert.match(source, /showSyncError=\{transcriptView\.kind === 'chat'\}/);
+  assert.match(bannersSource, /showSyncError \? \(\s*<TranscriptSyncErrorBanner/);
+  const bannersAt = source.indexOf('<ChatAreaBanners');
+  const viewportAt = source.indexOf('<ChatViewport');
+  assert.ok(bannersAt > 0 && viewportAt > bannersAt, '失败细条容器要放在滚动视口之前（滚动区之上），不是盖在消息上');
 
   const headerSource = readWebSource('features/chat/area/ChatHeaderBar.tsx');
   const titleAt = headerSource.indexOf("activeBot?.name || t('chat.header.selectBot')");

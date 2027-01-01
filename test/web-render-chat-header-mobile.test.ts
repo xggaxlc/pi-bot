@@ -268,7 +268,7 @@ test('层叠上下文：顶栏（及其「更多」下拉）的 z-index 高于�
   assert.ok(headerZMatch, 'ChatHeaderBar 的 <header> 必须显式声明 z-index');
   const headerZ = Number(headerZMatch[1]);
 
-  const chatAreaSource = readWebSource('features/chat/ChatArea.tsx');
+  const chatAreaSource = readWebSource('features/chat/area/ChatAreaBanners.tsx');
   const todoWrapperMatch = chatAreaSource.match(/className="([^"]*)"[^>]*>[\s\S]{0,200}<TodoPanel\b/);
   assert.ok(todoWrapperMatch, 'ChatArea 中应能定位 TodoPanel 外壳样式');
   const todoZMatch = todoWrapperMatch[1].match(/\bz-(\d+)\b/);

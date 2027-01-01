@@ -1,0 +1,275 @@
+/* Mobile optimizations & Safe-area insets */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body.pibot-dragging,
+body.pibot-dragging * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+html, body, #root {
+  height: 100%;
+  height: 100dvh;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ---------------- 表单控件与文字排版分层 ---------------- */
+
+/* 1. 默认（包括 Android 手机及桌面）：
+ * - input / textarea / select 字号收敛回 13px，与表单标签（12-13px）协调；
+ * - 移除强制加高（h-8 保持自然约 32px 紧凑高度，不再强行加高到 36px）；
+ * - 占位符 placeholder 设为 12px；
+ * - 同一表单内 input 与 select 严格同档（均为 13px）；
+ * - 移除上一轮过度覆盖的全局 label/p/span 放大规则，避免整页文字失控。
+ */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+textarea,
+select,
+select option {
+  font-size: 13px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+  line-height: normal;
+}
+
+input::placeholder,
+textarea::placeholder {
+  font-size: 12px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
+  line-height: normal;
+  letter-spacing: normal;
+}
+
+/* 2. 仅 iOS 平台防聚焦缩放：
+ * 利用 CSS 特性查询 @supports (-webkit-touch-callout: none)（精准命中 iOS Safari / iOS Chrome）：
+ * 仅在 iOS 触摸环境下，将 input, textarea, select 覆盖为 16px !important。
+ */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/*
+ * 安全区是"额外加上去"，不是覆盖。基础 padding 由组件类提供，这里只补 env()。
+ *
+ * 注意：下面这两个类定义在 @tailwind utilities 之后，同优先级会覆盖 base 方向上的 padding。
+ * 所以任何已经用了 p-* / py-* / pt-* / pb-* 的元素，必须显式写
+ *   pt-[calc(1rem_+_env(safe-area-inset-top,0px))]
+ *   pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]
+ * 而不是 p-4 + pt-safe（后者会把 padding-top 覆盖成 0）。
+ * 未设 --safe-*-base 时行为等同于纯 env()，可安全用于"只想要安全区"的场景。
+ */
+.pt-safe {
+  padding-top: calc(var(--safe-pt-base, 0px) + env(safe-area-inset-top, 0px));
+}
+.pb-safe {
+  padding-bottom: calc(var(--safe-pb-base, 0px) + env(safe-area-inset-bottom, 0px));
+}
+.pl-safe {
+  padding-left: env(safe-area-inset-left, 0px);
+}
+.pr-safe {
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+/*
+ * 运行状态扩展指标卡（由已启用扩展通过 ui.runtimeMetrics 声明，例如内置 perf-metrics）：
+ * 移动端与桌面工作台均保持 3 项并排一排；窄容器自动切换为缩写标签（shortLabel）并收紧字号，避免裁切。
+ */
+.runtime-metrics-container {
+  container: runtime-metrics / inline-size;
+}
+
+.runtime-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.runtime-metrics-grid[data-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.runtime-metrics-grid[data-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* `spanFullOnTwoCol` 契约：仅 2 列布局时占满整行；1 列本就满宽，3 列保持一排在位。 */
+.runtime-metrics-grid[data-cols="2"] > [data-span-full="true"] {
+  grid-column: 1 / -1;
+}
+
+.runtime-metric-label-full {
+  display: none;
+}
+
+.runtime-metric-label-short {
+  display: inline;
+}
+
+@media (min-width: 768px) {
+  .runtime-metric-label-full {
+    display: inline;
+  }
+
+  .runtime-metric-label-short {
+    display: none;
+  }
+}
+
+@supports (container-type: inline-size) {
+  @media (min-width: 768px) {
+    .runtime-metric-label-full {
+      display: none;
+    }
+
+    .runtime-metric-label-short {
+      display: inline;
+    }
+  }
+
+  @container runtime-metrics (max-width: 179px) {
+    .runtime-metrics-grid,
+    .runtime-metrics-grid[data-cols="2"],
+    .runtime-metrics-grid[data-cols="3"] {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .runtime-metric-label-full {
+      display: inline;
+    }
+
+    .runtime-metric-label-short {
+      display: none;
+    }
+  }
+
+  @container runtime-metrics (max-width: 235px) {
+    .runtime-metric-meta {
+      display: none;
+    }
+  }
+
+  @container runtime-metrics (max-width: 274px) {
+    .runtime-metric-icon {
+      display: none;
+    }
+  }
+
+  @container runtime-metrics (max-width: 319px) {
+    .runtime-metric-meta {
+      font-size: 9px;
+    }
+
+    .runtime-metric-value {
+      font-size: 11px;
+    }
+
+    .runtime-metric-unit {
+      font-size: 9px;
+    }
+  }
+
+  @container runtime-metrics (min-width: 350px) {
+    .runtime-metric-label-full {
+      display: inline;
+    }
+
+    .runtime-metric-label-short {
+      display: none;
+    }
+  }
+}
+
+/* Chat timeline rhythm: clear separation between turns/blocks, tight cohesion inside one assistant turn. */
+.chat-stream > :not([hidden]) ~ :not([hidden]) {
+  margin-top: 0.875rem;
+}
+
+@media (min-width: 640px) {
+  .chat-stream > :not([hidden]) ~ :not([hidden]) {
+    margin-top: 1rem;
+  }
+}
+
+/* Desktop edge-to-edge inspector keeps sharp flat interior control radii */
+.inspector-pane {
+  --radius: 6px;
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 6px;
+}
+
+.chat-stream > :not([hidden]) ~ [data-turn-continuation="true"],
+.chat-stream > :not([hidden]) ~ [data-process-group] {
+  margin-top: 0.5rem;
+}
+
+.chat-stream > :not([hidden]) ~ [data-messages-end="true"] {
+  margin-top: 0;
+}
+
+/* Message actions: keep in flow on touch devices (hover: none), float/reveal without reserving dead height on hover-capable devices. */
+.msg-actions-float-bot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.125rem;
+  padding-top: 0.25rem;
+}
+
+.msg-actions-float-user {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 0.25rem;
+}
+
+@media (hover: hover) {
+  /* Keep .msg-row-hover for floating action reveal; no full-row background wash */
+
+  .msg-actions-reveal {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .group:hover .msg-actions-reveal,
+  .group:focus-within .msg-actions-reveal,
+  .msg-actions-reveal:has([data-copied]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .msg-actions-float-bot {
+    position: absolute;
+    right: 0.375rem;
+    bottom: 0;
+    transform: translateY(50%);
+    z-index: 10;
+    padding: 0.125rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background-color: color-mix(in srgb, var(--bg-elevated) 96%, transparent);
+    box-shadow: var(--shadow-xs);
+    backdrop-filter: blur(6px);
+  }
+
+  .msg-actions-float-user {
+    position: absolute;
+    right: 100%;
+    bottom: 0;
+    padding-top: 0;
+    padding-right: 0.375rem;
+  }
+}

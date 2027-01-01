@@ -58,7 +58,7 @@ const SITES: BoundarySite[] = [
     title: 'dialogs.eb.inspector',
   },
   {
-    source: 'features/chat/ChatArea.tsx',
+    source: 'features/chat/area/ChatAreaBanners.tsx',
     condition: 'hasTodos',
     tag: 'TodoPanel',
     skeleton: 'TodoPanelSkeleton',

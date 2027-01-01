@@ -546,7 +546,7 @@ test('BackgroundJobLogModal：sessionId 尚未回填时不渲染空复制控件'
 test('BackgroundJobLogModal 在 ChatArea 顶部接线与 BackgroundJobsSection 中按项目惯例懒加载', async () => {
   const fsNode = await import('node:fs');
   const pathNode = await import('node:path');
-  const chatAreaSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/chat/ChatArea.tsx'), 'utf8');
+  const chatAreaSrc = fsNode.readFileSync(pathNode.resolve('web/src/features/chat/area/ChatAreaBanners.tsx'), 'utf8');
   const chatJobsSrc = fsNode.readFileSync(
     pathNode.resolve('web/src/features/chat/area/useChatBackgroundJobs.tsx'),
     'utf8',

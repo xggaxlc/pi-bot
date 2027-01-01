@@ -69,7 +69,7 @@ const keyOf = (entry: { relPath: string; tag: string }): string => `${entry.relP
 
 /** 别处已经有「本体静态渲染」用例的懒加载模块 —— 值是那个测试文件，改坏了知道去哪找。 */
 const SSR_COVERED_ELSEWHERE: Record<string, string> = {
-  'features/chat/ChatArea.tsx#TodoPanel': 'test/web-render-todo-panel.test.ts',
+  'features/chat/area/ChatAreaBanners.tsx#TodoPanel': 'test/web-render-todo-panel.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#UsageTab': 'test/web-render-usage.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#ScheduleTab': 'test/web-render-schedule-tab.test.ts',
   'features/settings/modal/SettingsTabContent.tsx#McpTab': 'test/web-render-mcp-tab.test.ts',

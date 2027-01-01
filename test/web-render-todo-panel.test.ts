@@ -88,13 +88,13 @@ test('TodoPanel 空态与零成本：无 todo 时不渲染任何占位（零 DOM
   assert.equal(nullHtml, '', 'null 必须返回空字符串');
 });
 
-test('ChatArea 集成源码接线：在消息区顶部常驻渲染 TodoPanel，无 todo 时零成本', () => {
-  const source = readWebSource('features/chat/ChatArea.tsx');
+test('ChatAreaBanners 集成源码接线：在消息区顶部常驻渲染 TodoPanel，无 todo 时零成本', () => {
+  const source = readWebSource('features/chat/area/ChatAreaBanners.tsx');
 
   // lazy 导入
   assert.match(
     source,
-    /const TodoPanel = lazy\(\(\) =>\s*import\('\.\/area\/TodoPanel'\)\.then\(\(m\) => \(\{ default: m\.TodoPanel \}\)\)/,
+    /const TodoPanel = lazy\(\(\) =>\s*import\('\.\/TodoPanel'\)\.then\(\(m\) => \(\{ default: m\.TodoPanel \}\)\)/,
     'TodoPanel 必须采用 lazy 导入，无 todo 时不拉取该 chunk',
   );
 

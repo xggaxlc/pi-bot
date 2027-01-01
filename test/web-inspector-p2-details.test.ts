@@ -37,7 +37,7 @@ function containerRule(css: string, query: string): string {
 }
 
 test('运行指标卡：五个容器查询阈值与面板宽度一起钉住（默认缩写是有意的信息降级）', () => {
-  const css = readWebSource('index.css');
+  const css = readWebSource('styles/forms.css');
 
   // 移动端 / 不支持容器查询时：默认显示 shortLabel（缓存 / 首字 / 速度）
   assert.match(

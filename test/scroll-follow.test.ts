@@ -49,6 +49,7 @@ test('常量阈值保留：FOLLOW_THRESHOLD 为 60px', async () => {
 
 test('行为断言：用户上滑脱离跟随状态后，新消息到达不滚动、禁止自动已读并补挂未读锚点', () => {
   const source = readWebSource('features/chat/area/useChatScrollFollow.ts');
+  const gateSource = readWebSource('features/chat/area/useActivityVisibilityGate.ts');
 
   // 1. 上滑检测：距离还小于 FOLLOW_THRESHOLD 时保持跟随、不得 detach；只有离开阈值才脱离
   const belowThresholdBlock = source.match(
@@ -62,26 +63,26 @@ test('行为断言：用户上滑脱离跟随状态后，新消息到达不滚�
   );
   assert.match(
     belowThresholdBlock[1],
-    /followingRef\.current\s*=\s*true;/,
+    /s\.following\s*=\s*true;/,
     '距离还小于 FOLLOW_THRESHOLD 时必须保持跟随',
   );
   assert.match(
     source,
-    /if\s*\(\s*distance\s*>\s*prevDistance\s*\)\s*\{[\s\S]*?followingRef\.current\s*=\s*false;[\s\S]*?setShowScrollToBottom\(true\);[\s\S]*?setActiveBotAutoReadAllowed\(false\);/,
-    '距离达到阈值后继续远离底部，才标记 followingRef 为 false、显示回到底部按钮并关闭自动已读门控',
+    /if\s*\(\s*distance\s*>\s*prevDistance\s*\)\s*\{[\s\S]*?s\.following\s*=\s*false;[\s\S]*?setShowScrollToBottom\(true\);[\s\S]*?setActiveBotAutoReadAllowed\(false\);/,
+    '距离达到阈值后继续远离底部，才标记 s.following 为 false、显示回到底部按钮并关闭自动已读门控',
   );
 
   // 2. 脱离跟随态下的消息处理：不触发 scrollToBottom，保留锚点并返回
   assert.match(
     source,
-    /if\s*\(\s*!followingRef\.current\s*\)\s*\{[\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return;?\s*\}/,
+    /if\s*\(\s*!s\.following\s*\)\s*\{[\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return;?\s*\}/,
     '脱离跟随状态下新消息到达绝不滚动且不自动标已读',
   );
 
   // 3. 退后台 / 挂机闲置期间冻结自动贴底与自动已读
   assert.match(
-    source,
-    /shouldFreezeAutoScroll\([\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return;/,
+    gateSource,
+    /shouldFreezeAutoScroll\([\s\S]*?setActiveBotAutoReadAllowed\(false\);[\s\S]*?return true;/,
     '退后台或挂机期间必须冻结贴底与自动已读',
   );
 });
@@ -97,8 +98,8 @@ test('行为断言：点回到底部后恢复跟随、瞬时贴底并显式确�
 
   assert.match(
     source,
-    /const scrollToBottom\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*followingRef\.current\s*=\s*true;\s*setShowScrollToBottom\(false\);/,
-    'scrollToBottom 必须恢复跟随（followingRef=true）并隐藏回底按钮',
+    /const scrollToBottom\s*=\s*useCallback\(\(\)\s*=>\s*\{\s*scrollRefs\.current\.following\s*=\s*true;\s*setShowScrollToBottom\(false\);/,
+    'scrollToBottom 必须恢复跟随（following=true）并隐藏回底按钮',
   );
 });
 
