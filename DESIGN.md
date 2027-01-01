@@ -23,7 +23,7 @@ Pi-bot 是对话式多智能体工作台（React 18 + Tailwind CSS v3 + Radix UI
 | `web/tailwind.config.js` | Tailwind 语义类（`canvas`/`sidebar`/`surface*`/`ink*`/`hairline*`/`brand*`/`shadow-*`/圆角/字体族） |
 | `web/src/lib/theme/base-pack.ts` | `BASE_THEME_PACK`（与 `index.css` 一致的 JS 兜底副本） |
 | `web/src/lib/theme/{types,runtime,boot}.ts` | `ThemePack` 类型、注册中心、首屏快照与异步宽限保护 |
-| `web/src/lib/sandboxedIframe.ts` | `SYNCED_THEME_CSS_VARS`：同步 27 个核心变量至沙盒 iframe |
+| `web/src/features/chat/lib/sandboxedIframe.ts` | `SYNCED_THEME_CSS_VARS`：同步 27 个核心变量至沙盒 iframe |
 | `web/src/lib/botIcons.ts`、`web/src/components/BotAvatarIcon.tsx` | 头像图标集、10 色调色板与 `.pb-avatar-box` / `data-avatar-*` 钩子 |
 | `web/index.html` | 首帧防闪烁内联脚本与启动 splash |
 | `docs/theme-presets-legacy-tokens.json` | 旧 5 套预设留档（仅测试与主题移植参考，运行时不加载；`web/src/styles/theme-packs.css` 仅留占位注释） |
