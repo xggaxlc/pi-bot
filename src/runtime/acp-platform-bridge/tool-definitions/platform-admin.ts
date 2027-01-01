@@ -1,5 +1,6 @@
 import { createPlatformPlugin } from '../../../plugins/platform.js';
 import type { PluginServices } from '../../services.js';
+import { projectSinglePluginTool } from '../plugin-adapter.js';
 import type { McpToolDef } from '../types.js';
 
 /**
@@ -21,16 +22,12 @@ export const BRIDGE_PLATFORM_ACTIONS = [
 
 /** 描述与参数复用原生 `platform` 工具，只改写会提到未开放动作的 `action` 与 `id`。 */
 export function buildPlatformAdminToolDefinitions(): McpToolDef[] {
-  const plugin = createPlatformPlugin({} as PluginServices);
-  return (plugin.tools ?? []).map((tool) => {
-    const schema = tool.parameters as unknown as Record<string, unknown> & { properties: Record<string, unknown> };
-    return {
-      name: tool.name,
-      description: tool.description.trim(),
-      inputSchema: {
-        ...schema,
+  return [
+    projectSinglePluginTool(
+      createPlatformPlugin({} as PluginServices),
+      'platform',
+      {
         properties: {
-          ...schema.properties,
           action: {
             type: 'string',
             enum: [...BRIDGE_PLATFORM_ACTIONS],
@@ -42,6 +39,7 @@ export function buildPlatformAdminToolDefinitions(): McpToolDef[] {
           },
         },
       },
-    };
-  });
+      { stripAdditionalProperties: false },
+    ),
+  ];
 }

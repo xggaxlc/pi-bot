@@ -1,34 +1,70 @@
+import { createBotCommPlugin } from '../../../plugins/bot-comm.js';
 import type { PluginServices } from '../../services.js';
-import { externalSourceDisplayName } from '../../../contracts/external-mcp.js';
-import type { BridgeToolResult } from '../types.js';
+import {
+  buildBridgeToolApi,
+  executePluginTool,
+  syntheticTaskIdForSession,
+  threadKindForSession,
+} from '../plugin-adapter.js';
+import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
 
-export function runListTasksTool(
+function servicesWithCaller(services: PluginServices, botId: string): PluginServices {
+  if (typeof services.whoIs === 'function') return services;
+  return {
+    ...services,
+    whoIs: async () => ({
+      bot: { id: botId },
+      thread: { botId, kind: 'dm', taskId: '' },
+    }),
+  } as unknown as PluginServices;
+}
+
+async function runBotCommTaskTool(
+  services: PluginServices,
+  botId: string,
+  conversationId: string,
+  toolName: string,
+  args: Record<string, unknown>,
+  options: {
+    sessionKind?: AcpBridgeSessionContext['sessionKind'];
+    validate?: boolean;
+    mapDetailsToTaskId?: boolean;
+  } = {},
+): Promise<BridgeToolResult> {
+  const kind = options.sessionKind ? threadKindForSession(options.sessionKind) : 'dm';
+  const taskId = options.sessionKind ? syntheticTaskIdForSession(options.sessionKind) : '';
+  return await executePluginTool({
+    plugin: createBotCommPlugin(servicesWithCaller(services, botId)),
+    toolName,
+    args,
+    api: buildBridgeToolApi({
+      conversationId,
+      thread: { botId, kind, taskId },
+    }),
+    validate: options.validate ?? false,
+    ...(options.mapDetailsToTaskId
+      ? {
+          mapResult: (raw, converted) => {
+            const details = raw.details as { taskId?: unknown } | undefined;
+            return typeof details?.taskId === 'string' && details.taskId && !converted.isError
+              ? { ...converted, taskId: details.taskId }
+              : converted;
+          },
+        }
+      : {}),
+  });
+}
+
+export async function runListTasksTool(
   services: PluginServices,
   botId: string,
   args: Record<string, unknown>,
-): BridgeToolResult {
-  if (args.scope !== undefined) {
-    return {
-      text: 'scope 参数已移除：要查别人的任务请用 botId 显式指定 Bot id；省略 botId 只列自己的。',
-      isError: true,
-    };
-  }
-  const targetBotId = (typeof args.botId === 'string' ? args.botId.trim() : '') || botId;
-  const tasks = services.listTasks({
-    botId: targetBotId,
-    status: (typeof args.status === 'string' && args.status ? args.status : undefined) as never,
+  conversationId = '',
+): Promise<BridgeToolResult> {
+  // Preserve native explicit refusal for removed `scope` parameter (must run before schema rejection).
+  return await runBotCommTaskTool(services, botId, conversationId, 'list_tasks', args, {
+    validate: false,
   });
-  if (tasks.length === 0) return { text: '(没有任务)' };
-  const text = tasks
-    .slice(0, 30)
-    .map(
-      (task) =>
-        `#${task.id} [${task.status}] ${task.title}\n  ${externalSourceDisplayName(task.fromBotId)} → ${task.toBotId} · ${new Date(task.createdAt).toLocaleString()}${
-          task.progress ? `\n  进度: ${task.progress}` : ''
-        }${task.error ? `\n  错误: ${task.error}` : ''}`,
-    )
-    .join('\n');
-  return { text };
 }
 
 export async function runAssignTaskTool(
@@ -36,19 +72,10 @@ export async function runAssignTaskTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const result = await services.assignTask({
-    fromConversationId: conversationId,
-    toBotId: typeof args.to === 'string' ? args.to.trim() : '',
-    title: typeof args.title === 'string' ? args.title.trim() : '',
-    spec: typeof args.spec === 'string' ? args.spec.trim() : '',
-    priority: args.priority === 'low' || args.priority === 'high' ? args.priority : 'normal',
-    fromTool: true,
+  return await runBotCommTaskTool(services, '', conversationId, 'assign_task', args, {
+    validate: false,
+    mapDetailsToTaskId: true,
   });
-  return {
-    text: result.message,
-    isError: !result.ok,
-    ...(result.ok && result.task?.id ? { taskId: result.task.id } : {}),
-  };
 }
 
 export async function runMessageTaskTool(
@@ -57,28 +84,25 @@ export async function runMessageTaskTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const mode = args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
-  const result = await services.messageTask({
-    taskId: typeof args.taskId === 'string' ? args.taskId.trim() : '',
-    text: typeof args.text === 'string' ? args.text.trim() : '',
-    mode,
-    fromBotId,
-    fromConversationId: conversationId,
+  return await runBotCommTaskTool(services, fromBotId, conversationId, 'message_task', args, {
+    validate: false,
   });
-  return { text: result.message, isError: !result.ok };
 }
 
 export async function runCancelTaskTool(
   services: PluginServices,
   fromBotId: string,
   args: Record<string, unknown>,
+  context?: Pick<AcpBridgeSessionContext, 'conversationId' | 'sessionKind'>,
 ): Promise<BridgeToolResult> {
-  const result = await services.cancelTask({
-    taskId: typeof args.taskId === 'string' ? args.taskId.trim() : '',
-    reason: typeof args.reason === 'string' ? args.reason.trim() : '',
+  return await runBotCommTaskTool(
+    services,
     fromBotId,
-  });
-  return { text: result.message, isError: !result.ok };
+    context?.conversationId ?? '',
+    'cancel_task',
+    args,
+    { sessionKind: context?.sessionKind, validate: false },
+  );
 }
 
 export async function runSpawnSubagentTool(
@@ -86,29 +110,23 @@ export async function runSpawnSubagentTool(
   conversationId: string,
   args: Record<string, unknown>,
 ): Promise<BridgeToolResult> {
-  const mode = args.mode === 'steer' || args.mode === 'followUp' || args.mode === 'interrupt' ? args.mode : 'interrupt';
-  const result = await services.spawnSubagent({
-    conversationId,
-    spec: typeof args.spec === 'string' ? args.spec.trim() : '',
-    title: typeof args.title === 'string' ? args.title : undefined,
-    done: typeof args.done === 'string' ? args.done : undefined,
-    continueId: typeof args.continueId === 'string' ? args.continueId : undefined,
-    mode,
-    model: typeof args.model === 'string' ? args.model : undefined,
-    thinkingLevel: typeof args.thinkingLevel === 'string' ? args.thinkingLevel : undefined,
+  return await runBotCommTaskTool(services, '', conversationId, 'spawn_subagent', args, {
+    validate: false,
   });
-  return { text: result.message, isError: !result.ok };
 }
 
 export async function runCancelSubagentTool(
   services: PluginServices,
   fromBotId: string,
   args: Record<string, unknown>,
+  context?: Pick<AcpBridgeSessionContext, 'conversationId' | 'sessionKind'>,
 ): Promise<BridgeToolResult> {
-  const result = await services.cancelSubagent({
-    runId: typeof args.runId === 'string' ? args.runId.trim() : '',
-    reason: typeof args.reason === 'string' && args.reason.trim() ? args.reason.trim() : undefined,
+  return await runBotCommTaskTool(
+    services,
     fromBotId,
-  });
-  return { text: result.message, isError: !result.ok };
+    context?.conversationId ?? '',
+    'cancel_subagent',
+    args,
+    { sessionKind: context?.sessionKind, validate: false },
+  );
 }

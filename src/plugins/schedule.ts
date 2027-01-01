@@ -51,7 +51,7 @@ function modelText(target: {
   return '跟随 Bot 默认';
 }
 
-function formatScheduleLine(task: ScheduledTask): string {
+export function formatScheduleLine(task: ScheduledTask): string {
   // S-f：检查（`checkRunId`）和主运行（`runningRunId`）是两条路，都可以同时在飞。展示上分得开，
   // 判「这一只没在跑」时也别只看一列。
   const state = task.runningRunId

@@ -1,12 +1,7 @@
-import { renderPrompt } from '../../../prompts/render.js';
-import {
-  routineCompleteParameters,
-  routineCreateParameters,
-  routineIdParameters,
-  routineListParameters,
-  routineUpdateParameters,
-} from '../../tool-params/routines.js';
-import { toMcpInputSchema } from '../../tool-params/projection.js';
+import { createRoutineWorkerPlugin } from '../../../plugins/routine-worker.js';
+import { createSchedulePlugin } from '../../../plugins/schedule.js';
+import type { PluginServices } from '../../services.js';
+import { projectPluginTools, projectSinglePluginTool } from '../plugin-adapter.js';
 import type { McpToolDef } from '../types.js';
 
 /**
@@ -15,60 +10,33 @@ import type { McpToolDef } from '../types.js';
  */
 const ACP_ROUTINE_UPDATE_DELIVER_DESCRIPTION = '送达方式：if_needed / wake / card';
 
-/** 参数 schema 来自共享 pi-schema 定义（与原生 `schedule` / `routine-worker` 插件同一来源），见 `runtime/tool-params/routines.ts`。 */
+const SCHEDULE_TOOL_ORDER = [
+  'routine_list',
+  'routine_create',
+  'routine_update',
+  'routine_pause',
+  'routine_resume',
+  'routine_delete',
+  'routine_run_now',
+  'routine_cancel_run',
+  'routine_history',
+] as const;
+
+/** 复用原生 `schedule` 与 `routine-worker` 插件的工具定义（单一来源，保留既有固定顺序）。 */
 export function buildRoutineToolDefinitions(): McpToolDef[] {
-  return [
-    {
-      name: 'routine_list',
-      description: renderPrompt('tools/routine_list').trim(),
-      inputSchema: toMcpInputSchema(routineListParameters()),
+  const scheduleDefs = projectPluginTools(createSchedulePlugin({} as PluginServices), {
+    names: SCHEDULE_TOOL_ORDER,
+    overrides: {
+      routine_update: {
+        properties: {
+          deliver: {
+            type: 'string',
+            description: ACP_ROUTINE_UPDATE_DELIVER_DESCRIPTION,
+          },
+        },
+      },
     },
-    {
-      name: 'routine_create',
-      description: renderPrompt('tools/routine_create').trim(),
-      inputSchema: toMcpInputSchema(routineCreateParameters()),
-    },
-    {
-      name: 'routine_update',
-      description: renderPrompt('tools/routine_update').trim(),
-      inputSchema: toMcpInputSchema(
-        routineUpdateParameters({ deliverDescription: ACP_ROUTINE_UPDATE_DELIVER_DESCRIPTION }),
-      ),
-    },
-    {
-      name: 'routine_pause',
-      description: renderPrompt('tools/routine_pause').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_resume',
-      description: renderPrompt('tools/routine_resume').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_delete',
-      description: renderPrompt('tools/routine_delete').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_run_now',
-      description: renderPrompt('tools/routine_run_now').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_cancel_run',
-      description: renderPrompt('tools/routine_cancel_run').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_history',
-      description: renderPrompt('tools/routine_history').trim(),
-      inputSchema: toMcpInputSchema(routineIdParameters()),
-    },
-    {
-      name: 'routine_complete',
-      description: renderPrompt('tools/routine_complete').trim(),
-      inputSchema: toMcpInputSchema(routineCompleteParameters()),
-    },
-  ];
+  });
+  const completeDef = projectSinglePluginTool(createRoutineWorkerPlugin(), 'routine_complete');
+  return [...scheduleDefs, completeDef];
 }
