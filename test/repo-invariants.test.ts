@@ -116,7 +116,7 @@ test('SQLite boundary: new DatabaseSync(...) is restricted to approved opening m
   const allowed = new Set([
     'src/util/db.ts',
     'src/db/health-probe.ts',
-    'src/cli/upgrade-backup.ts',
+    'src/ops/backup/sqlite-child.ts',
     'src/runtime/delete-cascade.ts',
   ]);
   const violations: string[] = [];

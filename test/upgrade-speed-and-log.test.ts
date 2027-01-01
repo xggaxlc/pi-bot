@@ -349,7 +349,7 @@ test('prune 发生在校验之后: 校验通过才清理旧备份，且非升级
   assert.equal(res.backup?.removed.length, 1);
 
   // Confirm copy connection does NOT set mmap_size while verify connections do.
-  const src = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/cli/upgrade-backup.ts'), 'utf8');
+  const src = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/ops/backup/sqlite-child.ts'), 'utf8');
   const fromBlock = src.slice(src.indexOf('const from = new DatabaseSync'), src.indexOf('from.close()'));
   assert.equal(fromBlock.includes('mmap_size'), false, 'VACUUM INTO 复制连接不要加 mmap_size');
   assert.match(src, /copy\.exec\('PRAGMA mmap_size =/);
@@ -820,7 +820,7 @@ test('等待后台校验期间持续落 heartbeatAt，且备份复制包在 with
   assert.ok(defined.length >= 2, `等待后台校验期间应持续刷新 heartbeatAt，实际: ${JSON.stringify(seenHeartbeats)}`);
   assert.ok(defined[defined.length - 1]! > defined[0]!, `heartbeatAt 应递增，实际: ${JSON.stringify(defined)}`);
 
-  const runSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/cli/update/run.ts'), 'utf8');
+  const runSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'src/ops/upgrade/run.ts'), 'utf8');
   assert.match(runSrc, /withHeartbeat\(\(\) =>\s*copyDatabasesForUpgrade\(/, '备份复制必须包在 withHeartbeat 内');
   assert.match(runSrc, /withHeartbeat\(\(\) => verifyDonePromise/, '等待后台校验必须包在 withHeartbeat 内');
 });

@@ -587,3 +587,23 @@ test('src/contracts 不得引入 node:* / hono / @earendil-works/* 或域实现 
   assert.equal(red2.status, 1, red2.output);
   assert.match(red2.output, /src\/contracts 不得依赖契约目录外的仓库模块/);
 });
+
+test('src/ops 不得依赖 src/cli / src/routes / src/runtime / src/server / src/config.ts → 红', () => {
+  const cases: Array<[string, string, Record<string, string[]>]> = [
+    ['config', '../config.js', { 'src/config.ts': ['export const PATHS = {};'] }],
+    ['cli', '../cli/foo.js', { 'src/cli/foo.ts': ['export const foo = 1;'] }],
+    ['routes', '../routes/bar.js', { 'src/routes/bar.ts': ['export const bar = 1;'] }],
+    ['runtime', '../runtime/baz.js', { 'src/runtime/baz.ts': ['export const baz = 1;'] }],
+    ['server', '../server.js', { 'src/server.ts': ['export const app = {};'] }],
+  ];
+  for (const [label, specifier, extra] of cases) {
+    const tree = {
+      ...cleanTree(),
+      ...extra,
+      'src/ops/probe.ts': [`import '${specifier}';`, 'export const x = 1;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `ops -> ${label} 必须红：\n${red.output}`);
+    assert.match(red.output, /src\/ops 不得依赖 src\/cli \/ src\/routes \/ src\/runtime \/ src\/server \/ src\/config\.ts/);
+  }
+});

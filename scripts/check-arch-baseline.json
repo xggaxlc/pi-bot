@@ -1,34 +1,5 @@
 {
-  "imports": {
-    "src/routes/system-changelog.ts -> src/cli/changelog-notes.ts": [
-      "value"
-    ],
-    "src/routes/system-changelog.ts -> src/cli/update-git.ts": [
-      "value"
-    ],
-    "src/routes/system-upgrade.ts -> src/cli/update.ts": [
-      "type",
-      "value"
-    ],
-    "src/routes/system-upgrade.ts -> src/cli/upgrade-guard.ts": [
-      "type",
-      "value"
-    ],
-    "src/runtime/bot-transfer-import/sessions.ts -> src/cli/upgrade-backup.ts": [
-      "value"
-    ],
-    "src/runtime/maintenance/service.ts -> src/cli/upgrade-guard.ts": [
-      "type",
-      "value"
-    ],
-    "src/runtime/retention-service.ts -> src/cli/upgrade-guard.ts": [
-      "value"
-    ],
-    "src/runtime/update-status.ts -> src/cli/update.ts": [
-      "type",
-      "value"
-    ]
-  },
+  "imports": {},
   "fileLines": {
     "web/src/features/chat/ChatArea.tsx": 948,
     "web/src/features/chat/area/useChatScrollFollow.ts": 833,

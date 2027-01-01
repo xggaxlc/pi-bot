@@ -1,19 +1,11 @@
 import { readBackupRetentionCounts } from '../../domain/settings.js';
+import { formatUpgradeCopyFailure } from '../../ops/upgrade/options.js';
+import type { UpgradeBackupGateInput, UpgradeBackupGateResult } from '../../ops/upgrade/options.js';
 import { formatSpaceBytes, prepareUpgradeBackupSpace } from '../../runtime/backup-space.js';
-import type { StatfsFn, UpgradeSpaceDecision } from '../../runtime/backup-space.js';
+import type { UpgradeSpaceDecision } from '../../runtime/backup-space.js';
 
-export interface UpgradeBackupGateInput {
-  /** Upgrade's resolved data directory — settings and backups are both read under this directory. */
-  dataDir: string;
-  targets: readonly string[];
-  /** Explicit `options.keepBackups` from CLI caller; when omitted, reads `backup.upgradeKeep` from `dataDir`. */
-  keepBackups?: number;
-  statfs?: StatfsFn;
-}
-
-export type UpgradeBackupGateResult =
-  | { ok: true; keep: number; stepNote: string; logLines: string[] }
-  | { ok: false; message: string; logLines: string[] };
+export { formatUpgradeCopyFailure };
+export type { UpgradeBackupGateInput, UpgradeBackupGateResult };
 
 /**
  * Pre-copy gate for upgrade step 2 (before `copyDatabasesForUpgrade` and before any git command):
@@ -58,19 +50,4 @@ export async function prepareUpgradeBackupGate(input: UpgradeBackupGateInput): P
     `[backup] 保留份数 ${keep}（来源：${input.keepBackups !== undefined ? 'keepBackups 参数' : `设置 backup.upgradeKeep（${input.dataDir}）`}）`,
   );
   return { ok: true, keep, stepNote, logLines };
-}
-
-/** Failure text for a mid-copy abort; `cleanedFiles` were removed for this round's real `stamp`. */
-export function formatUpgradeCopyFailure(
-  error: unknown,
-  cleanedFiles: readonly string[],
-  stamp: string,
-): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  const base = `备份失败，已中止升级（代码未改动、服务未重启）：${detail}`;
-  const cleaned =
-    cleanedFiles.length > 0
-      ? `；已按本轮 stamp ${stamp} 清理残留/未完成备份文件 ${cleanedFiles.length} 个：${cleanedFiles.join(', ')}`
-      : '';
-  return `${base}${cleaned}`;
 }

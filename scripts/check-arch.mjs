@@ -105,6 +105,21 @@ const IMPORT_RULES = [
     allow: [],
     why: 'src/contracts 是前后端共享的纯 TypeScript 契约，不得引入服务端域/存储/路由/运行时实现。',
   },
+  {
+    id: 'ops-no-upward',
+    title: 'src/ops 不得依赖 src/cli / src/routes / src/runtime / src/server / src/config.ts',
+    from: [/^src\/ops(?:\.ts$|\/)/],
+    to: [
+      /^src\/cli(?:\.ts$|\/)/,
+      /^src\/routes(?:\.ts$|\/)/,
+      /^src\/runtime(?:\.ts$|\/)/,
+      /^src\/server(?:\.ts$|\/)/,
+      /^src\/config\.ts$/,
+    ],
+    allow: [],
+    why: 'src/ops 是无 config/runtime/cli 依赖的运维原语层（备份、升级守护、changelog、git/升级流水线），供 CLI 与服务端共用。'
+      + ' 引入 config.ts 会在 PI_BOT_TEST=1 下触发模块加载期抛错，反向依赖上层会破坏分层。',
+  },
 ];
 
 const CONTRACTS_FORBIDDEN_EXTERNAL = /^(?:node:|hono(?:\/|$)|@earendil-works\/)/;
