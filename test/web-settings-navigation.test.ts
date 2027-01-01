@@ -564,7 +564,7 @@ test('分组标题与说明文案：第一组改「通用」保留明暗说明�
     ['en', 'General'],
   ] as const) {
     const coreText = fsMod.readFileSync(
-      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsCore.ts`),
+      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsGeneral.ts`),
       'utf8',
     );
     assert.ok(
