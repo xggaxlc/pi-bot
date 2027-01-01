@@ -14,10 +14,21 @@ import {
   BOT_TRANSFER_MAX_BOTS,
   isValidBotId,
 } from '../contracts/bot-transfer.js';
+import type { Conversation, Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
-import type { Platform } from '../runtime/platform.js';
+import type { BotPurgeResult } from '../runtime/delete-cascade.js';
 import { buildTransferBundle, transferExportFileName } from '../runtime/bot-transfer-export.js';
 import { BotTransferError, TransferSessions } from '../runtime/bot-transfer-import.js';
+
+export interface BotTransferRouteDeps {
+  readonly db: Pick<BotDb, 'db'>;
+  readonly store: DomainStore;
+  readonly harnessInstance: Harness;
+  ensureDmThread(botId: string): Promise<Conversation>;
+  purgeBotConversations(botId: string, options?: { at?: number; createdBefore?: number }): Promise<BotPurgeResult>;
+}
 import { createLogger } from '../log.js';
 import { createZip } from '../util/zip.js';
 import {
@@ -118,7 +129,7 @@ function parseInclude(raw: unknown): {
   };
 }
 
-export function registerBotTransfer(app: Hono, platform: Platform): void {
+export function registerBotTransfer(app: Hono, platform: BotTransferRouteDeps): void {
   const sessions = new TransferSessions({
     store: platform.store,
     db: platform.db.db,

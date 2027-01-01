@@ -9,8 +9,15 @@ import { loadCompactionSettings } from '../domain/compaction.js';
 import { normalizeBotSecurityPatch } from '../domain/security.js';
 import { BotDeletionConflictError, BotIdExistsError, BotIdInvalidError, TemplateExistsError } from '../domain/store.js';
 import { TrashReadError } from '../domain/trash.js';
+import type { Conversation, Harness } from '@earendil-works/pi-durable';
+import type { BotDb } from '../db.js';
+import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
-import type { Platform } from '../runtime/platform.js';
+import type { MemoryStore } from '../memory/store.js';
+import type { BackgroundJobService } from '../runtime/background-jobs.js';
+import type { ConversationService } from '../runtime/conversation-service.js';
+import type { ModelManager } from '../runtime/models.js';
+import type { StopAll } from '../runtime/stop-all.js';
 import { botDir } from '../config.js';
 import { listAcpAgentsStatus } from '../runtime/acp-manager.js';
 import { closeBotSessionsUnderDir } from '../runtime/delete-lockers/release.js';
@@ -122,7 +129,7 @@ function parsePurgeFlag(value: string | undefined): boolean | undefined {
 
 /** Normalize HTTP `fallbackModel` input into the stored string form, strictly validating object refs against the catalog. */
 function resolveFallbackModelValue(
-  models: Platform['models'],
+  models: ModelManager,
   raw: BotConfig['model'] | string | null | undefined,
 ): { ok: true; value: string | undefined } | { ok: false; message: string } {
   if (raw === null || raw === undefined) return { ok: true, value: undefined };
@@ -138,7 +145,25 @@ function resolveFallbackModelValue(
   return { ok: true, value: `${checked.model.provider}/${checked.model.modelId}` };
 }
 
-export function registerBots(app: Hono, platform: Platform): void {
+export interface BotsRouteDeps {
+  readonly db: Pick<BotDb, 'db'>;
+  readonly store: DomainStore;
+  readonly memory: Pick<MemoryStore, 'read' | 'replaceAll'>;
+  readonly models: ModelManager;
+  readonly backgroundJobs: Pick<BackgroundJobService, 'stopForBot'>;
+  readonly harnessInstance: Harness;
+  deleteScheduledTasksForBot(botId: string): Promise<number>;
+  ensureDmThread(botId: string): Promise<Conversation>;
+  isBotDm(botId: string, conversationId: string): Promise<boolean>;
+  listThreads(botId?: string): ReturnType<ConversationService['listThreads']>;
+  previewStopAll(botId: string, conversationId: string): ReturnType<StopAll['previewStopAll']>;
+  purgeBotConversations(botId: string, options?: { at?: number; createdBefore?: number }): Promise<BotPurgeResult>;
+  refreshMemory(conversationId: string): Promise<void>;
+  settleTasksOfDeletedBot(input: { botId: string; botName: string }): Promise<{ settled: number }>;
+  stopAllWork(botId: string, options: Parameters<StopAll['stopAllWork']>[1]): ReturnType<StopAll['stopAllWork']>;
+}
+
+export function registerBots(app: Hono, platform: BotsRouteDeps): void {
   function botPayload(bot: BotConfig) {
     const memory = platform.memory.read('bot', bot);
     return {

@@ -13,16 +13,26 @@ import {
   stageUploadStream,
   uploadContentType,
 } from '../../media/inbound-attachments.js';
-import type { Platform } from '../../runtime/platform.js';
+import type { DomainStore } from '../../domain/store.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../../runtime/models.js';
-import { InvalidMessageReplyError, ThreadBotMismatchError } from '../../runtime/conversation-service.js';
+import {
+  InvalidMessageReplyError,
+  ThreadBotMismatchError,
+  type ConversationService,
+} from '../../runtime/conversation-service.js';
 import { createLogger } from '../../log.js';
 import { parseJsonBody } from '../http.js';
 import { sendMessageSchema } from './schemas.js';
 
 const log = createLogger('thread-uploads');
 
-export function registerThreadUploads(app: Hono, platform: Platform): void {
+export interface ThreadUploadsRouteDeps {
+  readonly store: Pick<DomainStore, 'getBot' | 'listBots'>;
+  finalizeUserMessageCards(conversationId: string, submissionId: string): Promise<number>;
+  sendUserMessage: ConversationService['sendUserMessage'];
+}
+
+export function registerThreadUploads(app: Hono, platform: ThreadUploadsRouteDeps): void {
   /** A saved paste or attachment. Names are basenames; the directory is the bot's uploads folder. */
   app.get('/api/bots/:id/uploads/:name', async (c) => {
     const botId = c.req.param('id');

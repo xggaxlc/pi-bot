@@ -1,13 +1,25 @@
 import type { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { AttachmentError } from '../../media/inbound-attachments.js';
-import type { Platform } from '../../runtime/platform.js';
+import { InvalidMessageReplyError, type ConversationService } from '../../runtime/conversation-service.js';
 import { NoModelConfiguredError, SubscriptionUnavailableError } from '../../runtime/models.js';
-import { InvalidMessageReplyError } from '../../runtime/conversation-service.js';
+import type { UploadsService } from '../../runtime/uploads-service.js';
 import { parseJsonBody } from '../http.js';
 import { editQueueItemSchema, reinsertQueueItemSchema } from './schemas.js';
 
-export function registerThreadQueue(app: Hono, platform: Platform): void {
+export interface ThreadQueueRouteDeps {
+  abortThread(conversationId: string): Promise<void>;
+  beginEditQueueItem: ConversationService['beginEditQueueItem'];
+  cancelQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
+  clearQueueEditDraft(conversationId: string): Promise<boolean>;
+  deleteAttachment: UploadsService['deleteAttachment'];
+  editQueueItem: ConversationService['editQueueItem'];
+  interruptQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
+  reinsertQueueItem: ConversationService['reinsertQueueItem'];
+  steerQueueItem(conversationId: string, submissionId: string): Promise<boolean>;
+}
+
+export function registerThreadQueue(app: Hono, platform: ThreadQueueRouteDeps): void {
   app.post('/api/threads/:conversationId/abort', async (c) => {
     await platform.abortThread(c.req.param('conversationId'));
     return c.json({ ok: true });

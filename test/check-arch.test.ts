@@ -570,6 +570,22 @@ test('src/routes 不得依赖 src/server → 红', () => {
   assert.match(red.output, /src\/routes 不得依赖 src\/server/);
 });
 
+test('src/routes 不得依赖 src/runtime/platform.ts（value 与 type 均红）', () => {
+  for (const [label, line] of [
+    ['type', "import type { Platform } from '../runtime/platform.js';"],
+    ['value', "import { TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';"],
+  ] as const) {
+    const tree = {
+      ...cleanTree(),
+      'src/runtime/platform.ts': ['export class Platform {}', 'export const TRANSCRIPT_WINDOW_DEFAULT = 200;'],
+      'src/routes/demo.ts': [line, 'export const ok = true;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `routes -> platform (${label}) 必须红：\n${red.output}`);
+    assert.match(red.output, /src\/routes 不得依赖 src\/runtime\/platform\.ts/);
+  }
+});
+
 test('src/contracts 不得引入 node:* / hono / @earendil-works/* 或域实现 → 红', () => {
   const tree1 = {
     ...cleanTree(),
@@ -616,7 +632,7 @@ test('kernel-plugins 不得直接依赖宿主内部实现；允许 pi-bot/kernel
     ['server', '../../src/server.js', { 'src/server.ts': ['export const app = {};'] }],
     ['cli', '../../src/cli/foo.js', { 'src/cli/foo.ts': ['export const foo = 1;'] }],
     ['ops', '../../src/ops/bak.js', { 'src/ops/bak.ts': ['export const bak = 1;'] }],
-    ['web', '../../web/src/util.js', { 'web/src/util.ts': ['export const util = 1;'] }],
+    ['web', '../../' + 'web/src/util.js', { 'web/src/util.ts': ['export const util = 1;'] }],
   ];
   for (const [label, specifier, extra] of forbidden) {
     const tree = {
