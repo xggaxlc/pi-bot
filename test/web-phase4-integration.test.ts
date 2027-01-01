@@ -148,11 +148,12 @@ test('App.tsx 与 ChatArea.tsx 接线完整：Warm Neutral 外壳、CommandPalet
     'App.tsx 根容器应使用 Warm Neutral tokens',
   );
   assert.equal(appSource.includes('bg-white text-zinc-900'), false);
-  assert.match(appSource, /<CommandPalette[\s\S]*open=\{commandPaletteOpen\}/);
-  assert.match(appSource, /const handleOpenCommandPalette = useCallback\(\(\) => setCommandPaletteOpen\(true\), \[\]\);/);
+  const appModalsSource = readWebSource('app/useAppModals.ts');
+  assert.match(appSource, /<CommandPalette[\s\S]*open=\{modals\.commandPaletteOpen\}/);
+  assert.match(appModalsSource, /const handleOpenCommandPalette = useCallback\(\(\) => setCommandPaletteOpen\(true\), \[\]\);/);
   assert.match(appSource, /const handleOpenSettings = useCallback\(\(tab\?: SettingsTab\) => \{\s*setSettingsTab\(tab \?\? 'general'\);\s*\}, \[\]\);/);
-  assert.match(appSource, /<Sidebar[\s\S]*onOpenCommandPalette=\{handleOpenCommandPalette\}/);
-  assert.match(appSource, /<ChatArea[\s\S]*onOpenCommandPalette=\{handleOpenCommandPalette\}/);
+  assert.match(appSource, /<Sidebar[\s\S]*onOpenCommandPalette=\{modals\.handleOpenCommandPalette\}/);
+  assert.match(appSource, /<ChatArea[\s\S]*onOpenCommandPalette=\{modals\.handleOpenCommandPalette\}/);
   assert.match(appSource, /<ChatArea[\s\S]*onOpenSettings=\{handleOpenSettings\}/);
 
   const chatAreaSource = readWebSource('features/chat/ChatArea.tsx');

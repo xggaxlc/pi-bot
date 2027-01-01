@@ -1,29 +1,19 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { X } from 'lucide-react';
 import { McpElicitationModal } from '../components/McpElicitationModal';
 import { SwarmOverlay } from '../features/swarm/SwarmOverlay';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { X } from 'lucide-react';
 import { Sidebar } from '../features/sidebar/Sidebar';
-import {
-  findNextAttentionBot,
-  pruneRecentVisits,
-  readRecentVisits,
-  readSidebarViewMode,
-  recordRecentVisit,
-  writeSidebarViewMode,
-  type SidebarViewMode,
-} from '../features/sidebar/sidebarActivity';
+import { findNextAttentionBot } from '../features/sidebar/sidebarActivity';
 import { countPendingApprovals } from '../features/sidebar/sidebarHelpers';
+import { useSidebarShellState } from '../features/sidebar/useSidebarShellState';
 import { ChatArea } from '../features/chat/ChatArea';
 import { CommandPalette } from '../shell/CommandPalette';
 import { stoppableCount } from '../lib/stoppableCount';
 import { TooltipProvider } from '../components/Tooltip';
-import { ModalSkeleton } from '../ui/ModalSkeleton';
-import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PasswordLoginScreen } from '../features/auth/PasswordLoginScreen';
 import {
   copyProjectLink,
   fetchEditorTarget,
-  getBotThreadId,
   openEditorUri,
   resolveProjectOpenMode,
   vscodeOpenFailureText,
@@ -32,20 +22,13 @@ import {
 } from '../lib/api';
 import { useAuthState } from '../lib/auth';
 import { toggleRightPanelOpenShared, useRightPanelOpen } from '../features/chat/area/useInspectorPanel';
-import { usePresence, usePresenceValue } from '../lib/usePresence';
+import { usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
 import { useI18n } from '../lib/i18n';
 import { markBotsRead, store } from '../store/state';
 import { useSlice } from '../store/useStore';
 import type { SettingsTab } from '../store/route';
-import type { BotConfig } from '../types';
-import {
-  setActiveBotId,
-  setFocusSchedulesSeq,
-  setMobileMenuOpen,
-  setSettingsOpen,
-  setSettingsTab,
-} from './appStore';
+import { setActiveBotId, setFocusSchedulesSeq, setMobileMenuOpen, setSettingsTab } from './appStore';
 import { useAppBootstrap } from './useAppBootstrap';
 import { useConversationLoader } from './useConversationLoader';
 import { useUnreadAndTasks } from './useUnreadAndTasks';
@@ -53,28 +36,13 @@ import { useAppEvents } from './useAppEvents';
 import { useThreadActions } from './useThreadActions';
 import { useBotActions } from './useBotActions';
 import { useScheduleActions } from './useScheduleActions';
+import { useAppModals } from './useAppModals';
+import { AppModalsHost } from './AppModalsHost';
 import { BootstrapErrorScreen, BootstrapLoadingScreen } from './AppScreens';
 import { AppActionNotice } from './AppActionNotice';
 import { useBootSplashGate } from './bootSplash';
 import { useAppChromeSlices, useAppSessionSlices } from './useAppSlices';
 import { KernelPluginStaleHostNotice, ListSlot, useKernelPluginClients } from '../plugins';
-
-/*
- * 拆包：重的弹窗按需加载（W-b，07-web-perf F3）。
- * 1. `React.lazy` 只在第一次真正渲染时才去下载 chunk，所以每个懒弹窗都在 `open` 时才挂载。
- * 2. 每次挂载都包一层 `<Suspense fallback={<ModalSkeleton ... />}>`。
- * 3. 骨架外面再包一层 `<ErrorBoundary>`（D221）：chunk 404 / 断网时 `import()` 的 rejection 会从
- *    `React.lazy` 里抛出来，**没有边界就一路冒到根、整页白**。边界只管这一个挂载点，失败时只把这块
- *    换成可读的错误卡片，页面其余部分照常可用。
- */
-const SettingsModal = lazy(() => import('../features/settings/SettingsModal').then((m) => ({ default: m.SettingsModal })));
-const EditBotModal = lazy(() => import('../components/EditBotModal').then((m) => ({ default: m.EditBotModal })));
-const CreateBotModal = lazy(() => import('../components/CreateBotModal').then((m) => ({ default: m.CreateBotModal })));
-const CloneBotModal = lazy(() => import('../components/CloneBotModal').then((m) => ({ default: m.CloneBotModal })));
-const GroupNameModal = lazy(() => import('../components/GroupNameModal').then((m) => ({ default: m.GroupNameModal })));
-const MemoryManagerModal = lazy(() =>
-  import('../features/dialogs/MemoryManagerModal').then((m) => ({ default: m.MemoryManagerModal })),
-);
 
 export default function App(): React.ReactElement {
   const bots = useSlice((state) => state.session.bots);
@@ -94,100 +62,33 @@ export default function App(): React.ReactElement {
   const { t } = useI18n();
   useHashRoute();
 
-  const [editingBotState, setEditingBot] = useState<BotConfig | null>(null);
-  const editingBotPresence = usePresenceValue(editingBotState, 160);
-  const editingBot = editingBotPresence.value;
-  const [memoryModalTargetState, setMemoryModalTarget] = useState<{ bot: BotConfig; conversationId: string } | null>(null);
-  const memoryModalPresence = usePresenceValue(memoryModalTargetState, 160);
-  const memoryModalTarget = memoryModalPresence.value;
-  const [memoryRefreshSeq, setMemoryRefreshSeq] = useState(0);
-  const [createBotRequested, setCreateBotOpen] = useState(false);
-  const createBotPresence = usePresence(createBotRequested, 160);
-  const createBotOpen = createBotPresence.present;
-  const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
-  const [createGroupRequested, setCreateGroupOpen] = useState(false);
-  const createGroupPresence = usePresence(createGroupRequested, 160);
-  const createGroupOpen = createGroupPresence.present;
-  const [cloningBotState, setCloningBot] = useState<BotConfig | null>(null);
-  const cloningBotPresence = usePresenceValue(cloningBotState, 160);
-  const cloningBot = cloningBotPresence.value;
-  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
-  /**
-   * 命令面板「在 VS Code 中打开当前工作区」的结果提示（仓库里没有全局 toast 基础设施，这里用底部一条，不进布局）：
-   * `error` 红条 `role="alert"` 留 6s（6s 自动消失，可手动关）；`info` 中性色 `role="status"` 留 1.5s ——
-   * **不弹浏览器原生弹窗**，也不改顶栏布局。文案里的目录来源与工作台「工作区」区同源（`lib/api/editor.ts`）。
-   */
+  const botIds = useMemo(() => bots.map((b) => b.id), [bots]);
+  const sidebarShell = useSidebarShellState(botIds);
+  const { handleRecordRecentVisit } = sidebarShell;
+  const rightPanelOpen = useRightPanelOpen();
   const [vscodeOpenNoticeState, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
   const vscodeOpenNoticePresence = usePresenceValue(vscodeOpenNoticeState, 130);
   const vscodeOpenNotice = vscodeOpenNoticePresence.value;
-  const [newTopicSeq, setNewTopicSeq] = useState(0);
-  const [stopAllSeq, setStopAllSeq] = useState(0);
-  const [sidebarDesktopCollapsed, setSidebarDesktopCollapsed] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      return window.localStorage.getItem('pibot:sidebar-collapsed') === '1';
-    } catch {
-      return false;
-    }
-  });
-  const [sidebarViewMode, setSidebarViewMode] = useState<SidebarViewMode>(() =>
-    typeof window !== 'undefined' ? readSidebarViewMode() : 'all',
-  );
-  const [recentVisits, setRecentVisits] = useState<Record<string, number>>(() =>
-    typeof window !== 'undefined' ? readRecentVisits() : {},
-  );
-  const rightPanelOpen = useRightPanelOpen();
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
-    typeof window !== 'undefined' ? window.innerWidth < 768 : false,
-  );
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const syncViewport = () => setIsMobileViewport(window.innerWidth < 768);
-    syncViewport();
-    window.addEventListener('resize', syncViewport);
-    return () => window.removeEventListener('resize', syncViewport);
-  }, []);
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;
+  const activeConversationId = conversationId || liveConversationId || entries[0]?.conversationId || '';
   const auth = useAuthState();
 
+  const modals = useAppModals({ activeBotId, activeConversationId, conversationId });
+
   const { loadConversation, handleRetryTranscript, sseLiveRef, transcriptSeqRef } = useConversationLoader({
-    activeBotId,
-    conversationId,
-    entries,
-    transcriptTruncated,
-    entriesCursor,
-    topicSeq,
-    authRequired: auth.required,
+    activeBotId, conversationId, entries, transcriptTruncated, entriesCursor, topicSeq, authRequired: auth.required,
   });
 
   const {
-    loadBootstrap,
-    loadBootstrapRef,
-    loadTasksAndApprovals,
-    loadTopics,
-    loadMoreTopics,
-    searchTopics,
-    ensureTopicsLoaded,
-    refreshTopicsIfLoaded,
-    topicsLoaded,
-    bootstrapping,
-    bootstrapError,
+    loadBootstrap, loadBootstrapRef, loadTasksAndApprovals, loadTopics, loadMoreTopics,
+    searchTopics, ensureTopicsLoaded, refreshTopicsIfLoaded, topicsLoaded, bootstrapping, bootstrapError,
   } = useAppBootstrap(conversationId);
-  // Pre-fetch client plugins in parallel with /api/bootstrap once authenticated (never waits for bootstrap roundtrip).
   useKernelPluginClients({ enabled: !auth.required });
   useBootSplashGate({ bootstrapping, authRequired: auth.required, bootstrapError, hasBots: bots.length > 0 });
   const { refreshUnread, unreadHydrated, runningBotIds, activeShowThinking, activeShowTools } = useUnreadAndTasks({
-    activeBot,
-    globalSettingsValues,
-    tasks,
-    schedules,
+    activeBot, globalSettingsValues, tasks, schedules,
   });
-
-  const handleRecordRecentVisit = useCallback((botId: string) => {
-    setRecentVisits((prev) => recordRecentVisit(botId, Date.now(), prev));
-  }, []);
 
   const handleSelectBot = useCallback((botId: string) => {
     handleRecordRecentVisit(botId);
@@ -207,12 +108,6 @@ export default function App(): React.ReactElement {
     onSelectBot: handleSelectBot,
   });
 
-  useEffect(() => {
-    if (bots.length === 0) return;
-    setRecentVisits((prev) => pruneRecentVisits(bots.map((b) => b.id), prev));
-  }, [bots]);
-
-  const handleCreatedFromTemplate = useCallback(() => setCreateBotTemplateId(null), []);
   const handleCloseMobile = useCallback(() => setMobileMenuOpen(false), []);
   const handleOpenMobileMenu = useCallback(() => setMobileMenuOpen(true), []);
   const handleOpenSchedulesForBot = useCallback((botId: string) => {
@@ -224,45 +119,15 @@ export default function App(): React.ReactElement {
     setSettingsTab(tab ?? 'general');
   }, []);
   const handleOpenProviders = useCallback(() => setSettingsTab('providers'), []);
-  const handleOpenCommandPalette = useCallback(() => setCommandPaletteOpen(true), []);
-  const handleToggleDesktopSidebar = useCallback(() => {
-    setSidebarDesktopCollapsed((prev) => {
-      const next = !prev;
-      if (typeof window !== 'undefined') {
-        try {
-          window.localStorage.setItem('pibot:sidebar-collapsed', next ? '1' : '0');
-        } catch {
-          // Ignore storage errors
-        }
-      }
-      return next;
-    });
-  }, []);
-  const handleToggleSidebar = useCallback(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      setMobileMenuOpen(!store.get().ui.mobileMenuOpen);
-      return;
-    }
-    handleToggleDesktopSidebar();
-  }, [handleToggleDesktopSidebar]);
-  const handleToggleInspector = useCallback(() => {
-    toggleRightPanelOpenShared();
-  }, []);
-  const handleCreateBotOpen = useCallback(() => setCreateBotOpen(true), []);
-  const handleCreateGroupOpen = useCallback(() => setCreateGroupOpen(true), []);
-  const handleEditBot = useCallback((bot: BotConfig) => setEditingBot(bot), []);
-  const handleCloneBot = useCallback((bot: BotConfig) => setCloningBot(bot), []);
-  const handleReloadTopics = useCallback(() => {
-    void loadTopics();
-  }, [loadTopics]);
-  const handleLoadMoreTopics = useCallback(() => {
-    void loadMoreTopics();
-  }, [loadMoreTopics]);
+  const handleToggleInspector = useCallback(() => toggleRightPanelOpenShared(), []);
+  const handleReloadTopics = useCallback(() => { void loadTopics(); }, [loadTopics]);
+  const handleLoadMoreTopics = useCallback(() => { void loadMoreTopics(); }, [loadMoreTopics]);
+  const handleNoopOpenTopic = useCallback(() => {}, []);
+  const handleOpenTopics = useCallback(() => { ensureTopicsLoaded(); }, [ensureTopicsLoaded]);
+  const handleMarkAllRead = useCallback((ids: string[]) => markBotsRead(ids), []);
 
   /**
-   * 命令面板「在 VS Code 中打开当前工作区」：与工作台「工作区」区共用同一个接口（`GET /api/editor/target`），
-   * 拿到 `vscodeUri` 后直接交给浏览器（`window.location.href`，不开新标签）。
-   * 失败走底部那条 `role="alert"`，不弹浏览器原生弹窗。
+   * 命令面板「在 VS Code 中打开当前工作区」：与工作台「工作区」区共用 `GET /api/editor/target`。
    */
   const handleOpenInVscode = useCallback(() => {
     const current = store.get();
@@ -270,44 +135,30 @@ export default function App(): React.ReactElement {
     if (!botId) return;
     void fetchEditorTarget({ botId, conversationId: current.threads.conversationId })
       .then((target) => {
-        // 手机 / 触摸屏 / 窄屏：`vscode://` 打不开，改复制链接（与工作台「工作区」区同一个判定）。
         const width = typeof window !== 'undefined' ? window.innerWidth : undefined;
-        const touch =
-          typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
+        const touch = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true;
         if (resolveProjectOpenMode({ touch, width }) === 'copy') {
           return copyProjectLink(target.vscodeUri).then((ok) => {
-            setVscodeOpenNotice({
-              tone: ok ? 'info' : 'error',
-              text: ok ? t('app.vscode.copiedLink') : t('app.vscode.copyFailed'),
-            });
+            setVscodeOpenNotice({ tone: ok ? 'info' : 'error', text: ok ? t('app.vscode.copiedLink') : t('app.vscode.copyFailed') });
           });
         }
-        // 跳转成功才说「已打开」：协议不对（`openEditorUri` 的 scheme 守门）就不报好。
         const opened = openEditorUri(target.vscodeUri);
         setVscodeOpenNotice({
           tone: opened ? 'info' : 'error',
-          text: opened
-            ? vscodeOpenSuccessText(target.pathSource)
-            : t('app.vscode.blockedProtocol'),
+          text: opened ? vscodeOpenSuccessText(target.pathSource) : t('app.vscode.blockedProtocol'),
         });
         return undefined;
       })
       .catch((error: unknown) => {
-        // 404 与工作台空态说同一句话（判定与文案都在 `classifyProjectLoadError`）。
         setVscodeOpenNotice({ tone: 'error', text: vscodeOpenFailureText(error) });
       });
   }, []);
 
-  // 底部提示自灭：失败 6s（够看清原因），成功 1.5s（只是确认一下）。用户可以提前关。
   useEffect(() => {
     if (!vscodeOpenNotice) return undefined;
     const timer = setTimeout(() => setVscodeOpenNotice(null), VSCODE_OPEN_NOTICE_MS[vscodeOpenNotice.tone]);
     return () => clearTimeout(timer);
   }, [vscodeOpenNotice]);
-  const handleNoopOpenTopic = useCallback(() => {}, []);
-  const handleOpenTopics = useCallback(() => {
-    ensureTopicsLoaded();
-  }, [ensureTopicsLoaded]);
 
   const topicsPanel = useMemo(
     () => ({
@@ -316,7 +167,6 @@ export default function App(): React.ReactElement {
       loading: topicsLoading,
       loaded: topicsLoaded,
       error: topicsError,
-      // 角标用服务端扫到的真实总数；`hasMore` 只看游标，不再拿本地条数猜还有没有下一页。
       total: topicsTotal,
       hasMore: topicsCursor !== null,
       loadingMore: topicsLoadingMore,
@@ -328,39 +178,11 @@ export default function App(): React.ReactElement {
       onOpenTopic: handleNoopOpenTopic,
     }),
     [
-      topics,
-      topicsTruncated,
-      topicsLoading,
-      topicsLoaded,
-      topicsError,
-      topicsTotal,
-      topicsCursor,
-      topicsLoadingMore,
-      topicsQuery,
-      handleOpenTopics,
-      handleReloadTopics,
-      handleLoadMoreTopics,
-      searchTopics,
-      handleNoopOpenTopic,
+      topics, topicsTruncated, topicsLoading, topicsLoaded, topicsError, topicsTotal,
+      topicsCursor, topicsLoadingMore, topicsQuery, handleOpenTopics, handleReloadTopics,
+      handleLoadMoreTopics, searchTopics, handleNoopOpenTopic,
     ],
   );
-
-  const handleChangeSidebarViewMode = useCallback((mode: SidebarViewMode) => {
-    setSidebarViewMode(mode);
-    writeSidebarViewMode(mode);
-  }, []);
-
-  const handleToggleSidebarViewMode = useCallback(() => {
-    setSidebarViewMode((prev) => {
-      const next: SidebarViewMode = prev === 'activity' ? 'all' : 'activity';
-      writeSidebarViewMode(next);
-      return next;
-    });
-  }, []);
-
-  const handleMarkAllRead = useCallback((botIds: string[]) => {
-    markBotsRead(botIds);
-  }, []);
 
   const threadActions = useThreadActions({ activeBotId, conversationId, loadTopics: refreshTopicsIfLoaded });
   const handleSendMessageWithVisit = useCallback(
@@ -370,45 +192,27 @@ export default function App(): React.ReactElement {
     },
     [activeBotId, handleRecordRecentVisit, threadActions.handleSendMessage],
   );
+
   const nextAttentionBot = useMemo(() => {
     const found = findNextAttentionBot({
-      bots,
-      activeBotId,
-      botStatuses,
-      unreadByBot,
-      unreadRows,
+      bots, activeBotId, botStatuses, unreadByBot, unreadRows,
       pendingApprovalsByBotId: countPendingApprovals(approvals),
     });
     return found ? { id: found.id, name: found.name } : null;
   }, [bots, activeBotId, botStatuses, unreadByBot, unreadRows, approvals]);
+
   const handleJumpToNextAttention = useCallback(() => {
     if (!nextAttentionBot) return;
     handleRecordRecentVisit(nextAttentionBot.id);
     setActiveBotId(nextAttentionBot.id);
     setMobileMenuOpen(false);
   }, [nextAttentionBot, handleRecordRecentVisit]);
-  const botActions = useBotActions({
-    loadBootstrap,
-    onCreatedFromTemplate: handleCreatedFromTemplate,
-  });
+
+  const botActions = useBotActions({ loadBootstrap, onCreatedFromTemplate: modals.handleCreatedFromTemplate });
   const scheduleActions = useScheduleActions();
 
-  const activeConversationId = conversationId || liveConversationId || entries[0]?.conversationId || '';
-  const handleOpenBotMemory = useCallback(
-    async (bot: BotConfig) => {
-      const currentCid = bot.id === activeBotId ? activeConversationId || conversationId : '';
-      const resolvedCid = currentCid || (await getBotThreadId(bot.id)).conversationId;
-      setMemoryModalTarget({ bot, conversationId: resolvedCid });
-    },
-    [activeBotId, activeConversationId, conversationId],
-  );
   const activeStoppableCount = activeBot
-    ? stoppableCount({
-        botId: activeBot.id,
-        conversationId: activeConversationId,
-        tasks,
-        turn: isLiveRunning,
-      })
+    ? stoppableCount({ botId: activeBot.id, conversationId: activeConversationId, tasks, turn: isLiveRunning })
     : 0;
 
   if (auth.required) {
@@ -419,18 +223,12 @@ export default function App(): React.ReactElement {
           await loadTasksAndApprovals();
           await refreshUnread();
           const currentBotId = store.get().session.activeBotId;
-          if (currentBotId) {
-            await loadConversation(currentBotId);
-          }
+          if (currentBotId) await loadConversation(currentBotId);
         }}
       />
     );
   }
-
-  if (bootstrapping) {
-    return <BootstrapLoadingScreen />;
-  }
-
+  if (bootstrapping) return <BootstrapLoadingScreen />;
   if (bootstrapError && bots.length === 0) {
     return <BootstrapErrorScreen error={bootstrapError} onRetry={() => void loadBootstrap()} />;
   }
@@ -451,27 +249,27 @@ export default function App(): React.ReactElement {
           isLiveRunning={isLiveRunning}
           unreadByBot={unreadByBot}
           unreadRows={unreadRows}
-          viewMode={sidebarViewMode}
-          onChangeViewMode={handleChangeSidebarViewMode}
-          recentVisits={recentVisits}
+          viewMode={sidebarShell.sidebarViewMode}
+          onChangeViewMode={sidebarShell.handleChangeSidebarViewMode}
+          recentVisits={sidebarShell.recentVisits}
           onMarkAllRead={handleMarkAllRead}
           approvals={approvals}
           schedules={schedules}
           mobileOpen={mobileMenuOpen}
           onCloseMobile={handleCloseMobile}
-          desktopCollapsed={sidebarDesktopCollapsed}
-          onToggleDesktopCollapse={handleToggleDesktopSidebar}
+          desktopCollapsed={sidebarShell.sidebarDesktopCollapsed}
+          onToggleDesktopCollapse={sidebarShell.handleToggleDesktopSidebar}
           onSelectBot={handleSelectBot}
           onOpenSchedulesForBot={handleOpenSchedulesForBot}
           onOpenSettings={handleOpenSettings}
-          onOpenCommandPalette={handleOpenCommandPalette}
-          onCreateBot={handleCreateBotOpen}
-          onCreateGroup={handleCreateGroupOpen}
+          onOpenCommandPalette={modals.handleOpenCommandPalette}
+          onCreateBot={modals.handleCreateBotOpen}
+          onCreateGroup={modals.handleCreateGroupOpen}
           onMoveBot={botActions.handleMoveBot}
           onReorderBots={botActions.handleReorderBots}
           onReorderGroups={botActions.handleReorderGroups}
-          onEditBot={handleEditBot}
-          onCloneBot={handleCloneBot}
+          onEditBot={modals.handleEditBot}
+          onCloneBot={modals.handleCloneBot}
           onDeleteBot={botActions.handleDeleteBot}
           onDeleteGroup={botActions.handleDeleteGroup}
           onRenameGroup={botActions.handleRenameGroup}
@@ -495,8 +293,8 @@ export default function App(): React.ReactElement {
           schedules={schedules}
           defaultTimezone={defaultTimezone}
           focusSchedulesSeq={focusSchedulesSeq}
-          openResetSeq={newTopicSeq}
-          openStopAllSeq={stopAllSeq}
+          openResetSeq={modals.newTopicSeq}
+          openStopAllSeq={modals.stopAllSeq}
           approvals={approvals}
           showThinking={activeShowThinking}
           showTools={activeShowTools}
@@ -523,129 +321,42 @@ export default function App(): React.ReactElement {
           onCancelFollowUp={threadActions.handleCancelFollowUp}
           onOpenProviders={handleOpenProviders}
           onOpenSettings={handleOpenSettings}
-          onOpenCommandPalette={handleOpenCommandPalette}
+          onOpenCommandPalette={modals.handleOpenCommandPalette}
           topicsPanel={topicsPanel}
         />
 
-        {settingsOpen ? (
-          <ErrorBoundary title="dialogs.eb.settings">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.settings')} />}>
-              <SettingsModal
-                open={settingsPresence.visible}
-                onOpenChange={setSettingsOpen}
-                initialTab={settingsPresence.value ?? 'general'}
-                onTabChange={setSettingsTab}
-                activeBot={activeBot}
-                allBots={bots}
-                templates={templates}
-                onTemplatesChanged={loadBootstrap}
-                onProvidersChanged={loadBootstrap}
-                onUseTemplate={(template) => {
-                  setSettingsTab(null);
-                  setCreateBotTemplateId(template.id);
-                  setCreateBotOpen(true);
-                }}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {editingBot ? (
-          <ErrorBoundary title="dialogs.eb.botSettings">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.botSettings')} />}>
-              <EditBotModal
-                bot={editingBot}
-                open={editingBotPresence.visible}
-                onOpenChange={(open) => {
-                  if (!open) setEditingBot(null);
-                }}
-                onSaved={loadBootstrap}
-                onOpenMemory={handleOpenBotMemory}
-                memoryRefreshSeq={memoryRefreshSeq}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {memoryModalTarget ? (
-          <ErrorBoundary title="dialogs.eb.memory">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.memory')} />}>
-              <MemoryManagerModal
-                open={memoryModalPresence.visible}
-                onOpenChange={(open) => {
-                  if (!open) setMemoryModalTarget(null);
-                }}
-                activeBot={memoryModalTarget.bot}
-                conversationId={memoryModalTarget.conversationId}
-                onChanged={() => setMemoryRefreshSeq((n) => n + 1)}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {createBotOpen ? (
-          <ErrorBoundary title="dialogs.eb.createBot">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.createBot')} />}>
-              <CreateBotModal
-                open={createBotPresence.visible}
-                onOpenChange={(next) => {
-                  setCreateBotOpen(next);
-                  if (!next) setCreateBotTemplateId(null);
-                }}
-                groups={groups}
-                templates={templates}
-                acpAgents={acpAgents}
-                initialTemplateId={createBotTemplateId}
-                onCreate={botActions.handleCreateBot}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {createGroupOpen ? (
-          <ErrorBoundary title="dialogs.eb.group">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.group')} />}>
-              <GroupNameModal
-                open={createGroupPresence.visible}
-                onOpenChange={setCreateGroupOpen}
-                mode="create"
-                onSubmit={botActions.handleCreateGroup}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-
-        {cloningBot ? (
-          <ErrorBoundary title="dialogs.eb.clone">
-            <Suspense fallback={<ModalSkeleton label={t('app.loading.clone')} />}>
-              <CloneBotModal
-                open={cloningBotPresence.visible}
-                onOpenChange={(open) => {
-                  if (!open) setCloningBot(null);
-                }}
-                bot={cloningBot}
-                onClone={botActions.handleCloneBot}
-              />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
+        <AppModalsHost
+          modals={modals}
+          settingsOpen={settingsOpen}
+          settingsVisible={settingsPresence.visible}
+          settingsInitialTab={settingsPresence.value ?? 'general'}
+          activeBot={activeBot}
+          bots={bots}
+          groups={groups}
+          templates={templates}
+          acpAgents={acpAgents}
+          onReloadBootstrap={loadBootstrap}
+          onCreateBot={botActions.handleCreateBot}
+          onCreateGroup={botActions.handleCreateGroup}
+          onCloneBot={botActions.handleCloneBot}
+        />
 
         <CommandPalette
-          open={commandPaletteOpen}
-          onOpenChange={setCommandPaletteOpen}
+          open={modals.commandPaletteOpen}
+          onOpenChange={modals.setCommandPaletteOpen}
           bots={bots}
           activeBotId={activeBotId}
           onSelectBot={handleSelectBot}
           onOpenSettings={(tab) => setSettingsTab(tab ?? 'general')}
-          onNewTopic={activeBot ? () => setNewTopicSeq((n) => n + 1) : undefined}
-          onStopAll={activeBot && activeStoppableCount > 0 ? () => setStopAllSeq((n) => n + 1) : undefined}
-          onCreateBot={() => setCreateBotOpen(true)}
-          onCreateGroup={() => setCreateGroupOpen(true)}
+          onNewTopic={activeBot ? () => modals.setNewTopicSeq((n) => n + 1) : undefined}
+          onStopAll={activeBot && activeStoppableCount > 0 ? () => modals.setStopAllSeq((n) => n + 1) : undefined}
+          onCreateBot={() => modals.setCreateBotOpen(true)}
+          onCreateGroup={() => modals.setCreateGroupOpen(true)}
           onOpenInVscode={handleOpenInVscode}
-          onToggleSidebar={handleToggleSidebar}
-          sidebarOpen={isMobileViewport ? mobileMenuOpen : !sidebarDesktopCollapsed}
-          sidebarViewMode={sidebarViewMode}
-          onToggleSidebarViewMode={handleToggleSidebarViewMode}
+          onToggleSidebar={sidebarShell.handleToggleSidebar}
+          sidebarOpen={sidebarShell.isMobileViewport ? mobileMenuOpen : !sidebarShell.sidebarDesktopCollapsed}
+          sidebarViewMode={sidebarShell.sidebarViewMode}
+          onToggleSidebarViewMode={sidebarShell.handleToggleSidebarViewMode}
           nextAttentionBot={nextAttentionBot}
           onJumpToNextAttention={handleJumpToNextAttention}
           onToggleInspector={settingsOpen ? undefined : handleToggleInspector}
