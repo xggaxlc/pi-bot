@@ -82,7 +82,7 @@ export async function freshBotDbSchema(dataDir: string): Promise<{ version: numb
   const { createHash } = await import('node:crypto');
   const path = await import('node:path');
   const { BotDb, BOT_DB_SCHEMA_VERSION } = await import('../../src/db.js');
-  const { bootWorkItems } = await import('../../src/runtime/work-items-boot.js');
+  const { bootWorkItems } = await import('../../src/db/work-items-boot.js');
   const db = new BotDb(path.join(dataDir, 'bot.db'));
   try {
     bootWorkItems(db.db, { dataDir, now: () => 1_700_000_000_000 });

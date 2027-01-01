@@ -450,7 +450,7 @@ test('KernelChannelService wakes, receipts, entry kinds, queue immutability, and
 });
 
 test('ApprovalRequester DB roundtrip, multi-resolver chain, and builtin-fenced capability mapping', async () => {
-  const { bootWorkItems } = await import('../src/runtime/work-items-boot.js');
+  const { bootWorkItems } = await import('../src/db/work-items-boot.js');
   const dbPath = path.join(TEST_DATA, 'approvals-test.db');
   const botDb = new BotDb(dbPath);
   bootWorkItems(botDb.db, { dataDir: TEST_DATA, log: () => {} });

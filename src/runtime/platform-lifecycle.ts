@@ -75,7 +75,7 @@ import type { UploadsService } from './uploads-service.js';
 import type { WorkService } from './work.js';
 import type { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
-import { bootWorkItems } from './work-items-boot.js';
+import { bootWorkItems } from '../db/work-items-boot.js';
 import { migrateLegacyPerfMetricsState, warnLegacyV1Extensions } from './legacy-extensions-migration.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { entryAssistantText } from './session-probe.js';

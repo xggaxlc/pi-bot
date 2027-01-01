@@ -10,7 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 const { migrateBotDb } = await import('../src/db/schema.js');
 const { openDb } = await import('../src/util/db.js');
-const { bootWorkItems } = await import('../src/runtime/work-items-boot.js');
+const { bootWorkItems } = await import('../src/db/work-items-boot.js');
 const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { createReceiptOutbox } = await import('../src/runtime/delivery/receipt-outbox.js');
