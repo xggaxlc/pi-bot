@@ -1,5 +1,5 @@
 /**
- * 图片灯箱手势缩放的数学（`web/src/lib/imageLightboxZoom.ts`）与组件接线。
+ * 图片灯箱手势缩放的数学（`web/src/features/dialogs/lib/imageLightboxZoom.ts`）与组件接线。
  *
  * 坐标系约定：所有 Point 都是相对「视口中心」的偏移（灯箱内容区整屏、图片未缩放时居中于其中）。
  * 这里钉住的核心行为：
@@ -34,7 +34,7 @@ const {
   toggleDoubleTapZoom,
   wheelZoomFactor,
   zoomAround,
-} = await importWeb<typeof import('../web/src/lib/imageLightboxZoom.js')>('lib/imageLightboxZoom');
+} = await importWeb<typeof import('../web/src/features/dialogs/lib/imageLightboxZoom.js')>('features/dialogs/lib/imageLightboxZoom');
 
 const CONTENT = { width: 1000, height: 1000 };
 const VIEWPORT = { width: 800, height: 800 };
@@ -232,8 +232,8 @@ test('normalizeZoom 把非法缩放与越界偏移拉回合法范围', () => {
 
 const lightboxSource = readWebSource('features/dialogs/ImageLightbox.tsx');
 
-test('组件：手势数学走 lib/imageLightboxZoom，手势区 touch-none + select-none 且禁长按菜单', () => {
-  assert.match(lightboxSource, /from '\.\.\/\.\.\/lib\/imageLightboxZoom'/);
+test('组件：手势数学走 features/dialogs/lib/imageLightboxZoom，手势区 touch-none + select-none 且禁长按菜单', () => {
+  assert.match(lightboxSource, /from '\.\/lib\/imageLightboxZoom'/);
   assert.match(lightboxSource, /touch-none/);
   assert.match(lightboxSource, /select-none/);
   assert.match(lightboxSource, /WebkitTouchCallout/);

@@ -24,18 +24,17 @@ process.env.PI_BOT_DATA = envDataDir;
 process.env.PI_BOT_TEST = '1';
 
 const { runUpgrade } = await import('../src/cli/update.js');
-const { writeUpgradeReport } = await import('../src/cli/upgrade-guard.js');
-const { interruptionEvidence, isStaleLock, porcelainEntries, verifyHalfMerge } = await import(
-  '../src/cli/upgrade-interrupt.js'
-);
+const { writeUpgradeReport } = await import('../src/ops/upgrade-guard.js');
+const { interruptionEvidence, isStaleLock, porcelainEntries } = await import('../src/ops/upgrade/interrupt-locks.js');
+const { verifyHalfMerge } = await import('../src/ops/upgrade/interrupt-merge.js');
 const {
   clearUpgradeCheckpoint,
   interruptedDependencyDirs,
   readUpgradeCheckpoint,
   writeUpgradeCheckpoint,
-} = await import('../src/cli/upgrade-checkpoint.js');
-const { recoverInterruptedUpgrade } = await import('../src/cli/update/recovery-guard.js');
-const { execGit: realExecGit } = await import('../src/cli/update-git.js');
+} = await import('../src/ops/upgrade/checkpoint.js');
+const { recoverInterruptedUpgrade } = await import('../src/ops/upgrade/recovery-guard.js');
+const { execGit: realExecGit } = await import('../src/ops/update-git/index.js');
 
 const tempDirs: string[] = [envDataDir];
 after(() => {

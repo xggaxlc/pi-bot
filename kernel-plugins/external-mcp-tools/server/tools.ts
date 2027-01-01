@@ -1,18 +1,7 @@
-import {
-  callPlatformMcpTool,
-  executeRemoteBash,
-  formatEnvListText,
-  getBrowserExtToolDefinitions,
-  getCodingToolDefinitions,
-  listPlatformMcpTools,
-  listSkillsForExternalMcp,
-  readSkillForExternalMcp,
-  runBrowserExtTool,
-  runCodingTool,
-  runLocalBash,
-  type CodingToolName,
-  type Context,
-  type ExternalMcpToolResult,
+import type {
+  CodingToolName,
+  Context,
+  ExternalMcpToolResult,
 } from 'pi-bot/kernel';
 import {
   EXTERNAL_MCP_TOOLS_PLUGIN_ID,
@@ -68,8 +57,9 @@ function buildBrowserScope(clientId: string): string {
 
 export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsStore): Array<() => void> {
   const disposers: Array<() => void> = [];
-  const codingDefs = getCodingToolDefinitions();
-  const browserDefs = new Map(getBrowserExtToolDefinitions(BROWSER_TOOL_NAMES).map((d) => [d.name, d]));
+  const { hostTools } = ctx.externalMcp;
+  const codingDefs = hostTools.getCodingToolDefinitions();
+  const browserDefs = new Map(hostTools.getBrowserExtToolDefinitions(BROWSER_TOOL_NAMES).map((d) => [d.name, d]));
 
   const register = (input: {
     name: string;
@@ -112,6 +102,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
           roots: settings.allowedRoots,
           requireWrite: isWrite,
           defaultToFirstRoot: allowDefault,
+          hostTools,
         });
         if (!auth.ok) {
           return {
@@ -122,7 +113,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
           };
         }
         // Always pass the canonical absolute path so pi-durable/normalizeArgPath cannot re-expand `~` or `@`.
-        const res = await runCodingTool({
+        const res = await hostTools.runCodingTool({
           toolName: name as CodingToolName,
           cwd: auth.rootPath,
           args: { ...args, path: auth.targetPath },
@@ -153,7 +144,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
     execute: async (args) => {
       const settings = store.getSettings();
       const command = typeof args.command === 'string' ? args.command : '';
-      const guard = guardBashCommand({ command, cwd: args.cwd, roots: settings.allowedRoots });
+      const guard = guardBashCommand({ command, cwd: args.cwd, roots: settings.allowedRoots, hostTools });
       if (!guard.ok) {
         return {
           text: guard.message,
@@ -164,7 +155,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
       }
       const reqTimeout = typeof args.timeout === 'number' && Number.isFinite(args.timeout) ? args.timeout : undefined;
       const timeoutSec = Math.min(MAX_BASH_TIMEOUT_SEC, Math.max(1, reqTimeout ?? settings.bashTimeoutSec));
-      const res = await runLocalBash({ cwd: guard.cwd, command, timeoutSec });
+      const res = await hostTools.runLocalBash({ cwd: guard.cwd, command, timeoutSec });
       return {
         ...res,
         auditDecision: 'allow',
@@ -179,7 +170,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
     description: '列出 Pi-Bot 平台已配置的远程 SSH 服务器环境。',
     inputSchema: { type: 'object', properties: {} },
     execute: async () => ({
-      text: formatEnvListText(),
+      text: hostTools.formatEnvListText(),
       auditDecision: 'allow',
       auditDetail: 'op=env_list',
     }),
@@ -203,7 +194,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
       const settings = store.getSettings();
       const reqTimeout = typeof args.timeout === 'number' && Number.isFinite(args.timeout) ? args.timeout : undefined;
       const timeout = Math.min(MAX_BASH_TIMEOUT_SEC, Math.max(1, reqTimeout ?? settings.bashTimeoutSec));
-      const res = await executeRemoteBash({
+      const res = await hostTools.executeRemoteBash({
         services: ctx.pluginServices,
         conversationId: callCtx.sourceId,
         machine,
@@ -250,7 +241,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
             };
           }
         }
-        const res = await runBrowserExtTool({
+        const res = await hostTools.runBrowserExtTool({
           browserExt: ctx.browserExt,
           toolName: name,
           args,
@@ -288,7 +279,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
           auditDetail: `botId=${compactText(botId, 64)} reason=unknown_bot`,
         };
       }
-      const skills = listSkillsForExternalMcp(botId);
+      const skills = hostTools.listSkillsForExternalMcp(botId);
       const auditDetail = `botId=${botId ?? 'shared'}`;
       if (skills.length === 0) return { text: '（没有可用技能）', auditDecision: 'allow', auditDetail };
       return {
@@ -329,7 +320,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
           auditDetail: `skill=${compactText(name, 64)} botId=${compactText(botId, 64)}`,
         };
       }
-      const res = readSkillForExternalMcp(name, botId);
+      const res = hostTools.readSkillForExternalMcp(name, botId);
       return {
         ...res,
         auditDecision: 'allow',
@@ -429,7 +420,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
       },
     },
     execute: async (args) => {
-      const res = await listPlatformMcpTools({
+      const res = await hostTools.listPlatformMcpTools({
         server: typeof args.server === 'string' ? args.server : undefined,
         query: typeof args.query === 'string' ? args.query : undefined,
         includeSchema: args.includeSchema !== false,
@@ -461,7 +452,7 @@ export function registerExternalMcpTools(ctx: Context, store: ExternalMcpToolsSt
         args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
           ? (args.arguments as Record<string, unknown>)
           : {};
-      const res = await callPlatformMcpTool({ server, tool, arguments: callArgs });
+      const res = await hostTools.callPlatformMcpTool({ server, tool, arguments: callArgs });
       // Never record tool arguments in audit.
       return {
         ...res,

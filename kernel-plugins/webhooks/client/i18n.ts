@@ -1,3 +1,5 @@
+import { createPluginI18n } from 'pi-bot/client';
+
 export interface WebhooksCopy {
   tabLabel: string;
   title: string;
@@ -176,8 +178,27 @@ const EN: WebhooksCopy = {
   statusFailed: 'Failed',
 };
 
+const webhooksI18n = createPluginI18n<keyof WebhooksCopy>({
+  'zh-Hans': ZH_HANS,
+  'zh-Hant': ZH_HANT,
+  en: EN,
+});
+const WEBHOOKS_COPY_KEYS = Object.keys(ZH_HANS) as Array<keyof WebhooksCopy>;
+function buildWebhooksCopy(locale: 'zh-Hans' | 'zh-Hant' | 'en'): WebhooksCopy {
+  const out = {} as WebhooksCopy;
+  for (const key of WEBHOOKS_COPY_KEYS) {
+    out[key] = webhooksI18n.t(key, undefined, locale);
+  }
+  return out;
+}
+const WEBHOOKS_COPY_CACHE: Record<'zh-Hans' | 'zh-Hant' | 'en', WebhooksCopy> = {
+  'zh-Hans': buildWebhooksCopy('zh-Hans'),
+  'zh-Hant': buildWebhooksCopy('zh-Hant'),
+  en: buildWebhooksCopy('en'),
+};
+
 export function getWebhooksCopy(locale: string): WebhooksCopy {
-  if (locale === 'en') return EN;
-  if (locale === 'zh-Hant') return ZH_HANT;
-  return ZH_HANS;
+  if (locale === 'en') return WEBHOOKS_COPY_CACHE.en;
+  if (locale === 'zh-Hant') return WEBHOOKS_COPY_CACHE['zh-Hant'];
+  return WEBHOOKS_COPY_CACHE['zh-Hans'];
 }

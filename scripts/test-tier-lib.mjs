@@ -8,11 +8,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isDocFile, selectAffectedTests } from './select-affected-tests.mjs';
+import { isDocFile, listTestFiles, selectAffectedTests, TEST_FILE_RE } from './select-affected-tests.mjs';
 
 const INTEGRATION_PATTERNS = [
-  /['"]\.\.\/src\/server\.js['"]/,
-  /['"]\.\.\/src\/runtime\/platform\.js['"]/,
+  /['"](?:\.\.\/)+src\/server\.js['"]/,
+  /['"](?:\.\.\/)+src\/runtime\/platform\.js['"]/,
   /\bnew\s+Platform\s*\(/,
   /\bcreateServer\s*\(/,
   /\bopenDb\s*\(/,
@@ -30,14 +30,9 @@ export function classifyTestFile(filePath) {
   return 'unit';
 }
 
-/** List top-level test/*.test.ts relative posix paths, sorted. */
+/** List all test/*.test.ts and nested test/<domain>/*.test.ts relative posix paths, sorted. */
 export function listAllTestFiles(rootDir) {
-  const testDir = path.join(rootDir, 'test');
-  return fs
-    .readdirSync(testDir)
-    .filter((name) => name.endsWith('.test.ts') && fs.statSync(path.join(testDir, name)).isFile())
-    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .map((name) => `test/${name}`);
+  return listTestFiles(rootDir);
 }
 
 export function readJsonFile(filePath) {
@@ -51,7 +46,7 @@ function checkSortedUnique(list, label) {
   const seen = new Set();
   for (let i = 0; i < list.length; i += 1) {
     const item = list[i];
-    if (typeof item !== 'string' || !item.startsWith('test/') || !item.endsWith('.test.ts')) {
+    if (typeof item !== 'string' || !TEST_FILE_RE.test(item)) {
       throw new Error(`Tier manifest ${label} has invalid test path: ${String(item)}`);
     }
     if (seen.has(item)) {
@@ -235,13 +230,13 @@ function changedFileDomains(file) {
 
 /** Tags for a slow test file; runtime tag covers non-feishu/non-acp slow tests broadly. */
 export function slowTestDomains(relFile) {
-  const base = relFile.split('/').pop() || relFile;
+  const subPath = relFile.replace(/^test\//, '');
   const tags = new Set();
-  if (/feishu|lark/i.test(base)) tags.add('feishu');
-  if (/acp|codebuddy|codex/i.test(base)) tags.add('acp');
-  if (/queue|composer|receipt|delivery|steering|turn|interjection|immediate-work|subagent|work-wire|card-turn|dialog-batch/i.test(base)) tags.add('queue');
-  if (/upgrade|restart|recovery|transfer|backup|interrupt|trash|cli-update/i.test(base)) tags.add('recovery');
-  if (/db-|sqlite|migration|schema|backup|transfer/i.test(base)) tags.add('db');
+  if (/feishu|lark/i.test(subPath)) tags.add('feishu');
+  if (/acp|codebuddy|codex/i.test(subPath)) tags.add('acp');
+  if (/queue|composer|receipt|delivery|steering|turn|interjection|immediate-work|subagent|work-wire|card-turn|dialog-batch/i.test(subPath)) tags.add('queue');
+  if (/upgrade|restart|recovery|transfer|backup|interrupt|trash|cli-update/i.test(subPath)) tags.add('recovery');
+  if (/(?:^|\/)db(?:\/|-)|sqlite|migration|schema|backup|transfer/i.test(subPath)) tags.add('db');
   if (!tags.has('feishu') && !tags.has('acp')) tags.add('runtime');
   return tags;
 }
@@ -308,7 +303,7 @@ export function selectRelatedSlowTests({ changedFiles, allFiles: _allFiles, fast
 
     if (slowSet.has(file)) selected.add(file);
 
-    if (file.startsWith('test/') && file.endsWith('.test.ts')) {
+    if (TEST_FILE_RE.test(file)) {
       // Directly changed test file: if it is fast, it already runs in the fast suite; if slow, it was added above.
       continue;
     }

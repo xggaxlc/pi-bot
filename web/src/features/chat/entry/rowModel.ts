@@ -12,7 +12,7 @@ import {
   stackScheduledReports,
   type ScheduledReportStack,
   type ScheduledReportStacks,
-} from '../../../lib/scheduled-report-stack';
+} from '../lib/scheduled-report-stack';
 import {
   alignSendFileEntries,
   appendTrailingThinkingToGroup,

@@ -8,8 +8,8 @@ import {
   formatShortChartDay,
   formatUsageTokens,
   niceAxisScale,
-} from '../../lib/usage';
-import type { UsageDayRow, UsagePayload } from '../../lib/usage';
+} from './lib/usage';
+import type { UsageDayRow, UsagePayload } from './lib/usage';
 import { t as translate, useI18n } from '../../lib/i18n';
 
 export type UsageChartMetric = 'tokens' | 'calls' | 'cacheHitRatio';

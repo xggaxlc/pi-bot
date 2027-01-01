@@ -102,7 +102,7 @@ test('#639 `cleanMessageText` 不清洗命令原文（复制值等于徽章 titl
   // 端到端对照：`MessageCopyButton` 点击时对它收到的 text 只做 `cleanMessageText(text, isBot=false)`。
   // 用户消息这一路径必须原样返回，否则上面的断言就测不到真正进剪贴板的内容。
   const { cleanMessageText } = await importWeb<{ cleanMessageText: (text: string, isBot: boolean) => string }>(
-    'lib/messageText',
+    'features/chat/lib/messageText',
   );
   assert.equal(cleanMessageText('/skill:demo summarize notes', false), '/skill:demo summarize notes');
   assert.equal(cleanMessageText('/skill:demo', false), '/skill:demo');

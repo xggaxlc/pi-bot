@@ -39,7 +39,7 @@ const {
 } = await import('../src/domain/acp-config.js');
 const { listAcpAgentsStatus, removeAcpAgent, upsertAcpAgent } = await import('../src/runtime/acp-manager.js');
 const { getAcpAgentConfigRevision, runAcpAgentCommand } = await import('../src/runtime/acp/agent-command-runner.js');
-const { discoverPluginDataTargets } = await import('../src/cli/upgrade-backup.js');
+const { discoverPluginDataTargets } = await import('../src/ops/backup/index.js');
 const { detectHostPlatform } = await import('../kernel-plugins/cc-remote/server/platform.js');
 const { CcRemoteInstaller } = await import('../kernel-plugins/cc-remote/server/installer.js');
 const { CcRemoteService } = await import('../kernel-plugins/cc-remote/server/service.js');

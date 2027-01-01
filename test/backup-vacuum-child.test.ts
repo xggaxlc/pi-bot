@@ -19,7 +19,7 @@ process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { backupDatabases, backupDatabasesSync, verifyBackupFile, vacuumIntoInChild } = await import(
-  '../src/cli/upgrade-guard.js'
+  '../src/ops/upgrade-guard.js'
 );
 
 after(() => fs.rmSync(ROOT, { recursive: true, force: true }));

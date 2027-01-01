@@ -19,7 +19,7 @@ const {
   reconcileMobilePaneAfterLoad,
   resolveInitialMobilePane,
   stepRunSelection,
-} = await importWeb<typeof import('../web/src/lib/scheduleRunsView.js')>('lib/scheduleRunsView');
+} = await importWeb<typeof import('../web/src/features/board/lib/scheduleRunsView.js')>('features/board/lib/scheduleRunsView');
 
 const { ScheduleRunsDialog } = await importWeb<
   typeof import('../web/src/features/board/ScheduleRunsDialog.js')

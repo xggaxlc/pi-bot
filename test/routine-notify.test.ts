@@ -437,7 +437,7 @@ test('8. 三档送达方式：弹窗、设置页、汇报卡片三处文案分�
   assert.match(reportLabels[0]!, /有问题才通知/);
   assert.equal(deliver.reportDeliverLabel(undefined), '');
 
-  const tab = await importWeb<{ scheduleDeliverLabel: (d?: string) => string }>('lib/scheduleTab');
+  const tab = await importWeb<{ scheduleDeliverLabel: (d?: string) => string }>('features/settings/lib/scheduleTab');
   const tabLabels = ['if_needed', 'wake', 'card'].map((d) => tab.scheduleDeliverLabel(d));
   assert.equal(new Set(tabLabels).size, 3, '设置页三档三句');
   assert.match(tabLabels[0]!, /有问题才通知/);

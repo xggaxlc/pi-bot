@@ -27,7 +27,7 @@ const {
   verifyBackupFile,
   verifyBackupInChild,
   writeUpgradeReport,
-} = await import('../src/cli/upgrade-guard.js');
+} = await import('../src/ops/upgrade-guard.js');
 const { main: runCliMain } = await import('../src/cli/index.js');
 const { registerSystemUpgrade } = await import('../src/routes/system-upgrade.js');
 
@@ -939,8 +939,8 @@ test('双目录升级：后台备份校验失败后回滚并把旧版前端同�
 });
 
 test('升级时间轴：根与 web 两次 npm ci 时，第二次未返回前 deps 保持 running（#1231）', async () => {
-  const { createUpgradeTracker } = await import('../src/cli/update/step-log.js');
-  const { runDepsStep } = await import('../src/cli/update/steps-build.js');
+  const { createUpgradeTracker } = await import('../src/ops/upgrade/step-log.js');
+  const { runDepsStep } = await import('../src/ops/upgrade/steps-build.js');
   const { buildUpgradeStepRows } = await importWeb<typeof import('../web/src/features/settings/about/upgradePoll')>(
     'features/settings/about/upgradePoll',
   );
@@ -1029,7 +1029,7 @@ test('升级时间轴：根与 web 两次 npm ci 时，第二次未返回前 dep
 });
 
 test('syncPublicAssets：requireIndex 缺 index 不动目标、无 assets 清旧 assets、悬挂软链跳过（#1230）', async () => {
-  const { syncPublicAssets } = await import('../src/cli/update-runner.js');
+  const { syncPublicAssets } = await import('../src/ops/upgrade/runner.js');
   const targetDir = mkTemp('pi-bot-sync-pub-target-');
   const liveDir = mkTemp('pi-bot-sync-pub-live-');
   fs.mkdirSync(path.join(liveDir, 'public/assets'), { recursive: true });
@@ -1060,8 +1060,8 @@ test('syncPublicAssets：requireIndex 缺 index 不动目标、无 assets 清旧
 });
 
 test('升级时间轴：两次 npm ci 中第二次失败时 deps 立即清除 running 并显示 failed（#1231）', async () => {
-  const { createUpgradeTracker } = await import('../src/cli/update/step-log.js');
-  const { runDepsStep } = await import('../src/cli/update/steps-build.js');
+  const { createUpgradeTracker } = await import('../src/ops/upgrade/step-log.js');
+  const { runDepsStep } = await import('../src/ops/upgrade/steps-build.js');
   const { buildUpgradeStepRows } = await importWeb<typeof import('../web/src/features/settings/about/upgradePoll')>(
     'features/settings/about/upgradePoll',
   );

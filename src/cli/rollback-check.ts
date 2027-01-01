@@ -25,8 +25,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { checkInFlightWork, formatInFlightReport } from './upgrade-guard.js';
-import type { InFlightReport, InFlightWorkItem } from './upgrade-guard.js';
+import { checkInFlightWork, formatInFlightReport } from '../ops/upgrade-guard.js';
+import type { InFlightReport, InFlightWorkItem } from '../ops/upgrade-guard.js';
 import { getRuntimeLock } from './status.js';
 
 /** 退出码。0 = 可以回滚；1 = 有在途工作；2 = 无法确认（缺文件 / 读失败）。 */

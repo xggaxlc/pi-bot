@@ -24,7 +24,7 @@ const { shouldRenderChatEntry } = await importWeb<{
 const { isLegacyTaskReport, legacyTaskRefId } = await importWeb<{
   isLegacyTaskReport: (entry: any) => boolean;
   legacyTaskRefId: (text: string) => string | undefined;
-}>('lib/legacyTaskRef');
+}>('features/chat/lib/legacyTaskRef');
 const { buildWorkCardLayout } = await importWeb<{
   buildWorkCardLayout: (entries: any[], tasks?: any[]) => { cards: Array<{ taskId: string; title: string }> };
 }>('lib/workCard');
@@ -164,7 +164,7 @@ test('正文扫描的规则已经从组件里消失', () => {
   const area = readWebSource('features/chat/ChatArea.tsx');
   assert.equal(area.includes('entry.text.match('), false, 'ChatArea 不再扫正文找任务号');
   const messageList = readWebSource('features/chat/ChatMessageList.tsx');
-  assert.equal(messageList.includes('[任务 #'), false, '表头前缀只留在 lib/legacyTaskRef');
+  assert.equal(messageList.includes('[任务 #'), false, '表头前缀只留在 features/chat/lib/legacyTaskRef');
   assert.equal(
     messageList.includes('来自系统真实用户本人'),
     false,

@@ -13,7 +13,7 @@ import {
   buildRunTranscriptView,
   formatRunClock,
   isLongTriggerPrompt,
-} from '../../lib/scheduleRunsView';
+} from './lib/scheduleRunsView';
 import { describeMessageBody } from '../../lib/taskExecutionView';
 import { AttachmentList } from '../chat/AttachmentList';
 import { MessageRenderer } from '../chat/MessageRenderer';

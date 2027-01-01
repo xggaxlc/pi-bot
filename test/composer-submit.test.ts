@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importWeb } from './helpers/web.js';
 
-const { decideSubmitClear, decideRestore } = await importWeb('lib/composerSubmit');
+const { decideSubmitClear, decideRestore } = await importWeb('features/chat/lib/composerSubmit');
 
 // ------------------------------------------------------------------ decideSubmitClear
 

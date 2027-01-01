@@ -586,6 +586,7 @@ test('分组标题与说明文案：第一组改「通用」保留明暗说明�
   // Verify app-skins registers in extensions group with a custom palette icon (not Puzzle fallback)
   const { createRequire } = await import('node:module');
   const { webRoot } = await import('./helpers/web.js');
+  const { createPluginI18n } = await importWeb<{ createPluginI18n: any }>('plugins/createPluginI18n');
   const reqFromWeb = createRequire(pathMod.join(webRoot, 'package.json'));
   const { Puzzle } = reqFromWeb('lucide-react');
   const { KernelClientBundler } = await import('../src/kernel/host/client-bundler.js');
@@ -605,6 +606,7 @@ test('分组标题与说明文案：第一组改「通用」保留明暗说明�
       ExternalMcpSection: () => null,
       api: async () => ({}),
       useI18n: () => ({ locale: 'zh-Hans', t: (k: string) => k }),
+      createPluginI18n,
       theme: {
         DEFAULT_THEME_PRESET: 'imessage',
         THEME_STORAGE_KEY: 't',

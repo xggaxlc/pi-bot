@@ -12,7 +12,7 @@ import {
   mergeChangelogForDisplay,
   MISSING_CHANGELOG_MESSAGE,
 } from '../src/contracts/changelog.js';
-import { readAllChangelog } from '../src/cli/changelog-notes.js';
+import { readAllChangelog } from '../src/ops/changelog-notes.js';
 import { registerSystemChangelog } from '../src/routes/system-changelog.js';
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
 

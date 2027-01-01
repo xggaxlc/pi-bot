@@ -27,7 +27,7 @@ const SITES: ReadonlyArray<readonly [string, string]> = [
     'src/server/routes.ts',
     "child_process.spawnSync(resolveGitExecutable(), ['rev-parse', '--short', 'HEAD'], {",
   ],
-  ['src/cli/daemon/service.ts', "child_process.spawnSync(cmd, args, { encoding: 'utf8'"],
+  ['src/ops/service-control/service.ts', "child_process.spawnSync(cmd, args, { encoding: 'utf8'"],
   ['src/routes/host-guard.ts', "execFileSync('hostname', [flag], {"],
   ['src/runtime/acp-auth.ts', 'spawn(spec.command, spec.args, {'],
   ['src/runtime/acp/process-pool.ts', 'spawn(spec.command, spec.args, {'],

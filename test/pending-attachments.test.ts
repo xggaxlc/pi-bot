@@ -12,7 +12,7 @@ const {
   removeAttachment,
   takeAttachments,
   writeAttachments,
-} = await importWeb('lib/pendingAttachments');
+} = await importWeb('features/chat/lib/pendingAttachments');
 
 interface Pending {
   id: string;

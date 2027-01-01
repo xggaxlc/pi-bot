@@ -20,8 +20,8 @@ import {
   oauthAuthProviders,
   ProviderAuthAttempt,
   providerAuth,
-} from '../../../lib/providerAuth';
-import type { ProviderAuthMethod, ProviderAuthSnapshot } from '../../../lib/providerAuth';
+} from '../lib/providerAuth';
+import type { ProviderAuthMethod, ProviderAuthSnapshot } from '../lib/providerAuth';
 import {
   ProviderAuthEvent,
   ProviderAuthPrompt,

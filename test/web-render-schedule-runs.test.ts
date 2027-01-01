@@ -17,7 +17,7 @@ const {
   formatRunDuration: (startedAt: number, completedAt: number | null) => string;
   isLongTriggerPrompt: (text: string) => boolean;
   isVisibleRunEntry: (entry: any, options?: { showThinking?: boolean }) => boolean;
-}>('lib/scheduleRunsView');
+}>('features/board/lib/scheduleRunsView');
 
 const { ScheduleRunTranscript, ScheduleRunMessageCard } = await importWeb<{
   ScheduleRunTranscript: any;

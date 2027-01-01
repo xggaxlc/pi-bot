@@ -12,7 +12,7 @@ import type { RoutineCompletion } from './routines/outcome.js';
 import type { FailureReason } from './turn-limit.js';
 import type { WorkKind } from './work-kind.js';
 import type { WorkStatusOutcome, WorkStatusTransition } from './work-status.js';
-import type { WorkItemStatus } from './work-items-map.js';
+import type { WorkItemStatus } from '../db/work-items-map.js';
 
 /** 能进 `report` 的四个终态。`skipped` 不经过状态机（D151 由定时运行直接落列）。 */
 export type WorkTerminalStatus = Extract<WorkItemStatus, 'completed' | 'failed' | 'timeout' | 'cancelled'>;

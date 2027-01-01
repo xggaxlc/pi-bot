@@ -170,6 +170,29 @@ export function createWorkSessionMetaSyncer(deps: {
   };
 }
 
+export function createAcpDeliveryAdapter(conversations: () => ConversationService) {
+  return {
+    workAnswer: (input: Parameters<ConversationService['deliverAcpWorkAnswer']>[0]) =>
+      conversations().deliverAcpWorkAnswer(input),
+    botMessage: (input: Parameters<ConversationService['deliverAcpBotMessage']>[0]) =>
+      conversations().deliverAcpBotMessage(input),
+    receipt: (input: Parameters<ConversationService['deliverAcpReceipt']>[0]) =>
+      conversations().deliverAcpReceipt(input),
+    taskMessage: (input: Parameters<ConversationService['deliverAcpTaskMessage']>[0]) =>
+      conversations().deliverAcpTaskMessage(input),
+    subagentMessage: (input: Parameters<ConversationService['deliverAcpSubagentMessage']>[0]) =>
+      conversations().deliverAcpSubagentMessage(input),
+    routineWake: (input: Parameters<ConversationService['deliverAcpRoutineWake']>[0]) =>
+      conversations().deliverAcpRoutineWake(input),
+    secretAnswer: (input: Parameters<ConversationService['deliverAcpSecretAnswer']>[0]) =>
+      conversations().deliverAcpSecretAnswer(input),
+    followUpWake: (input: Parameters<ConversationService['deliverAcpFollowUpWake']>[0]) =>
+      conversations().deliverAcpFollowUpWake(input),
+    bgJobDone: (input: Parameters<ConversationService['deliverAcpBgJobDone']>[0]) =>
+      conversations().deliverAcpBgJobDone(input),
+  };
+}
+
 export function createAcpWorkerRunner(deps: {
   store: DomainStore;
   refs: PlatformRuntimeRefs;

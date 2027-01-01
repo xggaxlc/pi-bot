@@ -18,7 +18,7 @@ import { h, importWeb, renderUi, webSrcRoot } from './helpers/web.js';
 
 const { SafetyApprovalCard } = await importWeb<{ SafetyApprovalCard: any }>('features/board/SafetyApprovalCard');
 const { StaleWorkNotice } = await importWeb<{ StaleWorkNotice: any }>('features/settings/StaleWorkNotice');
-const { sendErrorMessage } = await importWeb<{ sendErrorMessage: (err: unknown) => string }>('lib/sendError');
+const { sendErrorMessage } = await importWeb<{ sendErrorMessage: (err: unknown) => string }>('features/chat/lib/sendError');
 
 function webSources(dir = webSrcRoot): string[] {
   const out: string[] = [];

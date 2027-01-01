@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { h, importWeb, renderUi, readWebSource } from './helpers/web.js';
 
-const mod = await importWeb('lib/providerAuth');
+const mod = await importWeb('features/settings/lib/providerAuth');
 const ui = await importWeb('features/settings/provider/ProviderAccounts');
 function client(overrides: Record<string, unknown> = {}) {
   const calls: unknown[][] = [];
@@ -178,7 +178,7 @@ test('polling is visible-only and ProvidersTab orders subscriptions -> API key/c
     providersSource.indexOf('<ProviderAccounts') < providersSource.indexOf('<ModelVisibilitySettings'),
     'subscriptions and providers appear before chat model menu visibility settings',
   );
-  assert.doesNotMatch(readWebSource('lib/providerAuth'), /localStorage|sessionStorage|console\./);
+  assert.doesNotMatch(readWebSource('features/settings/lib/providerAuth'), /localStorage|sessionStorage|console\./);
 });
 
 test('HTTP client uses exact routes, JSON api helper and keepalive cancellation', async () => {

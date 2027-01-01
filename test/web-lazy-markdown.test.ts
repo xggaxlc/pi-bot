@@ -2,7 +2,7 @@
  * markdown / 代码高亮按需加载（首屏瘦身）+ 检查器默认收起。
  *
  * 钉住：
- * 1. 重库（`react-markdown` / `remark-gfm` / `react-syntax-highlighter` / `lib/codeLanguages`）只被
+ * 1. 重库（`react-markdown` / `remark-gfm` / `react-syntax-highlighter` / `features/chat/lib/codeLanguages`）只被
  *    `features/chat/markdownRuntimeImpl.ts` 值 import，它又只经 `lib/markdownRuntime.ts` 动态 import —— 否则
  *    `vendor-markdown` / `vendor-highlight` 会被拖回首屏闭包（`web/budget.json` 的首屏预算兜底，这里先在源码层红）。
  * 2. **没有纯文本降级**：库没到时 `MessageRenderer` 按 `React.lazy` 语义挂起，`<Suspense>` 只画占位，正文一个字
@@ -20,7 +20,7 @@ import { h, importWeb, installSsrDialogPortal, react, readWebSource, renderUi, w
 
 installSsrDialogPortal();
 
-const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'remark-cjk-friendly'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*\/?lib\/codeLanguages'|from '\.\/codeLanguages'/];
+const HEAVY = [/from 'react-markdown'/, /from 'remark-gfm'/, /from 'remark-cjk-friendly'/, /from 'react-syntax-highlighter[^']*'/, /from '[./]*(?:features\/chat\/)?lib\/codeLanguages'|from '\.\/codeLanguages'/];
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -37,7 +37,7 @@ test('重库只在 markdownRuntimeImpl 里值 import（type import 不算）', (
     if (relative === path.join('features', 'chat', 'markdownRuntimeImpl.ts')) continue;
     for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
       if (!/^\s*import\s/.test(line) || /^\s*import\s+type\s/.test(line)) continue;
-      if (relative === path.join('lib', 'codeLanguages.ts') && /react-syntax-highlighter/.test(line)) continue;
+      if (relative === path.join('features', 'chat', 'lib', 'codeLanguages.ts') && /react-syntax-highlighter/.test(line)) continue;
       if (HEAVY.some((pattern) => pattern.test(line))) offenders.push(`${relative}: ${line.trim()}`);
     }
   }

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SkillCatalog, SkillEntry } from '../../types';
 import { api } from '../../lib/api';
-import { activeSkillsFromCatalog } from '../../lib/slashCommands';
+import { activeSkillsFromCatalog } from './lib/slashCommands';
 
 const EMPTY_SKILLS: SkillEntry[] = [];
 

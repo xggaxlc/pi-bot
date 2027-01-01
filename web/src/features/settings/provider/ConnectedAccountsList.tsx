@@ -1,7 +1,7 @@
 import React from 'react';
 import { KeyRound, LogOut, RefreshCw, Sparkles } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
-import { subscriptionDisplay, type ProviderAuthMethod } from '../../../lib/providerAuth';
+import { subscriptionDisplay, type ProviderAuthMethod } from '../lib/providerAuth';
 import { providerActionBtn } from './ProviderAuthParts';
 
 export interface DirectAccountState {

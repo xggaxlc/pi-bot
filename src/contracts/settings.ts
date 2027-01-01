@@ -37,6 +37,26 @@ export interface SettingSpec {
   format?: 'timezone' | 'model-list';
 }
 
+/**
+ * Validate an `int` setting value against its spec: integers are accepted when finite and within `min`/`max`
+ * (`outOfRange: 'reject'` rejects out-of-range numbers, otherwise they are clamped; non-integers are rounded
+ * unless `integerOnly` is set). Pure and free of config dependencies, shared by API writes and offline readers.
+ */
+export function coerceIntSettingValue(spec: SettingSpec, raw: unknown): number {
+  const num =
+    typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : Number.NaN;
+  if (!Number.isFinite(num)) throw new Error(`${spec.label}（${spec.key}）需要是整数`);
+  if (spec.integerOnly && !Number.isInteger(num)) {
+    throw new Error(`${spec.label}（${spec.key}）需要是整数：收到 ${num}`);
+  }
+  const min = spec.min ?? Number.NEGATIVE_INFINITY;
+  const max = spec.max ?? Number.POSITIVE_INFINITY;
+  if (spec.outOfRange === 'reject' && (num < min || num > max)) {
+    throw new Error(`${spec.label}（${spec.key}）需要是 ${spec.min ?? ''} 到 ${spec.max ?? ''} 之间的整数：收到 ${num}`);
+  }
+  return Math.min(max, Math.max(min, Math.round(num)));
+}
+
 export interface CompactionPolicy {
   enabled: boolean;
   reserveTokens: number;

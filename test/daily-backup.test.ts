@@ -22,7 +22,7 @@ const { DEFAULT_DAILY_KEEP, MaintenanceService, pruneDailyDir } = await import(
   '../src/runtime/maintenance.js'
 );
 const { backupDatabases, backupStamp, discoverPluginDataTargets, verifyBackupFile } = await import(
-  '../src/cli/upgrade-guard.js'
+  '../src/ops/upgrade-guard.js'
 );
 const { TRASH_RETENTION_DAYS } = await import('../src/domain/trash.js');
 

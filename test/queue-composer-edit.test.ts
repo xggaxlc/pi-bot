@@ -26,8 +26,8 @@ const { app, platform } = await import('../src/server.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { queuedAllAttachments, queuedAttachments } = await import('../src/runtime/live-view.js');
 const { isBlobPreviewUrl, pendingFromExistingAttachment } = await importWeb<
-  typeof import('../web/src/lib/attachmentQueue.js')
->('lib/attachmentQueue');
+  typeof import('../web/src/features/chat/lib/attachmentQueue.js')
+>('features/chat/lib/attachmentQueue');
 const { PendingAttachmentList, buildPendingLightboxImages } = await importWeb<
   typeof import('../web/src/features/chat/PendingAttachmentList.js')
 >('features/chat/PendingAttachmentList');

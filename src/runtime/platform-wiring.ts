@@ -35,6 +35,7 @@ import { WorkService } from './work.js';
 import { WorkDecisions } from './work-decisions.js';
 import { WorkRuntime } from './work-runtime.js';
 import {
+  createAcpDeliveryAdapter,
   createAcpWorkerRunner,
   createSwarmAcpTurnRunner,
   createWorkSessionMetaSyncer,
@@ -133,6 +134,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
   let activityFeed!: ActivityFeed;
   // 先声明后构造（P2）：下面的 `work` 闭包里就用到它，声明留在构造点之前不会造成 TDZ（构造期同步回调也不会炸）。
   let conversations!: ConversationService;
+  const acpDelivery = createAcpDeliveryAdapter(() => conversations);
   let backgroundJobs!: BackgroundJobService;
   const toRunningStopAllBgJob = (job: { id: string; label: string; command: string; envId: string }) => ({
     id: job.id,
@@ -163,10 +165,10 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     interruptQueueItem: (conversationId, submissionId) => conversations.interruptQueueItem(conversationId, submissionId),
     noteActivity: (botIds) => activityFeed.noteActivity(botIds, 'task'),
-    deliverAcpTaskMessage: (input) => conversations.deliverAcpTaskMessage(input),
+    deliverAcpTaskMessage: acpDelivery.taskMessage,
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
-    deliverAcpSubagentMessage: (input) => conversations.deliverAcpSubagentMessage(input),
+    deliverAcpSubagentMessage: acpDelivery.subagentMessage,
     stopBackgroundJobsForConversation: async (conversationId, reason) =>
       (await backgroundJobs.stopForConversation(conversationId, reason)).map(toCancelledStopAllBgJob),
   });
@@ -259,7 +261,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
     whoIs: host.whoIs,
-    deliverAcpWorkAnswer: (input) => conversations.deliverAcpWorkAnswer(input),
+    deliverAcpWorkAnswer: acpDelivery.workAnswer,
     // `swarm:<id>`（自动暂停卡）与 `swcoord:<id>`（协调者决定卡）共用同一 Swarm 状态投影。
     swarmStatusOf: (swarmId) => {
       const s = swarms.getSwarm(swarmId);
@@ -278,7 +280,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     harness: harness,
     withCardHoldDelivery: host.withCardHoldDelivery,
     submitPriorityInput: host.submitPriorityInput,
-    deliverAcpSecretAnswer: (input) => conversations.deliverAcpSecretAnswer(input),
+    deliverAcpSecretAnswer: acpDelivery.secretAnswer,
   });
   followUps = new FollowUpService({
     db: host.db,
@@ -291,7 +293,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       conversations?.noteFollowUpsChanged(payload.conversationId, payload.followUps);
       host.events.publish({ type: 'followup', data: payload });
     },
-    deliverAcpFollowUpWake: (input) => conversations.deliverAcpFollowUpWake(input),
+    deliverAcpFollowUpWake: acpDelivery.followUpWake,
   });
   const runSwarmAcpTurn = createSwarmAcpTurnRunner({
     store: host.store,
@@ -312,7 +314,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ),
     // Swarm 成员中止（暂停 / 收口 / 终止成员 / stop_all）：连队列里尚未开跑的旧唤醒一起清掉，避免中止后又跑残留 wake。
     abortAcpConversation: (conversationId) => conversations.abortAcpIfActive(conversationId, { clearQueue: true }),
-    deliverAcpReceipt: (input) => conversations.deliverAcpReceipt(input),
+    deliverAcpReceipt: acpDelivery.receipt,
     subscribe: host.subscribe,
     releaseApprovals: host.releaseApprovals,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
@@ -342,7 +344,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       conversations?.noteBackgroundJobsChanged(payload.conversationId, payload.jobs);
       host.events.publish({ type: 'bg_job', data: payload });
     },
-    deliverAcpBgJobDone: (input) => conversations.deliverAcpBgJobDone(input),
+    deliverAcpBgJobDone: acpDelivery.bgJobDone,
     // 外部智能体任务重启后没有可接管的进程，只有可能残留的热会话：按行里的 agent/session 驱逐掉。
     // 延迟 import：只有启动对账碰到 acp 行才会拉入整个 ACP 运行时。
     evictAcpSession: async (agentId, sessionId) => {
@@ -371,7 +373,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     releaseApprovals: host.releaseApprovals,
     isInterruptingQueue: (conversationId) => conversations.isInterruptingQueue(conversationId),
     hasActiveAcpRun: (conversationId) => conversations.hasActiveAcpRun(conversationId),
-    deliverAcpBotMessage: (input) => conversations.deliverAcpBotMessage(input),
+    deliverAcpBotMessage: acpDelivery.botMessage,
   });
   const memoryService = new MemoryServiceImpl({
     memory: host.memory,
@@ -413,7 +415,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
       }
     },
     isAcpBot,
-    deliverAcpRoutineWake: (input) => conversations.deliverAcpRoutineWake(input),
+    deliverAcpRoutineWake: acpDelivery.routineWake,
     runAcpWatchCheck: (input) =>
       runAcpWorker({
         conversationId: input.conversationId,
@@ -498,7 +500,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
         signal: input.signal,
         missingConversationLabel: '定时任务工作会话丢失',
       }),
-    deliverAcpReceipt: (input) => conversations.deliverAcpReceipt(input),
+    deliverAcpReceipt: acpDelivery.receipt,
     now: host.workClock,
   });
   const stopAll = new StopAll({

@@ -13,7 +13,7 @@ test('sandboxedIframe enforces CSP, escaping, height clamping, and channel-scope
     buildSandboxedSrcdoc,
     parseIframeMessage,
     SYNCED_THEME_CSS_VARS,
-  } = await importWeb<typeof import('../web/src/lib/sandboxedIframe.js')>('lib/sandboxedIframe');
+  } = await importWeb<typeof import('../web/src/features/chat/lib/sandboxedIframe.js')>('features/chat/lib/sandboxedIframe');
 
   assert.equal(IFRAME_SANDBOX_ATTR, 'allow-scripts allow-forms');
   assert.ok(!IFRAME_SANDBOX_ATTR.includes('allow-same-origin'));
@@ -77,8 +77,8 @@ test('sandboxedIframe enforces CSP, escaping, height clamping, and channel-scope
 });
 
 test('sandboxed srcdoc strips meta refresh, resists CSP injection, and preserves $& sequences', async () => {
-  const { buildSandboxedSrcdoc } = await importWeb<typeof import('../web/src/lib/sandboxedIframe.js')>(
-    'lib/sandboxedIframe',
+  const { buildSandboxedSrcdoc } = await importWeb<typeof import('../web/src/features/chat/lib/sandboxedIframe.js')>(
+    'features/chat/lib/sandboxedIframe',
   );
 
   const variants = [

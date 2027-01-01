@@ -8,8 +8,8 @@ import {
   scheduleNextLabel,
   scheduleStateLabel,
   scheduleToggleLabel,
-} from '../../lib/scheduleTab';
-import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from '../../lib/scheduleTab';
+} from './lib/scheduleTab';
+import type { ScheduleAction, ScheduleRunsEntry, ScheduleTabState } from './lib/scheduleTab';
 import type { BotAvatar, ScheduledTask } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { formatThinkingLabel } from '../../lib/modelThinking';

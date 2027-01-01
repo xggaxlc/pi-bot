@@ -8,7 +8,7 @@ import {
   validatePasswordDraft,
   type PasswordCardMode,
   type PasswordDraft,
-} from '../../lib/passwordSettings';
+} from './lib/passwordSettings';
 import { useI18n } from '../../lib/i18n';
 
 /**

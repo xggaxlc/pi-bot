@@ -33,7 +33,7 @@ const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods, startAcpAuthPollin
 }>('features/settings/AcpAuthModal');
 const { filterSlashMenuItems } = await importWeb<{
   filterSlashMenuItems: (params: any) => any[];
-}>('lib/slashCommands');
+}>('features/chat/lib/slashCommands');
 const { getToolInputSummary } = await importWeb<{
   getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
 }>('lib/toolDisplay');

@@ -4,9 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
 import {
+  listTestFiles,
   MAX_FAST_TESTS,
   REPO_ROOT,
   selectAffectedTests,
+  TEST_FILE_RE,
 } from '../scripts/select-affected-tests.mjs';
 
 const tempDirs: string[] = [];
@@ -330,4 +332,51 @@ test('selectAffectedTests：对真实仓库代表性改动文件跑选择器均�
     assert.ok(sel.tests.length <= MAX_FAST_TESTS);
     for (const t of sel.tests) assert.ok(allTests.has(t), `${sample} 选中了不存在的 ${t}`);
   }
+});
+
+test('selectAffectedTests：支持嵌套 test/<domain>/*.test.ts，跳过 helpers/fixtures 并按 POSIX 排序', () => {
+  const fixture = makeFixtureRepo({
+    'test/root-a.test.ts': "export const a = 1;\n",
+    'test/db/schema-check.test.ts': "import { x } from '../../src/db/table.js';\n",
+    'test/runtime/acp/watchdog.test.ts': "import { shared } from '../../helpers/shared.js';\n",
+    'test/browser-ext/hover.test.ts': "export const h = 1;\n",
+    'test/helpers/helper.test.ts': "import { x } from '../src/db/table.js';\n",
+    'test/fixtures/fixture.test.ts': "import { x } from '../src/db/table.js';\n",
+    'test/__snapshots__/snap.test.ts': "export const s = 1;\n",
+    'test/nested/node_modules/pkg/ignored.test.ts': "export const n = 1;\n",
+    'test/helpers/shared.ts': "export const shared = 1;\n",
+    'test/check-arch.test.ts': "export const arch = 1;\n",
+  });
+
+  assert.deepEqual(listTestFiles(fixture), [
+    'test/browser-ext/hover.test.ts',
+    'test/check-arch.test.ts',
+    'test/db/schema-check.test.ts',
+    'test/root-a.test.ts',
+    'test/runtime/acp/watchdog.test.ts',
+  ]);
+
+  assert.equal(TEST_FILE_RE.test('test/root-a.test.ts'), true);
+  assert.equal(TEST_FILE_RE.test('test/db/schema-check.test.ts'), true);
+  assert.equal(TEST_FILE_RE.test('test/runtime/acp/watchdog.test.ts'), true);
+  assert.equal(TEST_FILE_RE.test('test/helpers/helper.test.ts'), false);
+  assert.equal(TEST_FILE_RE.test('test/fixtures/fixture.test.ts'), false);
+  assert.equal(TEST_FILE_RE.test('test/__snapshots__/snap.test.ts'), false);
+  assert.equal(TEST_FILE_RE.test('test/../root-a.test.ts'), false);
+  assert.equal(TEST_FILE_RE.test('test/db\\schema-check.test.ts'), false);
+
+  const direct = selectAffectedTests(['test/db/schema-check.test.ts'], fixture, { allowFull: false });
+  assert.deepEqual(direct.tests, ['test/db/schema-check.test.ts']);
+
+  const reverseSrc = selectAffectedTests(['src/db/table.ts'], fixture, { allowFull: false });
+  assert.deepEqual(reverseSrc.tests, ['test/db/schema-check.test.ts']);
+
+  const reverseHelper = selectAffectedTests(['test/helpers/shared.ts'], fixture, { allowFull: false });
+  assert.deepEqual(reverseHelper.tests, ['test/runtime/acp/watchdog.test.ts']);
+
+  const browserExt = selectAffectedTests(['tools/browser-extension/sw/nav.js'], fixture, { allowFull: false });
+  assert.deepEqual(browserExt.tests, ['test/browser-ext/hover.test.ts']);
+
+  const archModule = selectAffectedTests(['scripts/arch/aliases.mjs'], fixture, { allowFull: false });
+  assert.deepEqual(archModule.tests, ['test/check-arch.test.ts']);
 });

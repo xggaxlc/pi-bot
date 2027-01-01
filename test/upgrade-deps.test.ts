@@ -12,7 +12,7 @@ import {
   parkNodeModules,
   parkStamp,
   restoreParkedNodeModules,
-} from '../src/cli/upgrade-deps.js';
+} from '../src/ops/upgrade/deps.js';
 
 /**
  * 依赖挪开（`src/cli/upgrade-deps.ts`）的文件系统行为。

@@ -22,7 +22,7 @@ import { importWeb } from './helpers/web.js';
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-elapsed-'));
 process.env.PI_BOT_DATA = scratch;
 
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { applyWorkStatus, createWorkItemEventsSchema } = await import('../src/runtime/work-status.js');
 const { revertContinueRow } = await import('../src/runtime/work-reconcile.js');
 const { readAssignment } = await import('../src/runtime/work-items-read.js');

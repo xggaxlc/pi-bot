@@ -13,8 +13,8 @@ export {
   type CheckUpdateOptions,
   type FetchFailure,
   type UpdateCheckResult,
-} from '../update-git.js';
-export { hasSystemdRun } from '../update-runner.js';
+} from '../../ops/update-git/index.js';
+export { hasSystemdRun } from '../../ops/upgrade/runner.js';
 export {
   DEFAULT_PROBE_TIMEOUT_MS,
   DEFAULT_UPGRADE_HEARTBEAT_MS,
@@ -25,7 +25,7 @@ export {
   resolveProbeTimeoutMs,
   type RunUpgradeOptions,
   type UpgradeResult,
-} from './options.js';
+} from '../../ops/upgrade/options.js';
 export {
   UPGRADE_LOG_FILENAME_RE,
   UPGRADE_LOG_MAX_BYTES,
@@ -34,5 +34,5 @@ export {
   formatLogDuration,
   isValidUpgradeLogName,
   readUpgradeLogTail,
-} from './step-log.js';
+} from '../../ops/upgrade/step-log.js';
 export { runUpgrade } from './run.js';

@@ -5,6 +5,7 @@ import type { PartialLocaleCatalogs, TranslationParams, UiLocale } from './types
 export function interpolate(template: string, params?: TranslationParams): string {
   if (!params) return template;
   return template.replace(/\{(\w+)\}/g, (full, name: string) => {
+    if (!Object.prototype.hasOwnProperty.call(params, name)) return full;
     const value = params[name];
     return value === undefined || value === null ? full : String(value);
   });

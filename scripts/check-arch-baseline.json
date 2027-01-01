@@ -1,9 +1,4 @@
 {
-  "imports": {
-    "src/routes/system-upgrade.ts -> src/cli/update.ts": [
-      "type",
-      "value"
-    ]
-  },
+  "imports": {},
   "fileLines": {}
 }

@@ -257,7 +257,7 @@ export const actions = {
   ui: (recipe: Recipe<UiSlice>) => patch('ui', recipe),
 };
 
-/** 分身轮询器写回（`subagents.byBotId`）。轮询规则仍在 `lib/pollSchedule.ts`，这里只存结果。 */
+/** 分身轮询器写回（`subagents.byBotId`）。轮询规则仍在 `features/inspector/lib/pollSchedule.ts`，这里只存结果。 */
 export function setSubagentRuns(botId: string, runs: SubagentRun[]): void {
   patch('subagents', (slice) =>
     slice.runsByBotId[botId] === runs ? slice : { ...slice, runsByBotId: { ...slice.runsByBotId, [botId]: runs } },

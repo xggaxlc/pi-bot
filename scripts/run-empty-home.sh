@@ -27,8 +27,8 @@ node scripts/check-empty-home-manifest.mjs
 
 files="$(node scripts/check-empty-home-manifest.mjs --print)"
 count="$(printf '%s\n' "$files" | grep -c . || true)"
-total="$(ls test/*.test.ts | wc -l | tr -d ' ')"
+total="$(node --input-type=module -e "import { listTestFiles } from './scripts/select-affected-tests.mjs'; console.log(listTestFiles(process.cwd()).length);")"
 echo "test:empty-home: 跑清单里 $count/$total 个文件（HOME=$HOME）"
 
-# shellcheck disable=SC2086  # 清单里全是 test/*.test.ts，路径不含空白
+# shellcheck disable=SC2086  # 清单内均为测试文件路径且不含空白
 "$tsx_bin" --test --test-concurrency=8 --import ./test/helpers/tmp-cleanup.ts $files

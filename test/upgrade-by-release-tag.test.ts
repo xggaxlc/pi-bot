@@ -11,7 +11,7 @@ import {
   validateUpgradeTarget,
   type RunUpgradeOptions,
 } from '../src/cli/update.js';
-import { detachedUpgradeCliArgs } from '../src/cli/update-runner.js';
+import { detachedUpgradeCliArgs } from '../src/ops/upgrade/runner.js';
 import {
   isStableReleaseTag,
   joinChangelogRange,
@@ -20,7 +20,7 @@ import {
   sortStableReleaseTagsNewestFirst,
   splitChangelogSections,
   versionFromChangelogHeading,
-} from '../src/cli/changelog-notes.js';
+} from '../src/ops/changelog-notes.js';
 import { createUpgradeHandler, parseUpgradeRequestTarget } from '../src/routes/system-upgrade.js';
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi } from './helpers/web.js';
 

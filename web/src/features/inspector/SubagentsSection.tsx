@@ -13,7 +13,7 @@ import {
 import type { BoardTask, BotConfig, ModelInfo, PagedWorkList, SubagentRun } from '../../types';
 import { getAuthState } from '../../lib/auth';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
-import { pageVisible, pollIntervalMs } from '../../lib/pollSchedule';
+import { pageVisible, pollIntervalMs } from './lib/pollSchedule';
 import { fetchSubagentsPage } from '../../lib/subagentsFetch';
 import { setSubagentPageLoadingMore, store, syncSubagentPage } from '../../store/state';
 import { useSlice } from '../../store/useStore';

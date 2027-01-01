@@ -70,7 +70,7 @@ const { ScheduleTableView } = await importWeb<{
 
 const { EMPTY_SCHEDULE_TAB } = await importWeb<{
   EMPTY_SCHEDULE_TAB: any;
-}>('lib/scheduleTab');
+}>('features/settings/lib/scheduleTab');
 
 const { t } = await importWeb<{ t: (key: string, params?: Record<string, unknown>) => string }>('lib/i18n');
 

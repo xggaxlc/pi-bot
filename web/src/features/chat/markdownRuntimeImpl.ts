@@ -15,7 +15,7 @@ import remarkGfm from 'remark-gfm';
 import SyntaxHighlighter from 'react-syntax-highlighter/dist/esm/prism-light';
 // 深路径而不是 `…/styles/prism` 的桶文件：桶里有 40 多个主题，靠 tree-shaking 甩掉它们不如根本不引用。
 import vscDarkPlus from 'react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus';
-import { resolveCodeLanguage } from '../../lib/codeLanguages';
+import { resolveCodeLanguage } from './lib/codeLanguages';
 import type { MarkdownRuntime } from '../../lib/markdownRuntime';
 
 export const markdownRuntime: MarkdownRuntime = {

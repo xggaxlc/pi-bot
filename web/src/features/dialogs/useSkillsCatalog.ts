@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SkillCatalog } from '../../types';
 import { api } from '../../lib/api';
-import { createSkillsCatalogGate, type CatalogLoadMode } from '../../lib/skillsCatalogGate';
+import { createSkillsCatalogGate, type CatalogLoadMode } from './lib/skillsCatalogGate';
 import { t } from '../../lib/i18n';
 
 export interface SkillsCatalogState {

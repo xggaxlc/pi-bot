@@ -67,6 +67,33 @@ const MAX_PLATFORM_MCP_SCHEMA_CHARS = 2400;
 
 export type CodingToolName = 'read' | 'write' | 'edit' | 'list_dir' | 'grep' | 'glob';
 
+/**
+ * Strongly-typed bundle of host-side tool runners and path-guard helpers exposed
+ * to cordis plugins declaring `inject: ['externalMcp']` via `ctx.externalMcp.hostTools`.
+ */
+export interface KernelExternalMcpHostTools {
+  readonly callPlatformMcpTool: typeof callPlatformMcpTool;
+  readonly executeRemoteBash: typeof executeRemoteBash;
+  readonly expandToolPath: typeof expandToolPath;
+  readonly formatEnvListText: typeof formatEnvListText;
+  readonly getBrowserExtToolDefinitions: typeof getBrowserExtToolDefinitions;
+  readonly getCodingToolDefinitions: typeof getCodingToolDefinitions;
+  readonly isPathInside: typeof isPathInside;
+  readonly isProtectedSecretsTarget: typeof isProtectedSecretsTarget;
+  readonly listPlatformMcpTools: typeof listPlatformMcpTools;
+  readonly listSkillsForExternalMcp: typeof listSkillsForExternalMcp;
+  readonly readSkillForExternalMcp: typeof readSkillForExternalMcp;
+  readonly realpathIfExists: typeof realpathIfExists;
+  readonly resolveCanonicalPath: typeof resolveCanonicalPath;
+  readonly resolveCanonicalPathChecked: typeof resolveCanonicalPathChecked;
+  readonly resolveCanonicalToolPath: typeof resolveCanonicalToolPath;
+  readonly runBrowserExtTool: typeof runBrowserExtTool;
+  readonly runCodingTool: typeof runCodingTool;
+  readonly runLocalBash: typeof runLocalBash;
+  readonly samePath: typeof samePath;
+  readonly scanShellPathCandidates: typeof scanShellPathCandidates;
+}
+
 const CODING_TOOL_MAP = {
   read: codingTools.readTool,
   write: codingTools.writeTool,
@@ -449,3 +476,26 @@ export async function callPlatformMcpTool(input: {
     return { text: `MCP tool error: ${message}`, isError: true };
   }
 }
+
+export const externalMcpHostTools: Readonly<KernelExternalMcpHostTools> = Object.freeze({
+  callPlatformMcpTool,
+  executeRemoteBash,
+  expandToolPath,
+  formatEnvListText,
+  getBrowserExtToolDefinitions,
+  getCodingToolDefinitions,
+  isPathInside,
+  isProtectedSecretsTarget,
+  listPlatformMcpTools,
+  listSkillsForExternalMcp,
+  readSkillForExternalMcp,
+  realpathIfExists,
+  resolveCanonicalPath,
+  resolveCanonicalPathChecked,
+  resolveCanonicalToolPath,
+  runBrowserExtTool,
+  runCodingTool,
+  runLocalBash,
+  samePath,
+  scanShellPathCandidates,
+});

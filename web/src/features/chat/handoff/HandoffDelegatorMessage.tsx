@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { BotConfig, ThreadAttachment, ThreadEntry } from '../../../types';
 import { AttachmentList } from '../AttachmentList';
 import { MessageRenderer } from '../MessageRenderer';
-import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../../../lib/specCollapse';
+import { SPEC_COLLAPSED_MAX_PX, specToggleVisible } from '../lib/specCollapse';
 import { formatTime } from './handoffDescribe';
 import type { OpenAttachmentLightbox, OpenLightboxImage } from '../useAttachmentLightbox';
 import { useI18n } from '../../../lib/i18n';

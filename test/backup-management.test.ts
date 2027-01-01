@@ -12,7 +12,14 @@ process.env.PI_BOT_DATA = ROOT;
 process.env.PI_BOT_TEST = '1';
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { DEFAULT_DAILY_BACKUP_KEEP, DEFAULT_UPGRADE_BACKUP_KEEP } = await import('../src/contracts/backup.js');
+const {
+  DEFAULT_DAILY_BACKUP_KEEP,
+  DEFAULT_UPGRADE_BACKUP_KEEP,
+  BACKUP_DAILY_KEEP_SPEC,
+  BACKUP_UPGRADE_KEEP_SPEC,
+} = await import('../src/contracts/backup.js');
+const { coerceIntSettingValue } = await import('../src/contracts/settings.js');
+const { prepareUpgradeBackupGate } = await import('../src/ops/backup/gate.js');
 const { getSpec, readBackupRetentionCounts, writeGlobalSettings, resolveSettings, invalidateSettingsCache } = await import(
   '../src/domain/settings.js'
 );
@@ -31,7 +38,7 @@ const { MaintenanceService } = await import('../src/runtime/maintenance/index.js
 const { runTar } = await import('../src/runtime/maintenance/tar.js');
 const { registerBackups } = await import('../src/routes/backups.js');
 const { registerSettings } = await import('../src/routes/settings.js');
-const { backupDatabases } = await import('../src/cli/upgrade-backup.js');
+const { backupDatabases } = await import('../src/ops/backup/index.js');
 const { PATHS } = await import('../src/config.js');
 
 after(() => fs.rmSync(ROOT, { recursive: true, force: true }));
@@ -163,6 +170,95 @@ test('保留份数设置：默认 3 / 1，只凭 dataDir 读取，非法值回�
     assert.equal(got.upgradeKeep, 1, `upgrade 非法值 ${JSON.stringify(u)} 应回落 1`);
     assert.equal(got.warnings.length, 2, '两个非法值都应产生告警');
   }
+});
+
+test('升级空间门保留份数：与 SETTINGS spec 同一规则，且恢复 backup.dailyKeep 非法值的升级日志告警', async () => {
+  // SETTINGS 注册项与共享 spec 是同一个对象，杜绝 default/min/integerOnly 规则漂移。
+  assert.equal(getSpec('backup.dailyKeep'), BACKUP_DAILY_KEEP_SPEC);
+  assert.equal(getSpec('backup.upgradeKeep'), BACKUP_UPGRADE_KEEP_SPEC);
+
+  const dir = makeDir('gate-retention-shared');
+  const filePath = path.join(dir, 'settings.yaml');
+  const plentifulSpace = () => ({ bavail: 10_000, bsize: GB });
+  const gateWarnings = (logLines: string[]) =>
+    logLines.filter((line) => line.includes('保留份数设置告警'));
+
+  // 专项钉住本次回归：dailyKeep 非法、upgradeKeep 合法时，升级日志必须带 dailyKeep 告警，keep 仍取 upgradeKeep。
+  writeYaml(filePath, { keys: { 'backup.dailyKeep': 0, 'backup.upgradeKeep': 2 } });
+  const dailyBad = await prepareUpgradeBackupGate({ dataDir: dir, targets: ['bot.db'], statfs: plentifulSpace });
+  assert.equal(dailyBad.ok, true);
+  assert.equal(dailyBad.keep, 2);
+  assert.deepEqual(gateWarnings(dailyBad.logLines), [
+    '[backup] 保留份数设置告警：设置项 backup.dailyKeep 的值 0 不合法（需为 ≥ 1 的整数），已回落默认值 3',
+  ]);
+  assert.deepEqual(readBackupRetentionCounts(dir), {
+    dailyKeep: 3,
+    upgradeKeep: 2,
+    warnings: ['设置项 backup.dailyKeep 的值 0 不合法（需为 ≥ 1 的整数），已回落默认值 3'],
+  });
+
+  // 全矩阵对照 SETTINGS spec 驱动的 coerceIntSettingValue：合法、越界、非整数、字符串数字、类型错误、缺省。
+  const samples: unknown[] = [1, 4, '5', ' 7 ', 0, -2, 1.5, '0', 'abc', '', true, false, {}, [], null, undefined];
+  const expectedFromSpec = (spec: typeof BACKUP_UPGRADE_KEEP_SPEC, raw: unknown) => {
+    if (raw === undefined || raw === null) return { value: Number(spec.default), warning: null as string | null };
+    try {
+      return { value: coerceIntSettingValue(spec, raw), warning: null as string | null };
+    } catch {
+      return {
+        value: Number(spec.default),
+        warning: `设置项 ${spec.key} 的值 ${JSON.stringify(raw)} 不合法（需为 ≥ ${spec.min} 的整数），已回落默认值 ${Number(spec.default)}`,
+      };
+    }
+  };
+
+  for (const d of samples) {
+    for (const u of [3, 0, '2', 2.3]) {
+      writeYaml(filePath, { keys: { 'backup.dailyKeep': d, 'backup.upgradeKeep': u } });
+      const expD = expectedFromSpec(getSpec('backup.dailyKeep')!, d);
+      const expU = expectedFromSpec(getSpec('backup.upgradeKeep')!, u);
+
+      const counts = readBackupRetentionCounts(dir);
+      assert.equal(counts.dailyKeep, expD.value, `dailyKeep 与 spec 不一致：raw=${JSON.stringify(d)}`);
+      assert.equal(counts.upgradeKeep, expU.value, `upgradeKeep 与 spec 不一致：raw=${JSON.stringify(u)}`);
+      assert.deepEqual(
+        counts.warnings,
+        [expD.warning, expU.warning].filter((w): w is string => w !== null),
+      );
+
+      const gate = await prepareUpgradeBackupGate({ dataDir: dir, targets: ['bot.db'], statfs: plentifulSpace });
+      assert.equal(gate.ok, true);
+      assert.equal(gate.keep, expU.value);
+      const expectedLogWarnings = [expD.warning, expU.warning]
+        .filter((w): w is string => w !== null)
+        .map((w) => `[backup] 保留份数设置告警：${w}`);
+      assert.deepEqual(gateWarnings(gate.logLines), expectedLogWarnings);
+    }
+  }
+
+  // 嵌套 YAML 键与损坏 YAML 文件同样与 readBackupRetentionCounts 行为一致。
+  writeYaml(filePath, { keys: { backup: { dailyKeep: -1, upgradeKeep: 6 } } });
+  const nestedGate = await prepareUpgradeBackupGate({ dataDir: dir, targets: ['bot.db'], statfs: plentifulSpace });
+  assert.equal(nestedGate.keep, 6);
+  assert.equal(gateWarnings(nestedGate.logLines).length, 1);
+  assert.match(gateWarnings(nestedGate.logLines)[0], /backup\.dailyKeep/);
+
+  fs.writeFileSync(filePath, 'keys: [\nnot: valid: yaml\n', 'utf8');
+  const brokenGate = await prepareUpgradeBackupGate({ dataDir: dir, targets: ['bot.db'], statfs: plentifulSpace });
+  assert.equal(brokenGate.ok, true);
+  assert.equal(brokenGate.keep, DEFAULT_UPGRADE_BACKUP_KEEP);
+  assert.deepEqual(gateWarnings(brokenGate.logLines), []);
+
+  // 显式 keepBackups 参数优先，不读 settings 也不产生设置告警（旧行为保持不变）。
+  writeYaml(filePath, { keys: { 'backup.dailyKeep': 0 } });
+  const explicitGate = await prepareUpgradeBackupGate({
+    dataDir: dir,
+    targets: ['bot.db'],
+    keepBackups: 4,
+    statfs: plentifulSpace,
+  });
+  assert.equal(explicitGate.ok, true);
+  assert.equal(explicitGate.keep, 4);
+  assert.deepEqual(gateWarnings(explicitGate.logLines), []);
 });
 
 test('PUT /api/settings：两个保留份数合法值落盘，非法值返回 400 且不改文件', async () => {

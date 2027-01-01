@@ -2,7 +2,7 @@ import type {
   ExternalMcpContentBlock,
   ExternalMcpToolResult,
   KernelExternalMcpService,
-} from '../../kernel/external-mcp-registry.js';
+} from '../../kernel/services/external-mcp-registry.js';
 import { redactSecretsInText, sliceRedactedHead } from '../acp/output-sanitize.js';
 import { buildExternalMcpToolDefinitions } from './tools.js';
 

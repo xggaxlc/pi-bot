@@ -35,7 +35,7 @@ import test from 'node:test';
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-work-status-'));
 process.env.PI_BOT_DATA = scratch;
 
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 const { applyWorkStatus, createWorkItemEventsSchema, legalWorkTransition, markStarted } = await import(
   '../src/runtime/work-status.js'
 );

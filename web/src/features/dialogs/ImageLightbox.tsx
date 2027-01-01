@@ -23,7 +23,7 @@ import {
   type Size,
   type TapRecord,
   type ZoomState,
-} from '../../lib/imageLightboxZoom';
+} from './lib/imageLightboxZoom';
 
 export interface LightboxImage {
   url: string;

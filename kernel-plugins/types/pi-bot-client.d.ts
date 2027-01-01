@@ -93,6 +93,14 @@ declare module 'pi-bot/client' {
     body?: any;
   }
 
+  export interface PluginI18n<K extends string> {
+    t: (key: K, params?: TranslationParams, locale?: UiLocale) => string;
+    useT: () => {
+      locale: UiLocale;
+      t: (key: K, params?: TranslationParams) => string;
+    };
+  }
+
   export function api<T = unknown>(endpoint: string, options?: ApiOptions): Promise<T>;
   export function useSlice<T>(select: (state: any) => T, eq?: (a: T, b: T) => boolean): T;
   export function useI18n(): {
@@ -100,6 +108,9 @@ declare module 'pi-bot/client' {
     t: (key: string, params?: TranslationParams) => string;
     tDynamic: (key: string, fallback: string, params?: TranslationParams) => string;
   };
+  export function createPluginI18n<K extends string>(
+    bundles: Record<UiLocale, Record<K, string>>,
+  ): PluginI18n<K>;
 
   export type ClassValue =
     | ClassValue[]
@@ -221,6 +232,7 @@ declare module 'pi-bot/client' {
     api: typeof api;
     useSlice: typeof useSlice;
     useI18n: typeof useI18n;
+    createPluginI18n: typeof createPluginI18n;
     Button: typeof Button;
     Switch: typeof Switch;
     Select: typeof Select;

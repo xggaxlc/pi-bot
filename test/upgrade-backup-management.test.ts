@@ -7,7 +7,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test, { after } from 'node:test';
 import { Hono } from 'hono';
-import type { RunUpgradeOptions } from '../src/cli/update/options.js';
+import type { RunUpgradeOptions } from '../src/ops/upgrade/options.js';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-upg-bk-mgr-'));
 const DEFAULT_DATA_DIR = path.join(ROOT, 'process-default-data');
@@ -20,7 +20,7 @@ delete process.env.PI_BOT_UPGRADE_LOG_FILE;
 const { DEFAULT_UPGRADE_BACKUP_KEEP } = await import('../src/contracts/backup.js');
 const { getSpec } = await import('../src/domain/settings.js');
 const { writeYaml } = await import('../src/util/files.js');
-const { BACKUP_KEEP, backupDatabases, backupDatabasesSync, backupStamp } = await import('../src/cli/upgrade-guard.js');
+const { BACKUP_KEEP, backupDatabases, backupDatabasesSync, backupStamp } = await import('../src/ops/upgrade-guard.js');
 const { runUpgrade } = await import('../src/cli/update.js');
 const { estimateDatabasesBytes, safetyMarginBytes, formatSpaceBytes, cleanupUpgradeStampFiles } = await import(
   '../src/runtime/backup-space.js'

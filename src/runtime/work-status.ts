@@ -31,7 +31,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { FAILURE_REASONS, PROVIDER_ERROR_REASON, RESUMABLE_FAILURE_REASONS } from '../contracts/work.js';
 import type { FailureReason } from './turn-limit.js';
-import { WORK_ITEM_STATUSES, type WorkItemStatus } from './work-items-map.js';
+import { WORK_ITEM_STATUSES, type WorkItemStatus } from '../db/work-items-map.js';
 import type { WorkItemRow } from './work-items-read.js';
 import {
   CONTINUE_PROGRESS_SQL,

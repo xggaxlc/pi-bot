@@ -11,7 +11,7 @@
 import React from 'react';
 import { processGroupEqual } from '../../lib/processGroup';
 import { isDispatchFailure, isDispatchToolEntry } from '../../lib/dispatchCollapse';
-import { isLegacyTaskReport } from '../../lib/legacyTaskRef';
+import { isLegacyTaskReport } from './lib/legacyTaskRef';
 import { AttachmentList } from './AttachmentList';
 import { ProcessStepGroup } from './ProcessStepGroup';
 import { ToolExecutionCard } from './ToolExecutionCard';

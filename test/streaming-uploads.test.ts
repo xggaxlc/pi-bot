@@ -449,8 +449,8 @@ test('staging TTL is 2 hours and sweepStaleStagingOnce moves >2h orphans while k
 });
 
 test('frontend unloads staged attachments on non-persisted pagehide, skips bfcache, and guards missing botId', async () => {
-  const { shouldCleanupStagedOnPageHide } = await importWeb<typeof import('../web/src/lib/pendingAttachments.js')>(
-    'lib/pendingAttachments.ts',
+  const { shouldCleanupStagedOnPageHide } = await importWeb<typeof import('../web/src/features/chat/lib/pendingAttachments.js')>(
+    'features/chat/lib/pendingAttachments.ts',
   );
   assert.equal(shouldCleanupStagedOnPageHide({ persisted: false }), true);
   assert.equal(shouldCleanupStagedOnPageHide({ persisted: true }), false);

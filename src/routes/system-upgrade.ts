@@ -6,18 +6,18 @@
 import type { Context, Hono } from 'hono';
 import { findRepoRoot, validateUpgradeTarget } from '../ops/update-git/index.js';
 import { readUpgradeLogTail } from '../ops/upgrade/index.js';
-// 默认走完整注入的 CLI 包装器（注入磁盘空间门、备份标记、守护进程启停与探活），照基线方式；
-// 不能引用 src/ops/upgrade 的裸流水线（ops 层缺必需回调会 fail-closed 拒绝执行）。
-import { runUpgrade } from '../cli/update.js';
-import type { RunUpgradeOptions, UpgradeResult } from '../cli/update.js';
+import type { RunUpgradeOptions, UpgradeResult } from '../ops/upgrade/index.js';
+// 默认走完整注入的 wired 包装器（注入磁盘空间门、备份标记、守护进程启停与探活），与 CLI 共用同一函数引用；
+// 不能引用 src/ops/upgrade/run.ts 的裸流水线（ops 层缺必需回调会 fail-closed 拒绝执行）。
+import { runWiredUpgrade } from '../ops/upgrade/wired.js';
 import { readUpgradeReport } from '../ops/upgrade-guard.js';
 import type { UpgradeReport } from '../ops/upgrade-guard.js';
 import { PATHS } from '../config.js';
 
 export type UpgradeRunner = (options: RunUpgradeOptions) => Promise<UpgradeResult>;
 
-/** 网页升级默认入口：完整注入的 CLI `runUpgrade`（导出引用供测试核对默认绑定，不必真跑升级）。 */
-export const defaultUpgradeRunner: UpgradeRunner = runUpgrade;
+/** 网页升级默认入口：完整注入的 `runWiredUpgrade`（与 CLI `runUpgrade` 为同一引用，供测试核对默认绑定）。 */
+export const defaultUpgradeRunner: UpgradeRunner = runWiredUpgrade;
 
 export interface SystemUpgradeOptions {
   /** 真正跑流水线的函数；测试注入假实现，默认就是 CLI 用的那个 `runUpgrade()`。 */

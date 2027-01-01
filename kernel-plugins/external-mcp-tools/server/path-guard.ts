@@ -1,14 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  expandToolPath,
-  isPathInside,
-  isProtectedSecretsTarget,
-  resolveCanonicalPathChecked,
-  resolveCanonicalToolPath,
-  samePath,
-  scanShellPathCandidates,
-} from 'pi-bot/kernel';
+import type { KernelExternalMcpHostTools } from 'pi-bot/kernel';
 import type { AllowedRootEntry } from '../shared/types.js';
 
 export type PathAuthResult =
@@ -32,7 +24,10 @@ function isHomeRelative(trimmed: string): boolean {
  * Validate a candidate whitelist root path entered in Settings.
  * Rejects empty paths, NUL bytes, relative paths, undecidable paths, and protected secrets targets.
  */
-export function validateAllowedRootPath(rawPath: string): { ok: true; normalized: string } | { ok: false; message: string } {
+export function validateAllowedRootPath(
+  rawPath: string,
+  hostTools: KernelExternalMcpHostTools,
+): { ok: true; normalized: string } | { ok: false; message: string } {
   const trimmed = rawPath.trim();
   if (!trimmed) {
     return { ok: false, message: '目录路径不能为空' };
@@ -43,23 +38,27 @@ export function validateAllowedRootPath(rawPath: string): { ok: true; normalized
   if (!path.isAbsolute(trimmed) && !isHomeRelative(trimmed)) {
     return { ok: false, message: `白名单目录必须是绝对路径：${trimmed}` };
   }
-  const expanded = expandToolPath(process.cwd(), trimmed);
-  const canonical = resolveCanonicalPathChecked(expanded);
+  const expanded = hostTools.expandToolPath(process.cwd(), trimmed);
+  const canonical = hostTools.resolveCanonicalPathChecked(expanded);
   if (!canonical.ok) {
     return { ok: false, message: `目录路径无法解析：${trimmed} (${canonical.reason})` };
   }
   if (
-    isProtectedSecretsTarget('/', trimmed) ||
-    isProtectedSecretsTarget('/', expanded) ||
-    isProtectedSecretsTarget('/', canonical.path)
+    hostTools.isProtectedSecretsTarget('/', trimmed) ||
+    hostTools.isProtectedSecretsTarget('/', expanded) ||
+    hostTools.isProtectedSecretsTarget('/', canonical.path)
   ) {
     return { ok: false, message: `禁止将受保护凭据路径加入白名单：${trimmed}` };
   }
   return { ok: true, normalized: path.resolve(expanded) };
 }
 
-function isWithinRoot(rootCanonical: string, targetCanonical: string): boolean {
-  return samePath(rootCanonical, targetCanonical) || isPathInside(rootCanonical, targetCanonical);
+function isWithinRoot(
+  hostTools: KernelExternalMcpHostTools,
+  rootCanonical: string,
+  targetCanonical: string,
+): boolean {
+  return hostTools.samePath(rootCanonical, targetCanonical) || hostTools.isPathInside(rootCanonical, targetCanonical);
 }
 
 /**
@@ -77,8 +76,9 @@ export function resolveAndAuthorizePath(input: {
   roots: readonly AllowedRootEntry[];
   requireWrite: boolean;
   defaultToFirstRoot?: boolean;
+  hostTools: KernelExternalMcpHostTools;
 }): PathAuthResult {
-  const { roots, requireWrite, defaultToFirstRoot = true } = input;
+  const { roots, requireWrite, defaultToFirstRoot = true, hostTools } = input;
   if (roots.length === 0) {
     return {
       ok: false,
@@ -88,8 +88,8 @@ export function resolveAndAuthorizePath(input: {
 
   const normalizedRoots: Array<{ entry: AllowedRootEntry; abs: string; canonical: string }> = [];
   for (const entry of roots) {
-    const abs = path.resolve(expandToolPath(process.cwd(), entry.path));
-    const checked = resolveCanonicalPathChecked(abs);
+    const abs = path.resolve(hostTools.expandToolPath(process.cwd(), entry.path));
+    const checked = hostTools.resolveCanonicalPathChecked(abs);
     if (!checked.ok) continue;
     normalizedRoots.push({ entry, abs, canonical: checked.path });
   }
@@ -117,7 +117,7 @@ export function resolveAndAuthorizePath(input: {
     if (!chosen) {
       return { ok: false, message: '没有配置可读写（rw）的白名单目录，无法执行写操作或命令。' };
     }
-    if (isProtectedSecretsTarget(chosen.canonical, chosen.canonical)) {
+    if (hostTools.isProtectedSecretsTarget(chosen.canonical, chosen.canonical)) {
       return { ok: false, message: '禁止访问受保护的凭据目录或 auth.password。' };
     }
     return {
@@ -130,8 +130,8 @@ export function resolveAndAuthorizePath(input: {
   }
 
   const baseCwd = defaultCandidate.canonical;
-  const expanded = expandToolPath(baseCwd, rawText);
-  const canonicalCheck = resolveCanonicalToolPath(baseCwd, rawText);
+  const expanded = hostTools.expandToolPath(baseCwd, rawText);
+  const canonicalCheck = hostTools.resolveCanonicalToolPath(baseCwd, rawText);
   if (!canonicalCheck.ok) {
     return { ok: false, message: `无法安全解析路径：${rawText} (${canonicalCheck.reason})` };
   }
@@ -139,9 +139,9 @@ export function resolveAndAuthorizePath(input: {
 
   // Hard rule: secrets/ and auth.password are unconditionally denied before containment checks.
   if (
-    isProtectedSecretsTarget(baseCwd, rawText) ||
-    isProtectedSecretsTarget(baseCwd, expanded) ||
-    isProtectedSecretsTarget(baseCwd, canonicalTarget)
+    hostTools.isProtectedSecretsTarget(baseCwd, rawText) ||
+    hostTools.isProtectedSecretsTarget(baseCwd, expanded) ||
+    hostTools.isProtectedSecretsTarget(baseCwd, canonicalTarget)
   ) {
     return { ok: false, message: `禁止访问受保护的凭据目录或 auth.password：${rawText}` };
   }
@@ -149,7 +149,7 @@ export function resolveAndAuthorizePath(input: {
   // Pick the most specific matching root so nested ro/rw overrides behave predictably.
   let best: (typeof normalizedRoots)[number] | undefined;
   for (const candidate of normalizedRoots) {
-    if (isWithinRoot(candidate.canonical, canonicalTarget)) {
+    if (isWithinRoot(hostTools, candidate.canonical, canonicalTarget)) {
       if (!best || candidate.canonical.length > best.canonical.length) {
         best = candidate;
       }
@@ -188,7 +188,9 @@ export function guardBashCommand(input: {
   command: string;
   cwd?: unknown;
   roots: readonly AllowedRootEntry[];
+  hostTools: KernelExternalMcpHostTools;
 }): { ok: true; cwd: string } | { ok: false; message: string } {
+  const { hostTools } = input;
   const command = input.command.trim();
   if (!command) {
     return { ok: false, message: 'command 不能为空' };
@@ -198,6 +200,7 @@ export function guardBashCommand(input: {
     roots: input.roots,
     requireWrite: true,
     defaultToFirstRoot: true,
+    hostTools,
   });
   if (!auth.ok) return auth;
 
@@ -210,14 +213,14 @@ export function guardBashCommand(input: {
     return { ok: false, message: `工作目录不存在或无法访问：${auth.targetPath}` };
   }
 
-  const scanned = scanShellPathCandidates(command, {
+  const scanned = hostTools.scanShellPathCandidates(command, {
     env: {
       HOME: process.env.HOME,
       PI_BOT_DATA: process.env.PI_BOT_DATA,
     },
   });
   for (const candidate of scanned.candidates) {
-    if (isProtectedSecretsTarget(auth.targetPath, candidate)) {
+    if (hostTools.isProtectedSecretsTarget(auth.targetPath, candidate)) {
       return { ok: false, message: '命令包含受保护的凭据路径（secrets/ 或 auth.password），已拒绝执行。' };
     }
   }

@@ -1,5 +1,5 @@
 /**
- * 启动账本闸门测试（`src/runtime/work-items-boot.ts`，D232）。
+ * 启动账本闸门测试（`src/db/work-items-boot.ts`，D232）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,8 +12,8 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-workitems-boot-'));
 process.env.PI_BOT_DATA = root;
 
 const { BotDb } = await import('../src/db.js');
-const { WorkItemsBootError, bootWorkItems, createEmptyLedger } = await import('../src/runtime/work-items-boot.js');
-const { createWorkItemsSchema } = await import('../src/runtime/work-items-write.js');
+const { WorkItemsBootError, bootWorkItems, createEmptyLedger } = await import('../src/db/work-items-boot.js');
+const { createWorkItemsSchema } = await import('../src/db/work-items-schema.js');
 
 const T0 = 1_700_000_000_000;
 

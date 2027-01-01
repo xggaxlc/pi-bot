@@ -37,7 +37,7 @@ if [ ! -x "$tsx_bin" ]; then
   exit 1
 fi
 
-total="$(ls test/*.test.ts | wc -l | tr -d ' ')"
+total="$(node --input-type=module -e "import { listTestFiles } from './scripts/select-affected-tests.mjs'; console.log(listTestFiles(process.cwd()).length);")"
 
 select_out="$(node scripts/select-affected-tests.mjs)"
 mode="$(printf '%s\n' "$select_out" | head -n 1)"
@@ -73,7 +73,7 @@ case "$mode" in
     run_typecheck
     run_lint
     echo "precommit: 跑 ${count} 个相关测试文件（全量 ${total}）…"
-    # shellcheck disable=SC2086  # 选测结果全是 test/*.test.ts，路径不含空白
+    # shellcheck disable=SC2086  # 选测结果均为测试文件路径且不含空白
     run_tests ${tests}
     echo "precommit: typecheck ✓ lint ✓ tests: ${count} 个文件（全量 ${total}）"
     ;;
@@ -81,7 +81,8 @@ case "$mode" in
     run_typecheck
     run_lint
     echo "precommit: 跑全量测试（PI_CHECK_FULL=1，${total} 个文件）…"
-    run_tests test/*.test.ts
+    # 单引号防止 shell 展开，交给 Node --test 展开递归 glob（兼容嵌套 test/<domain>/*.test.ts）。
+    run_tests 'test/**/*.test.ts'
     echo "precommit: typecheck ✓ lint ✓ tests: 全量 ${total} 个文件"
     ;;
   *)

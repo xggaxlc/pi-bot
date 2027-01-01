@@ -7,7 +7,7 @@ import test from 'node:test';
 process.env.PI_BOT_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-test-copy-'));
 import { importWeb } from './helpers/web.js';
 
-const { cleanMessageText } = await importWeb('lib/messageText');
+const { cleanMessageText } = await importWeb('features/chat/lib/messageText');
 const { cleanUserMessageText } = await import('../src/runtime/live-view.js');
 const { displayMessage: serverDisplayMessage } = await import('../src/media/inbound-attachments.js');
 const { displayMessage: webDisplayMessage } = await importWeb('lib/attachments');

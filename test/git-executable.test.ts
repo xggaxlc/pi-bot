@@ -16,8 +16,8 @@ import {
   registryPathValue,
   resetGitExecutableCache,
   resolveGitExecutable,
-} from '../src/cli/git-executable.js';
-import { describeFetchFailure } from '../src/cli/update-git.js';
+} from '../src/ops/git-executable.js';
+import { describeFetchFailure } from '../src/ops/update-git/index.js';
 
 const winEnv = (pathValue: string): NodeJS.ProcessEnv => ({
   PATH: pathValue,

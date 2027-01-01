@@ -1,73 +1,121 @@
 import type { AcpSystemInput, AcpWorkerTurnInput, AcpWorkerTurnOutcome } from '../acp-direct-chat.js';
 import type { AcpBridgeSessionKind } from '../acp-platform-bridge.js';
 import type { ConversationServiceState } from './internal.js';
-import { dispatchAcpDelivery, markAcpDirectDisposed } from './acp-delivery-dispatcher.js';
+import {
+  dispatchAcpDelivery,
+  markAcpDirectDisposed,
+  type AcpDeliveryKind,
+  type AcpDeliveryOutcome,
+} from './acp-delivery-dispatcher.js';
 
+export type { AcpDeliveryKind, AcpDeliveryOutcome };
 export { createAcpPendingWakeHooks, recoverAcpPendingWakes } from './acp-wake-router.js';
+
+export interface AcpDeliveryInputMap {
+  workAnswer: Omit<AcpSystemInput, 'origin' | 'mode' | 'sessionKind'> & { sessionKind: AcpBridgeSessionKind };
+  botMessage: Omit<AcpSystemInput, 'origin' | 'sessionKind'>;
+  receipt: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>;
+  taskMessage: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' };
+  subagentMessage: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' };
+  routineWake: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>;
+  secretAnswer: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>;
+  kernelChannelMessage: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>;
+  persistedWake: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string };
+  followUpWake: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind };
+  bgJobDone: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind };
+}
+
+export interface AcpDeliveryResultMap {
+  workAnswer: void;
+  botMessage: void;
+  receipt: void;
+  taskMessage: Promise<AcpDeliveryOutcome>;
+  subagentMessage: Promise<AcpDeliveryOutcome>;
+  routineWake: void;
+  secretAnswer: Promise<void>;
+  kernelChannelMessage: { accepted: boolean };
+  persistedWake: Promise<void>;
+  followUpWake: Promise<void>;
+  bgJobDone: Promise<void>;
+}
+
+/** Unified typed ACP delivery entrypoint wrapping `acp-delivery-dispatcher` routes. */
+export function deliverAcp<K extends AcpDeliveryKind>(
+  state: ConversationServiceState,
+  kind: K,
+  input: AcpDeliveryInputMap[K],
+): AcpDeliveryResultMap[K] {
+  const dispatch = dispatchAcpDelivery as unknown as (
+    s: ConversationServiceState,
+    k: K,
+    inp: AcpDeliveryInputMap[K],
+  ) => AcpDeliveryResultMap[K];
+  return dispatch(state, kind, input);
+}
 
 export function deliverAcpWorkAnswer(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'origin' | 'mode' | 'sessionKind'> & { sessionKind: AcpBridgeSessionKind },
+  input: AcpDeliveryInputMap['workAnswer'],
 ): void {
-  dispatchAcpDelivery(state, 'workAnswer', input);
+  deliverAcp(state, 'workAnswer', input);
 }
 
-export function deliverAcpBotMessage(state: ConversationServiceState, input: Omit<AcpSystemInput, 'origin' | 'sessionKind'>): void {
-  dispatchAcpDelivery(state, 'botMessage', input);
+export function deliverAcpBotMessage(state: ConversationServiceState, input: AcpDeliveryInputMap['botMessage']): void {
+  deliverAcp(state, 'botMessage', input);
 }
 
-export function deliverAcpReceipt(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-  dispatchAcpDelivery(state, 'receipt', input);
+export function deliverAcpReceipt(state: ConversationServiceState, input: AcpDeliveryInputMap['receipt']): void {
+  deliverAcp(state, 'receipt', input);
 }
 
 export async function deliverAcpTaskMessage(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
-  return await dispatchAcpDelivery(state, 'taskMessage', input);
+  input: AcpDeliveryInputMap['taskMessage'],
+): Promise<AcpDeliveryOutcome> {
+  return await deliverAcp(state, 'taskMessage', input);
 }
 
 export async function deliverAcpSubagentMessage(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'origin' | 'sessionKind'> & { origin?: 'user' | 'bot' },
-): Promise<'steered' | 'queued' | 'interrupted' | 'cancelled'> {
-  return await dispatchAcpDelivery(state, 'subagentMessage', input);
+  input: AcpDeliveryInputMap['subagentMessage'],
+): Promise<AcpDeliveryOutcome> {
+  return await deliverAcp(state, 'subagentMessage', input);
 }
 
-export function deliverAcpRoutineWake(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): void {
-  dispatchAcpDelivery(state, 'routineWake', input);
+export function deliverAcpRoutineWake(state: ConversationServiceState, input: AcpDeliveryInputMap['routineWake']): void {
+  deliverAcp(state, 'routineWake', input);
 }
 
-export async function deliverAcpSecretAnswer(state: ConversationServiceState, input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>): Promise<void> {
-  await dispatchAcpDelivery(state, 'secretAnswer', input);
+export async function deliverAcpSecretAnswer(state: ConversationServiceState, input: AcpDeliveryInputMap['secretAnswer']): Promise<void> {
+  await deliverAcp(state, 'secretAnswer', input);
 }
 
 export function deliverAcpKernelChannelMessage(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'>,
+  input: AcpDeliveryInputMap['kernelChannelMessage'],
 ): { accepted: boolean } {
-  return dispatchAcpDelivery(state, 'kernelChannelMessage', input);
+  return deliverAcp(state, 'kernelChannelMessage', input);
 }
 
 export async function deliverAcpPersistedWake(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'mode' | 'origin'> & { sourceKind: string; sourceId: string },
+  input: AcpDeliveryInputMap['persistedWake'],
 ): Promise<void> {
-  await dispatchAcpDelivery(state, 'persistedWake', input);
+  await deliverAcp(state, 'persistedWake', input);
 }
 
 export async function deliverAcpFollowUpWake(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+  input: AcpDeliveryInputMap['followUpWake'],
 ): Promise<void> {
-  await dispatchAcpDelivery(state, 'followUpWake', input);
+  await deliverAcp(state, 'followUpWake', input);
 }
 
 export async function deliverAcpBgJobDone(
   state: ConversationServiceState,
-  input: Omit<AcpSystemInput, 'mode' | 'origin' | 'sessionKind'> & { sessionKind?: AcpBridgeSessionKind },
+  input: AcpDeliveryInputMap['bgJobDone'],
 ): Promise<void> {
-  await dispatchAcpDelivery(state, 'bgJobDone', input);
+  await deliverAcp(state, 'bgJobDone', input);
 }
 
 export async function stopAcpForShutdown(state: ConversationServiceState): Promise<void> {

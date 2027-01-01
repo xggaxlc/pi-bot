@@ -9,7 +9,7 @@ import {
   DEFAULT_MCP_RATE_LIMIT_PER_MINUTE,
   WaiterGate,
 } from './limits.js';
-import type { KernelExternalMcpService } from '../../kernel/external-mcp-registry.js';
+import type { KernelExternalMcpService } from '../../kernel/services/external-mcp-registry.js';
 import {
   dispatchPluginExternalMcpTool,
   listAllExternalMcpTools,

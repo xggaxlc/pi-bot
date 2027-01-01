@@ -1,4 +1,5 @@
 import type { Hono } from 'hono';
+import { arr, bool, compile, nullable, num, obj, opt, str, unknown } from '@earendil-works/pi-schema';
 import type { SwarmStatus } from '../contracts/swarm.js';
 import type { WorkPageCursor } from '../db/query-types.js';
 import { decodeWorkCursor } from '../runtime/work-items-read.js';
@@ -25,6 +26,84 @@ export interface SwarmsRouteDeps {
 
 const VALID_SWARM_STATUSES = new Set<SwarmStatus>(['active', 'paused', 'closing', 'completed', 'cancelled']);
 
+// Use `{ open: true }` so legacy extra properties (e.g. `repoPath`, `force`) stay ignored without breaking callers.
+// Optional fields allow `null` (treated as omitted via `?? undefined`), matching pre-pi-schema typeof/Array.isArray checks.
+const createSwarmBodyValidator = compile(
+  obj(
+    {
+      botId: opt(nullable(str())),
+      conversationId: opt(nullable(str())),
+      title: opt(nullable(str())),
+      goal: opt(nullable(str())),
+      workDir: opt(nullable(str())),
+      maxMembers: opt(nullable(num())),
+      maxConcurrent: opt(nullable(num())),
+      maxBoardMessages: opt(nullable(num())),
+      maxAutoWakes: opt(nullable(num())),
+      // Keep as `opt(unknown())` so non-numeric values still fall back to defaults (tested in swarm-routes).
+      maxDepth: opt(unknown()),
+      maxChildrenPerMember: opt(unknown()),
+      deadlineMin: opt(nullable(num())),
+    },
+    { open: true },
+  ),
+);
+
+// Keep `verdict` and `reviewed` as `opt(unknown())` so domain validation in SwarmService keeps its exact errors.
+const postSwarmMessageBodyValidator = compile(
+  obj(
+    {
+      body: opt(nullable(str())),
+      verdict: opt(unknown()),
+      reviewed: opt(unknown()),
+      mentions: opt(nullable(arr(str()))),
+      urgent: opt(nullable(bool())),
+      autoResume: opt(nullable(bool())),
+    },
+    { open: true },
+  ),
+);
+
+const resumeSwarmBodyValidator = compile(
+  obj(
+    {
+      resetBudget: opt(nullable(bool())),
+      extendDeadlineMin: opt(nullable(num())),
+    },
+    { open: true },
+  ),
+);
+
+const closeSwarmBodyValidator = compile(
+  obj(
+    {
+      outcome: opt(nullable(str())),
+      summary: opt(nullable(str())),
+    },
+    { open: true },
+  ),
+);
+
+const killSwarmMemberBodyValidator = compile(
+  obj(
+    {
+      reason: opt(nullable(str())),
+    },
+    { open: true },
+  ),
+);
+
+const switchSwarmMemberModelBodyValidator = compile(
+  obj(
+    {
+      model: opt(nullable(str())),
+      thinkingLevel: opt(nullable(str())),
+      wake: opt(nullable(bool())),
+    },
+    { open: true },
+  ),
+);
+
 function parseCursorParam(raw: string | undefined): { ok: true; value?: WorkPageCursor } | { ok: false } {
   if (raw === undefined || raw === '') return { ok: true };
   const decoded = decodeWorkCursor(raw);
@@ -33,36 +112,23 @@ function parseCursorParam(raw: string | undefined): { ok: true; value?: WorkPage
 
 export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
   app.post('/api/swarms', async (c) => {
-    const body = await parseJsonBody<{
-      botId?: string;
-      conversationId?: string;
-      title?: string;
-      goal?: string;
-      workDir?: string;
-      maxMembers?: number;
-      maxConcurrent?: number;
-      maxBoardMessages?: number;
-      maxAutoWakes?: number;
-      maxDepth?: number;
-      maxChildrenPerMember?: number;
-      deadlineMin?: number;
-    }>(c);
-    const botId = String(body.botId ?? '').trim();
-    const conversationId = String(body.conversationId ?? '').trim();
-    const goal = String(body.goal ?? '').trim();
+    const body = await parseJsonBody(c, createSwarmBodyValidator);
+    const botId = (body.botId ?? '').trim();
+    const conversationId = (body.conversationId ?? '').trim();
+    const goal = (body.goal ?? '').trim();
     const result = await platform.swarms.createSwarm({
       botId,
       conversationId,
-      title: typeof body.title === 'string' ? body.title : undefined,
+      title: body.title ?? undefined,
       goal,
-      workDir: typeof body.workDir === 'string' ? body.workDir : undefined,
-      maxMembers: typeof body.maxMembers === 'number' ? body.maxMembers : undefined,
-      maxConcurrent: typeof body.maxConcurrent === 'number' ? body.maxConcurrent : undefined,
-      maxBoardMessages: typeof body.maxBoardMessages === 'number' ? body.maxBoardMessages : undefined,
-      maxAutoWakes: typeof body.maxAutoWakes === 'number' ? body.maxAutoWakes : undefined,
+      workDir: body.workDir ?? undefined,
+      maxMembers: body.maxMembers ?? undefined,
+      maxConcurrent: body.maxConcurrent ?? undefined,
+      maxBoardMessages: body.maxBoardMessages ?? undefined,
+      maxAutoWakes: body.maxAutoWakes ?? undefined,
       maxDepth: typeof body.maxDepth === 'number' ? body.maxDepth : undefined,
       maxChildrenPerMember: typeof body.maxChildrenPerMember === 'number' ? body.maxChildrenPerMember : undefined,
-      deadlineMin: typeof body.deadlineMin === 'number' ? body.deadlineMin : undefined,
+      deadlineMin: body.deadlineMin ?? undefined,
     });
     if (!result.ok) {
       const status =
@@ -134,20 +200,13 @@ export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
 
   app.post('/api/swarms/:id/messages', async (c) => {
     const id = c.req.param('id');
-    const body = await parseJsonBody<{
-      body?: string;
-      verdict?: unknown;
-      reviewed?: unknown;
-      mentions?: string[];
-      urgent?: boolean;
-      autoResume?: boolean;
-    }>(c);
+    const body = await parseJsonBody(c, postSwarmMessageBodyValidator);
     const res = await platform.swarms.postHumanMessage({
       swarmId: id,
-      body: String(body.body ?? ''),
+      body: body.body ?? '',
       ...(body.verdict !== undefined ? { verdict: body.verdict } : {}),
       ...(body.reviewed !== undefined ? { reviewed: body.reviewed } : {}),
-      mentions: Array.isArray(body.mentions) ? body.mentions.map((item) => String(item)) : undefined,
+      mentions: body.mentions ?? undefined,
       urgent: body.urgent === true,
       autoResume: body.autoResume === true,
     });
@@ -164,16 +223,17 @@ export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
 
   app.post('/api/swarms/:id/resume', async (c) => {
     const id = c.req.param('id');
-    const body = await parseJsonBody<{ resetBudget?: boolean; extendDeadlineMin?: number }>(c).catch(() => ({}));
-    const rawExtend = (body as { extendDeadlineMin?: unknown }).extendDeadlineMin;
+    // Empty body falls back to {}; malformed non-empty JSON intentionally returns 400 (tightened by parseJsonBody).
+    const body = await parseJsonBody(c, resumeSwarmBodyValidator, { fallback: {} });
+    const rawExtend = body.extendDeadlineMin ?? undefined;
     const extendDeadlineMs =
-      typeof rawExtend === 'number' && rawExtend > 0
+      rawExtend !== undefined && rawExtend > 0
         ? (Number.isFinite(rawExtend)
             ? Math.max(1, Math.min(SWARM_MAX_DEADLINE_MIN, Math.floor(rawExtend)))
             : SWARM_MAX_DEADLINE_MIN) * 60_000
         : undefined;
     const res = await platform.swarms.resumeSwarm(id, {
-      resetBudget: (body as { resetBudget?: unknown }).resetBudget === true,
+      resetBudget: body.resetBudget === true,
       ...(extendDeadlineMs ? { extendDeadlineMs } : {}),
     });
     if (!res.ok) return c.json({ error: res.message }, 400);
@@ -182,9 +242,10 @@ export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
 
   app.post('/api/swarms/:id/close', async (c) => {
     const id = c.req.param('id');
-    const body = await parseJsonBody<{ outcome?: string; summary?: string }>(c).catch(() => ({}));
-    const outcome = (body as { outcome?: unknown }).outcome === 'cancelled' ? 'cancelled' : 'completed';
-    const summary = typeof (body as { summary?: unknown }).summary === 'string' ? (body as { summary: string }).summary : undefined;
+    // Empty body falls back to {}; malformed non-empty JSON intentionally returns 400 (tightened by parseJsonBody).
+    const body = await parseJsonBody(c, closeSwarmBodyValidator, { fallback: {} });
+    const outcome = body.outcome === 'cancelled' ? 'cancelled' : 'completed';
+    const summary = body.summary ?? undefined;
     const res = await platform.swarms.closeSwarm({ swarmId: id, outcome, summary });
     if (!res.ok) return c.json({ error: res.message }, 400);
     return c.json(res);
@@ -201,9 +262,9 @@ export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
   app.post('/api/swarms/:id/members/:name/kill', async (c) => {
     const id = c.req.param('id');
     const name = c.req.param('name').trim().toLowerCase();
-    const body = await parseJsonBody<{ reason?: string }>(c).catch(() => ({}));
-    const reason = typeof (body as { reason?: unknown }).reason === 'string' ? (body as { reason: string }).reason : undefined;
-    const res = await platform.swarms.killMember({ swarmId: id, name, reason });
+    // Empty body falls back to {}; malformed non-empty JSON intentionally returns 400 (tightened by parseJsonBody).
+    const body = await parseJsonBody(c, killSwarmMemberBodyValidator, { fallback: {} });
+    const res = await platform.swarms.killMember({ swarmId: id, name, reason: body.reason ?? undefined });
     if (!res.ok) return c.json({ error: res.message }, 400);
     return c.json(res);
   });
@@ -211,12 +272,12 @@ export function registerSwarms(app: Hono, platform: SwarmsRouteDeps): void {
   app.patch('/api/swarms/:id/members/:name/model', async (c) => {
     const id = c.req.param('id');
     const name = c.req.param('name').trim().toLowerCase();
-    const body = await parseJsonBody<{ model?: string; thinkingLevel?: string; wake?: boolean }>(c);
+    const body = await parseJsonBody(c, switchSwarmMemberModelBodyValidator);
     const res = await platform.swarms.switchMemberModel({
       swarmId: id,
       name,
-      model: typeof body.model === 'string' ? body.model : undefined,
-      thinkingLevel: typeof body.thinkingLevel === 'string' ? body.thinkingLevel : undefined,
+      model: body.model ?? undefined,
+      thinkingLevel: body.thinkingLevel ?? undefined,
       wake: body.wake === true,
     });
     if (!res.ok) return c.json({ error: res.message }, 400);
