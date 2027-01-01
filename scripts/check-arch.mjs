@@ -132,18 +132,10 @@ const IMPORT_RULES = [
     id: 'kernel-plugins-no-host-internals',
     title: 'kernel-plugins 不得直接依赖宿主内部实现',
     from: [/^kernel-plugins\//],
-    to: [
-      /^src\/runtime(?:\.ts$|\/)/,
-      /^src\/routes(?:\.ts$|\/)/,
-      /^src\/db(?:\.ts$|\/)/,
-      /^src\/server(?:\.ts$|\/)/,
-      /^src\/cli(?:\.ts$|\/)/,
-      /^src\/ops(?:\.ts$|\/)/,
-      /^web\/src(?:\.ts$|\/)/,
-    ],
+    to: [/^(?!kernel-plugins\/|src\/contracts(?:\/|\.ts$)|src\/kernel\/public\.ts$).+/],
     allow: [],
     why: 'kernel-plugins 只能通过公开边界（pi-bot/kernel、pi-bot/client、src/contracts）与宿主交互，'
-      + '不得直接耦合宿主运行时、路由、数据库、服务入口、CLI、运维层或前端实现。',
+      + '不得直接耦合宿主内部实现。',
   },
 ];
 
@@ -209,16 +201,46 @@ function walkAst(node, visit) {
 }
 
 /**
- * 一条 import/export 声明在运行期是什么：
+ * 提取字面量 `require('...')`（含无插值模板字面量）的 specifier；其余调用返回 undefined。
+ */
+function extractRequireSpecifier(node) {
+  if (node.type !== 'CallExpression') return undefined;
+  if (node.callee?.type !== 'Identifier' || node.callee.name !== 'require') return undefined;
+  if (!Array.isArray(node.arguments) || node.arguments.length !== 1) return undefined;
+  const arg = node.arguments[0];
+  if (arg?.type === 'Literal' && typeof arg.value === 'string') return arg.value;
+  if (
+    arg?.type === 'TemplateLiteral'
+    && Array.isArray(arg.expressions)
+    && arg.expressions.length === 0
+    && Array.isArray(arg.quasis)
+    && arg.quasis.length === 1
+  ) {
+    return arg.quasis[0]?.value?.cooked ?? arg.quasis[0]?.value?.raw;
+  }
+  return undefined;
+}
+
+/**
+ * 一条 import/export/require 声明在运行期是什么：
  *
- * - `type`：整条被擦除（`import type`、`export type … from`、以及全是 `type` 名的混合写法）；
- * - `value`：运行期真的要求值；
+ * - `type`：整条被擦除（`import type`、`export type … from`、`import('...').Type`、
+ *   `import type x = require('...')`、以及全是 `type` 名的混合写法）；
+ * - `value`：运行期真的要求值（含 `import x = require('...')` 与字面量 `require('...')`）；
  * - `dynamic`：`import()`，调用时才求值。
  *
- * `value` 与 `dynamic` 都算运行期依赖（跨层规则要拦），但只有 `value` 参与初始化顺序（环检测只看它）。
+ * `value`、`dynamic` 与 `type` 都按规则参与跨层检查；只有 `value` 参与初始化顺序（环检测只看它）。
  */
 function classifyDeclaration(node) {
   if (node.type === 'ImportExpression') return 'dynamic';
+  if (node.type === 'TSImportType') return 'type';
+  if (node.type === 'TSImportEqualsDeclaration') {
+    if (node.moduleReference?.type !== 'TSExternalModuleReference') return undefined;
+    return node.importKind === 'type' ? 'type' : 'value';
+  }
+  if (node.type === 'CallExpression') {
+    return extractRequireSpecifier(node) !== undefined ? 'value' : undefined;
+  }
   if (node.type !== 'ImportDeclaration' && node.type !== 'ExportNamedDeclaration' && node.type !== 'ExportAllDeclaration') {
     return undefined;
   }
@@ -228,6 +250,16 @@ function classifyDeclaration(node) {
     (specifier) => specifier.importKind !== 'type' && specifier.exportKind !== 'type',
   );
   return specifiers.length > 0 && !hasValueSpecifier ? 'type' : 'value';
+}
+
+function extractSpecifier(node) {
+  if (node.type === 'TSImportEqualsDeclaration') {
+    return node.moduleReference?.expression?.value;
+  }
+  if (node.type === 'CallExpression') {
+    return extractRequireSpecifier(node);
+  }
+  return node.source?.value;
 }
 
 /**
@@ -245,124 +277,101 @@ function isFile(absolute) {
   }
 }
 
+const NODE_MODULES_SEGMENT = /(?:^|\/)node_modules(?:\/|$)/;
+
+function normalizeAliasPattern(rawKey, isVite = false) {
+  if (typeof rawKey !== 'string' || rawKey === '') return undefined;
+  const starIndex = rawKey.indexOf('*');
+  if (starIndex !== -1) {
+    if (rawKey.indexOf('*', starIndex + 1) !== -1) return undefined;
+    return {
+      pattern: rawKey,
+      prefix: rawKey.slice(0, starIndex),
+      suffix: rawKey.slice(starIndex + 1),
+      isWildcard: true,
+    };
+  }
+  if (isVite) {
+    const prefix = rawKey.endsWith('/') ? rawKey : `${rawKey}/`;
+    return { pattern: `${prefix}*`, prefix, suffix: '', isWildcard: true };
+  }
+  return { pattern: rawKey, prefix: rawKey, suffix: '', isWildcard: false };
+}
+
 /**
- * 别名表：`[前缀, 目标目录]`，目标目录相对 `<root>`。
+ * 别名表：按项目（`web` / `kernel-plugins`）读取 `tsconfig.json` 的 `compilerOptions.paths`
+ * 与 `web/vite.config.ts` 的 `resolve.alias`。支持精确键、通配符 `*` 与多 target，
+ * 避免别名或后备 target 绕过跨层守卫。
  *
- * 别名**不进图就等于守卫瞎了**：`@/lib/foo` 是仓库内的一条边，而 `resolveSpecifier` 以前只认 `.` 开头，
- * 于是所有 `@/…` 写法连同它们构成的环一起从图上消失。所以这里不猜，直接读配置：
- *
- * - `web/tsconfig.json` 的 `compilerOptions.paths`（tsc 认的真话，JSON 好解析）；
- * - `web/vite.config.ts` 的 `resolve.alias`（打包器认的真话，按 `path.resolve(__dirname, './src')` 的形状
- *   取）。
- *
- * 两份取并集：任一侧认下的别名都算边 —— 只有一侧认的话那条 import 本来就在某处坏着，让它进图才会报出来。
- * 配置都不存在时回落到仓库的既有约定（`@/` → `web/src/`），这样夹具不必为了测别名而复制一份配置。
- *
- * 别名是**项目内**的：`resolve.alias` / `paths` 只对 `web/` 里的 import 生效。所以匹配时要求 importer 也在
- * 目标所在的项目目录下（由目标路径的第一段推出来），否则服务端写一个 `@/x` 会被凭空解析成 `web/src/x`，
- * 图上多一条根本不存在的边。
+ * 别名是**项目内**的：匹配时要求 importer 所在的顶层目录与配置项目一致，
+ * 否则服务端写一个 `@/x` 会被凭空解析成 `web/src/x`，图上多一条根本不存在的边。
  */
 function readAliases(root) {
   const aliases = [];
-  const add = (prefix, target) => {
-    if (prefix === '' || target === '') return;
-    // `paths` 的键写成 `@/*`，`vite.config` 的键写成 `@`：两种都归一成「以 / 结尾的前缀」。
-    const strippedPrefix = prefix.replace(/\*$/, '');
-    const normalizedPrefix = strippedPrefix.endsWith('/') ? strippedPrefix : `${strippedPrefix}/`;
-    const normalizedTarget = target.replace(/\*$/, '');
-    if (aliases.some(([existing]) => existing === normalizedPrefix)) return;
-    aliases.push([normalizedPrefix, normalizedTarget]);
+  const byKey = new Map();
+  const add = (project, rawKey, rawTarget, { isVite = false } = {}) => {
+    if (typeof rawTarget !== 'string' || rawTarget === '') return;
+    const spec = normalizeAliasPattern(rawKey, isVite);
+    if (!spec) return;
+    const id = `${project}\0${spec.pattern}`;
+    let entry = byKey.get(id);
+    if (!entry) {
+      entry = { project, ...spec, targets: [], hasNodeModulesTarget: false };
+      byKey.set(id, entry);
+      aliases.push(entry);
+    }
+    const normalizedTarget = path.posix.normalize(path.posix.join(project, rawTarget));
+    if (NODE_MODULES_SEGMENT.test(normalizedTarget)) {
+      entry.hasNodeModulesTarget = true;
+      return;
+    }
+    if (!entry.targets.includes(normalizedTarget)) entry.targets.push(normalizedTarget);
   };
 
-  const tsconfig = path.join(root, 'web', 'tsconfig.json');
-  if (fs.existsSync(tsconfig)) {
+  const readTsconfigPaths = (project) => {
+    const tsconfig = path.join(root, project, 'tsconfig.json');
+    if (!fs.existsSync(tsconfig)) return;
     try {
       const paths = JSON.parse(fs.readFileSync(tsconfig, 'utf-8')).compilerOptions?.paths ?? {};
       for (const [key, targets] of Object.entries(paths)) {
-        const target = Array.isArray(targets) ? targets[0] : undefined;
-        if (typeof target === 'string') add(key, path.posix.join('web', target));
+        if (!Array.isArray(targets)) continue;
+        for (const target of targets) {
+          if (typeof target === 'string') add(project, key, target);
+        }
       }
     } catch {
       // 配置坏了不在这里报：tsc 自己会红，守卫不该抢它的活。
     }
-  }
+  };
+
+  readTsconfigPaths('web');
 
   const viteConfig = path.join(root, 'web', 'vite.config.ts');
   if (fs.existsSync(viteConfig)) {
     const text = fs.readFileSync(viteConfig, 'utf-8');
     // `'@': path.resolve(__dirname, './src')` / `"@": path.resolve(__dirname, "src")`
     const pattern = /(['"])([^'"]+)\1\s*:\s*path\.resolve\(\s*__dirname\s*,\s*(['"])([^'"]+)\3\s*\)/g;
-    for (const match of text.matchAll(pattern)) add(match[2], path.posix.join('web', match[4]));
-  }
-
-  const kernelTsconfig = path.join(root, 'kernel-plugins', 'tsconfig.json');
-  if (fs.existsSync(kernelTsconfig)) {
-    try {
-      const paths = JSON.parse(fs.readFileSync(kernelTsconfig, 'utf-8')).compilerOptions?.paths ?? {};
-      for (const [key, targets] of Object.entries(paths)) {
-        const target = Array.isArray(targets) ? targets[0] : undefined;
-        if (typeof target !== 'string' || key.includes('*')) continue;
-        const normalizedTarget = path.posix.normalize(path.posix.join('kernel-plugins', target));
-        if (normalizedTarget.includes('node_modules')) continue;
-        aliases.push([key, normalizedTarget, true]);
-      }
-    } catch {
-      // 配置坏了不在这里报：tsc 自己会红。
+    for (const match of text.matchAll(pattern)) {
+      const rawTarget = match[4].replace(/\/?$/, '/*');
+      add('web', match[2], rawTarget, { isVite: true });
     }
   }
 
-  if (aliases.length === 0) add('@', 'web/src');
-  // 前缀长的排前面：`@foo/` 必须先于 `@/` 之类被匹配（这里同前缀不会重叠，但顺序稳定更省心）。
-  return aliases.sort((a, b) => b[0].length - a[0].length);
-}
+  readTsconfigPaths('kernel-plugins');
 
-/**
- * 解析一条 specifier。三种结果，调用方必须区别对待：
- *
- * - `undefined`：裸模块名（`node:fs`、`react`、`@radix-ui/react-dialog`）、绝对路径、非模块资源（样式表 /
- *   图片 / `?raw` 查询串）。不是这张图的边，正常跳过。
- * - 其余返回解析后的相对路径。它**是不是**图里的节点由调用方拿文件集合去判 —— 解析不出来时这里返回的是
- *   原样的路径（可能是个目录、也可能压根不存在），调用方据此报错，而不是当作没写过。
- *
- * 两种起点：相对路径（`./x`、`../x`）按 importer 的目录展开；别名（`@/x`）按 {@link readAliases} 拿到的
- * 映射展开，与 `web/vite.config.ts` 的 `resolve.alias` / `web/tsconfig.json` 的 `paths` 同源。别名必须
- * 进图：`@/lib/foo` 是**仓库内**的一条边，按「不是 `.` 开头就是裸包名」丢掉它，值循环和跨层规则会一起瞎掉
- * ——那正是 `@/` 写法普及后最容易被忽略的一类漏洞。判据是完整前缀 `@/`，所以 `@radix-ui/react-dialog`
- * 这种「以 `@` 开头的 npm scope」不会命中。
- *
- * 候选顺序是「具体扩展名 → `index.*` → 裸路径（本身是文件才算）」。旧的写法把裸路径排第一、用 `existsSync`
- * 判定，而 `web/src/lib/api.ts` 与 `web/src/lib/api/` 恰好并存：`import '../lib/api'` 于是被解析成目录，
- * 桶文件连同它的再导出整桶掉出图外。`web/src` 的相对 import 全是无扩展名写法，这不是边角情况。
- *
- * 裸路径放最后还兼顾两种合法写法：已经带扩展名的 `./foo.js`（`stem` 先剥掉扩展名，所以也能命中 `foo.ts`，
- * 这正是 TS 的 ESM 约定），以及不带扩展名的真实文件。
- *
- * `.d.ts` 也是一个模块：一个纯类型的边界文件（`types.d.ts` + `import type … from './types'`）突然让门禁
- * 报「解析不到模块文件」，是把守卫生生做成了假阳性。它排在 `.ts` / `.tsx` / `.mts` 之后（和 TypeScript
- * 同一个优先级：实现文件比声明文件优先），排在 `.js` 系与 `index.*` 之前 —— 只有实现文件不存在时才轮到它。
- */
-function resolveSpecifier(root, fromRelative, specifier, aliases) {
-  // `?raw` / `?url` / `?worker` 之类：Vite 把它变成字符串或构造函数，不是模块求值。
-  if (specifier.includes('?') || specifier.includes('#')) return undefined;
-  if (NON_MODULE.test(specifier)) return undefined;
-
-  let base;
-  if (specifier.startsWith('.')) {
-    base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
-  } else {
-    const project = fromRelative.split('/')[0];
-    const alias = aliases.find(([prefix, target, exact]) => {
-      if (exact) return project === 'kernel-plugins' && specifier === prefix;
-      return specifier.startsWith(prefix) && target.split('/')[0] === project;
-    });
-    // 裸包名（`react`、`@radix-ui/…`），或别名不属于 importer 所在的项目（`src/` 里写 `@/x`：tsc 自己会报
-    // TS2307，这里不去猜一个跨项目的目标）。
-    if (alias === undefined) return undefined;
-    base = alias[2]
-      ? alias[1]
-      : path.posix.normalize(path.posix.join(alias[1], specifier.slice(alias[0].length)));
+  if (!aliases.some((alias) => alias.project === 'web')) {
+    add('web', '@/*', './src/*');
   }
 
+  // TS 匹配优先级：精确匹配先于通配；通配之间按 prefix 长度降序、suffix 长度降序。
+  return aliases.sort((a, b) => {
+    if (a.isWildcard !== b.isWildcard) return a.isWildcard ? 1 : -1;
+    if (b.prefix.length !== a.prefix.length) return b.prefix.length - a.prefix.length;
+    return b.suffix.length - a.suffix.length;
+  });
+}
+
+function resolveModuleFile(root, base) {
   const stem = base.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
   const candidates = [
     `${stem}.ts`,
@@ -382,7 +391,71 @@ function resolveSpecifier(root, fromRelative, specifier, aliases) {
   for (const candidate of candidates) {
     if (isFile(path.join(root, candidate))) return candidate;
   }
-  return base;
+  return undefined;
+}
+
+function matchAlias(alias, specifier) {
+  if (!alias.isWildcard) {
+    return specifier === alias.prefix ? '' : undefined;
+  }
+  if (
+    specifier.length < alias.prefix.length + alias.suffix.length
+    || !specifier.startsWith(alias.prefix)
+    || !specifier.endsWith(alias.suffix)
+  ) {
+    return undefined;
+  }
+  return specifier.slice(alias.prefix.length, specifier.length - alias.suffix.length);
+}
+
+/**
+ * 解析一条 specifier，返回命中的目标路径数组（多 target 别名会收集所有存在的文件）。
+ *
+ * - 空数组：裸模块名（`node:fs`、`react`、`@radix-ui/react-dialog`）、非模块资源（样式表 / 图片 / `?raw`
+ *   查询串）、或指向 `node_modules` / 无命中的 `*` 兜底别名。不是这张图的边，正常跳过。
+ * - 非空：解析后的相对路径。是不是图里的节点由调用方拿文件集合去判 —— 解析不出来时返回原样路径，
+ *   由调用方据此报错，而不是当作没写过。
+ */
+function resolveSpecifiers(root, fromRelative, specifier, aliases) {
+  // `?raw` / `?url` / `?worker` 之类：Vite 把它变成字符串或构造函数，不是模块求值。
+  if (specifier.includes('?') || specifier.includes('#')) return [];
+  if (NON_MODULE.test(specifier)) return [];
+
+  if (specifier.startsWith('.')) {
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromRelative), specifier));
+    return [resolveModuleFile(root, base) ?? base];
+  }
+
+  const project = fromRelative.split('/')[0];
+  let matched;
+  let captured;
+  for (const alias of aliases) {
+    if (alias.project !== project) continue;
+    const hit = matchAlias(alias, specifier);
+    if (hit !== undefined) {
+      matched = alias;
+      captured = hit;
+      break;
+    }
+  }
+  // 裸包名（`react`、`@radix-ui/…`），或别名不属于 importer 所在的项目（`src/` 里写 `@/x`：tsc 自己会报
+  // TS2307，这里不去猜一个跨项目的目标）。
+  if (matched === undefined) return [];
+
+  const resolved = [];
+  let firstBase;
+  for (const target of matched.targets) {
+    const substituted = target.includes('*') ? target.replace('*', () => captured) : target;
+    const base = path.posix.normalize(substituted);
+    if (NODE_MODULES_SEGMENT.test(base)) continue;
+    if (firstBase === undefined) firstBase = base;
+    const file = resolveModuleFile(root, base);
+    if (file !== undefined && !resolved.includes(file)) resolved.push(file);
+  }
+  if (resolved.length > 0) return resolved;
+  // 通配 "*" 兜底或含 node_modules 的别名没命中仓库文件时可能是 npm 包，不报悬空边。
+  if (matched.pattern === '*' || matched.hasNodeModulesTarget || firstBase === undefined) return [];
+  return [firstBase];
 }
 
 /**
@@ -407,14 +480,14 @@ function scan(root) {
       walkAst(program, (node) => {
         const kind = classifyDeclaration(node);
         if (kind === undefined) return;
-        const specifier = node.source?.value;
+        const specifier = extractSpecifier(node);
         if (typeof specifier !== 'string') return;
         if (/^src\/contracts(?:\.ts$|\/)/.test(relative) && CONTRACTS_FORBIDDEN_EXTERNAL.test(specifier)) {
           contractExternals.push({ from: relative, specifier });
         }
-        const to = resolveSpecifier(root, relative, specifier, aliases);
-        if (to === undefined) return;
-        edges.push({ from: relative, to, kind, specifier });
+        for (const to of resolveSpecifiers(root, relative, specifier, aliases)) {
+          edges.push({ from: relative, to, kind, specifier });
+        }
       });
     }
   }
