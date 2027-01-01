@@ -11,21 +11,23 @@ import { ChatMessageList, type ChatMessageListProps } from '../ChatMessageList';
 import { LiveStreamBubble } from '../LiveStreamBubble';
 import { ChatMotionButton } from '../motion/MotionPrimitives';
 import type { useDecisionAnswers } from '../useDecisionAnswers';
+import { useChatActions } from './ChatActionsContext';
 import { TranscriptErrorState, TranscriptLoadingState } from './TranscriptStates';
 
-export interface ChatViewportProps {
-  scrollContainerRef: RefObject<HTMLDivElement>;
-  messagesEndRef: RefObject<HTMLDivElement>;
-  onScroll: () => void;
-  transcriptView: TranscriptView;
-  onRetryTranscript?: () => void;
-  activeBot: BotConfig | null;
-  activeConversationId: string | null;
-  allBots: BotConfig[];
-  entries: ThreadEntry[];
-  tasks: BoardTask[];
-  schedules: ScheduledTask[];
-  approvals: ApprovalRequest[];
+export interface ChatViewportDisplay {
+  showThinking: boolean;
+  showTools: boolean;
+  transcriptTruncated: boolean;
+}
+
+export interface ChatViewportTranscript {
+  view: TranscriptView;
+  onRetry?: () => void;
+  earlierStatus: ChatMessageListProps['earlierStatus'];
+  onLoadEarlier: () => void;
+}
+
+export interface ChatViewportLive {
   /** 仅用于控制面指纹（列表已按 `liveBannerKey` 窄化，不含 token 级字段）。 */
   listLiveState: ChatLiveBanner | null;
   /** 仅当 `ChatArea` 调用方显式传入（SSR / 组件测试）时下发；生产路径为 `undefined`，流式字段由气泡自订阅。 */
@@ -37,22 +39,24 @@ export interface ChatViewportProps {
     trailingProcessGroup: ReturnType<typeof import('../ChatEntryRow').resolveTrailingLiveTurn>['trailingProcessGroup'];
     hideHeader: boolean;
   };
-  transcriptTruncated: boolean;
-  earlierStatus: ChatMessageListProps['earlierStatus'];
-  onLoadEarlier: () => void;
+}
+
+export interface ChatViewportScroll {
+  scrollContainerRef: RefObject<HTMLDivElement>;
+  messagesEndRef: RefObject<HTMLDivElement>;
+  onScroll: () => void;
   unreadAnchorSeq: number | null;
-  showThinking: boolean;
-  showTools: boolean;
+  unreadCount: number;
   scrollToBottomPresent: boolean;
   scrollToBottomVisible: boolean;
-  unreadCount: number;
   onScrollToBottomClick: () => void;
-  onSelectBot: (botId: string) => void;
+}
+
+export interface ChatViewportInteractions {
   onSelectTask: ChatMessageListProps['onSelectTask'];
   onOpenHandoff: ChatMessageListProps['onOpenHandoff'];
   onOpenSubagent: ChatMessageListProps['onOpenSubagent'];
   onOpenRunsDialog: ChatMessageListProps['onOpenRunsDialog'];
-  onDecideApproval?: ChatMessageListProps['onDecideApproval'];
   onOpenLightbox: ChatMessageListProps['onOpenLightbox'];
   onOpenBotMessage: ChatMessageListProps['onOpenBotMessage'];
   onOpenCompaction: ChatMessageListProps['onOpenCompaction'];
@@ -63,62 +67,63 @@ export interface ChatViewportProps {
   onLocateReply: (entryId: string) => void;
 }
 
+export interface ChatViewportProps {
+  activeBot: BotConfig | null;
+  activeConversationId: string | null;
+  allBots: BotConfig[];
+  entries: ThreadEntry[];
+  tasks: BoardTask[];
+  schedules: ScheduledTask[];
+  approvals: ApprovalRequest[];
+  display: ChatViewportDisplay;
+  transcript: ChatViewportTranscript;
+  live: ChatViewportLive;
+  scroll: ChatViewportScroll;
+  interactions: ChatViewportInteractions;
+  onSelectBot?: (botId: string) => void;
+  onDecideApproval?: ChatMessageListProps['onDecideApproval'];
+}
+
 /**
  * 聊天主滚动视口：承载加载态/错误态、消息列表、`LiveStreamBubble` 兄弟叶子以及「回到底部」悬浮按钮。
  * 不接收 token 级流式字段（`partial` / `partialThinking` / `tools`），保持 `ChatMessageList` 渲染隔离。
  */
-export const ChatViewport: React.FC<ChatViewportProps> = (props) => {
+export const ChatViewport: React.FC<ChatViewportProps> = ({
+  activeBot,
+  activeConversationId,
+  allBots,
+  entries,
+  tasks,
+  schedules,
+  approvals,
+  display,
+  transcript,
+  live,
+  scroll,
+  interactions,
+  onSelectBot: onSelectBotProp,
+  onDecideApproval: onDecideApprovalProp,
+}) => {
   const { t } = useI18n();
+  const actions = useChatActions();
+  const { view: transcriptView, onRetry: onRetryTranscriptProp, earlierStatus, onLoadEarlier } = transcript;
+  const onRetryTranscript = onRetryTranscriptProp ?? actions.onRetryTranscript;
+  const onSelectBot = onSelectBotProp ?? actions.onSelectBot ?? (() => {});
+  const onDecideApproval = onDecideApprovalProp ?? actions.onDecideApproval;
   const {
-    scrollContainerRef,
-    messagesEndRef,
-    onScroll,
-    transcriptView,
-    onRetryTranscript,
-    activeBot,
-    activeConversationId,
-    allBots,
-    entries,
-    tasks,
-    schedules,
-    approvals,
     listLiveState,
     liveStateProp,
     running,
     waitingForUser,
     blockingCompaction,
     liveTurnTail,
-    transcriptTruncated,
-    earlierStatus,
-    onLoadEarlier,
-    unreadAnchorSeq,
-    showThinking,
-    showTools,
-    scrollToBottomPresent,
-    scrollToBottomVisible,
-    unreadCount,
-    onScrollToBottomClick,
-    onSelectBot,
-    onSelectTask,
-    onOpenHandoff,
-    onOpenSubagent,
-    onOpenRunsDialog,
-    onDecideApproval,
-    onOpenLightbox,
-    onOpenBotMessage,
-    onOpenCompaction,
-    dismissedCompactionError,
-    onDismissCompactionError,
-    decisionAnswers,
-    onReply,
-    onLocateReply,
-  } = props;
+  } = live;
 
   return (
     <>
       <div
-        ref={scrollContainerRef}
-        onScroll={onScroll}
+        ref={scroll.scrollContainerRef}
+        onScroll={scroll.onScroll}
         data-chat-scroll=""
         className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden chat-scroll-pane [overflow-anchor:none] px-3 sm:px-6 lg:px-10 py-4 sm:py-6"
       >
@@ -137,26 +142,26 @@ export const ChatViewport: React.FC<ChatViewportProps> = (props) => {
                 schedules={schedules}
                 approvals={approvals}
                 liveState={listLiveState}
-                transcriptTruncated={transcriptTruncated}
+                transcriptTruncated={display.transcriptTruncated}
                 earlierStatus={earlierStatus}
                 onLoadEarlier={onLoadEarlier}
-                unreadAnchorSeq={unreadAnchorSeq}
-                showThinking={showThinking}
-                showTools={showTools}
+                unreadAnchorSeq={scroll.unreadAnchorSeq}
+                showThinking={display.showThinking}
+                showTools={display.showTools}
                 onSelectBot={onSelectBot}
-                onSelectTask={onSelectTask}
-                onOpenHandoff={onOpenHandoff}
-                onOpenSubagent={onOpenSubagent}
-                onOpenRunsDialog={onOpenRunsDialog}
+                onSelectTask={interactions.onSelectTask}
+                onOpenHandoff={interactions.onOpenHandoff}
+                onOpenSubagent={interactions.onOpenSubagent}
+                onOpenRunsDialog={interactions.onOpenRunsDialog}
                 onDecideApproval={onDecideApproval}
-                onOpenLightbox={onOpenLightbox}
-                onOpenBotMessage={onOpenBotMessage}
-                onOpenCompaction={onOpenCompaction}
-                dismissedCompactionError={dismissedCompactionError}
-                onDismissCompactionError={onDismissCompactionError}
-                decisionAnswers={decisionAnswers}
-                onReply={onReply}
-                onLocateReply={onLocateReply}
+                onOpenLightbox={interactions.onOpenLightbox}
+                onOpenBotMessage={interactions.onOpenBotMessage}
+                onOpenCompaction={interactions.onOpenCompaction}
+                dismissedCompactionError={interactions.dismissedCompactionError}
+                onDismissCompactionError={interactions.onDismissCompactionError}
+                decisionAnswers={interactions.decisionAnswers}
+                onReply={interactions.onReply}
+                onLocateReply={interactions.onLocateReply}
               />
               {/* `liveState` 只在调用方显式传入时下发（组件测试 / SSR 静态渲染）；生产路径由 `App` 渲染，
                   没有这个 prop，气泡就自己订阅流式字段 —— token 不会经过 `ChatArea`。 */}
@@ -168,29 +173,29 @@ export const ChatViewport: React.FC<ChatViewportProps> = (props) => {
                 trailingProcessGroup={liveTurnTail.trailingProcessGroup}
                 activeBot={activeBot}
                 allBots={allBots}
-                showThinking={showThinking}
-                showTools={showTools}
+                showThinking={display.showThinking}
+                showTools={display.showTools}
                 hideHeader={liveTurnTail.hideHeader}
                 onSelectBot={onSelectBot}
               />
             </ErrorBoundary>
           )}
-          <div ref={messagesEndRef} data-messages-end="true" />
+          <div ref={scroll.messagesEndRef} data-messages-end="true" />
         </div>
       </div>
 
-      {scrollToBottomPresent && (
+      {scroll.scrollToBottomPresent && (
         <Hint label={t('chat.area.scrollBottom')}>
           <ChatMotionButton
-            visible={scrollToBottomVisible}
-            onClick={onScrollToBottomClick}
+            visible={scroll.scrollToBottomVisible}
+            onClick={scroll.onScrollToBottomClick}
             aria-label={t('chat.area.scrollBottom')}
-            aria-hidden={!scrollToBottomVisible || undefined}
-            tabIndex={!scrollToBottomVisible ? -1 : undefined}
+            aria-hidden={!scroll.scrollToBottomVisible || undefined}
+            tabIndex={!scroll.scrollToBottomVisible ? -1 : undefined}
           >
             <ArrowDown className="w-3.5 h-3.5" />
             <span className="text-[11px] font-medium">
-              {formatScrollBottomLabel(unreadCount, running)}
+              {formatScrollBottomLabel(scroll.unreadCount, running)}
             </span>
           </ChatMotionButton>
         </Hint>

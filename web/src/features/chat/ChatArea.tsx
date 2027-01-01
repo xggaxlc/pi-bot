@@ -13,6 +13,7 @@ import { useSlice } from '../../store/useStore';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { ChatActionsProvider } from './area/ChatActionsContext';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
 import { useInspectorPanel } from './area/useInspectorPanel';
@@ -251,271 +252,273 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     [ctrl.setPreviewQueueId],
   );
 
+  const handleCancelQueueEdit = useCallback(() => { void queueEdit.handleCancelQueueEdit(); }, [queueEdit.handleCancelQueueEdit]);
+  const handleDismissQueueEditError = useCallback(() => queueEdit.setQueueEditError(null), [queueEdit.setQueueEditError]);
+  const handleDismissQueueEditNotice = useCallback(() => queueEdit.setQueueEditRestored(false), [queueEdit.setQueueEditRestored]);
+
+  const chatActions = {
+    onSendMessage, onResetThread, onAbortThread, onSelectBot, onUpdateBot,
+    onSaveSchedule, onToggleScheduleEnabled, onRunScheduleNow, onCancelScheduleRun, onDeleteSchedule,
+    onSteerQueue, onInterruptQueue, onCancelQueue, onBeginEditQueue, onClearQueueEditDraft,
+    onReinsertQueue, onEditQueue, onDecideApproval, onUpdateTodos, onCancelFollowUp,
+    onOpenProviders, onOpenSettings, onOpenCommandPalette, onOpenMobileMenu, onRetryTranscript,
+  };
+
   return (
-    <div
-      style={
-        viewport
-          ? {
-              height: `${viewport.height}px`,
-              maxHeight: `${viewport.height}px`,
-              transform: viewport.offsetTop > 0 ? `translateY(${viewport.offsetTop}px)` : undefined,
-            }
-          : undefined
-      }
-      className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex overflow-hidden min-w-0 relative"
-    >
-      <div className="flex-1 flex flex-col min-w-0 h-full">
-        <ChatHeaderBar
-          activeBot={activeBot}
-          unreadTotal={unreadTotal}
-          turns={ctrl.turns}
-          maxTurns={ctrl.maxTurns}
-          turnBudgetTight={ctrl.turnBudgetTight}
-          contextTokens={ctrl.contextTokens}
-          contextWindow={ctrl.contextWindow}
-          enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
-          runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
-          stoppableCount={ctrl.stoppableCount}
-          rightPanelOpen={rightPanelOpenRaw}
-          hasRunningTasks={tasks.some((t) => t.status === 'running')}
-          transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
-          transcriptSyncStartedAt={transcriptSyncStartedAt}
-          transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
-          onOpenMobileMenu={onOpenMobileMenu}
-          onOpenCommandPalette={onOpenCommandPalette}
-          onOpenSchedulesInspector={openSchedulesInspector}
-          onOpenStopAll={() => ctrl.openStopAll()}
-          onOpenConfirmReset={() => ctrl.openConfirmReset()}
-          onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
-        />
-
-        <OtherApprovalsBanner
-          otherPendingApprovals={otherPendingApprovals}
-          allBots={allBots}
-          onSelectBot={onSelectBot}
-        />
-
-        <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
-          <ChatAreaBanners
-            activeConversationId={activeConversationId}
-            liveState={liveState}
-            showSyncError={transcriptView.kind === 'chat'}
-            transcriptSyncError={transcriptSyncError}
-            onRetryTranscript={retryTranscriptView}
-            onUpdateTodos={onUpdateTodos}
-            onCancelFollowUp={onCancelFollowUp}
+    <ChatActionsProvider actions={chatActions}>
+      <div
+        style={
+          viewport
+            ? {
+                height: `${viewport.height}px`,
+                maxHeight: `${viewport.height}px`,
+                transform: viewport.offsetTop > 0 ? `translateY(${viewport.offsetTop}px)` : undefined,
+              }
+            : undefined
+        }
+        className="flex-1 h-full bg-[var(--bg-surface)] text-[var(--text-primary)] flex overflow-hidden min-w-0 relative"
+      >
+        <div className="flex-1 flex flex-col min-w-0 h-full">
+          <ChatHeaderBar
+            activeBot={activeBot}
+            unreadTotal={unreadTotal}
+            turns={ctrl.turns}
+            maxTurns={ctrl.maxTurns}
+            turnBudgetTight={ctrl.turnBudgetTight}
+            contextTokens={ctrl.contextTokens}
+            contextWindow={ctrl.contextWindow}
+            enabledBotSchedulesCount={ctrl.enabledBotSchedulesCount}
+            runningBotSchedulesCount={ctrl.runningBotSchedulesCount}
+            stoppableCount={ctrl.stoppableCount}
+            rightPanelOpen={rightPanelOpenRaw}
+            hasRunningTasks={tasks.some((t) => t.status === 'running')}
+            transcriptSyncing={transcriptView.kind === 'chat' && transcriptSyncing}
+            transcriptSyncStartedAt={transcriptSyncStartedAt}
+            transcriptSyncError={transcriptView.kind === 'chat' ? transcriptSyncError : null}
+            onOpenMobileMenu={onOpenMobileMenu}
+            onOpenCommandPalette={onOpenCommandPalette}
+            onOpenSchedulesInspector={openSchedulesInspector}
+            onOpenStopAll={() => ctrl.openStopAll()}
+            onOpenConfirmReset={() => ctrl.openConfirmReset()}
+            onToggleRightPanel={() => updateRightPanelOpen(!rightPanelOpenRaw)}
           />
 
-          <ChatViewport
-            scrollContainerRef={scroll.scrollContainerRef}
-            messagesEndRef={scroll.messagesEndRef}
-            onScroll={handleChatScroll}
-            transcriptView={transcriptView}
-            onRetryTranscript={retryTranscriptView}
+          <OtherApprovalsBanner
+            otherPendingApprovals={otherPendingApprovals}
+            allBots={allBots}
+            onSelectBot={onSelectBot}
+          />
+
+          <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+            <ChatAreaBanners
+              activeConversationId={activeConversationId}
+              liveState={liveState}
+              showSyncError={transcriptView.kind === 'chat'}
+              transcriptSyncError={transcriptSyncError}
+              onRetryTranscript={retryTranscriptView}
+              onUpdateTodos={onUpdateTodos}
+              onCancelFollowUp={onCancelFollowUp}
+            />
+
+            <ChatViewport
+              activeBot={activeBot}
+              activeConversationId={activeConversationId}
+              allBots={allBots}
+              entries={entries}
+              tasks={tasks}
+              schedules={schedules}
+              approvals={approvals}
+              display={{ showThinking, showTools, transcriptTruncated }}
+              transcript={{
+                view: transcriptView,
+                onRetry: retryTranscriptView,
+                earlierStatus: earlier.earlierStatus,
+                onLoadEarlier: earlier.loadEarlier,
+              }}
+              live={{
+                listLiveState,
+                liveStateProp,
+                running: Boolean(liveState?.running),
+                waitingForUser: liveState?.waitingForUser,
+                blockingCompaction,
+                liveTurnTail,
+              }}
+              scroll={{
+                scrollContainerRef: scroll.scrollContainerRef,
+                messagesEndRef: scroll.messagesEndRef,
+                onScroll: handleChatScroll,
+                unreadAnchorSeq: scroll.unreadAnchorSeq,
+                unreadCount: scroll.unreadCount,
+                scrollToBottomPresent: scrollToBottomPresence.present,
+                scrollToBottomVisible: scrollToBottomPresence.visible,
+                onScrollToBottomClick: scroll.handleScrollToBottomClick,
+              }}
+              interactions={{
+                onSelectTask: ctrl.handleSelectTask,
+                onOpenHandoff: ctrl.handleOpenHandoff,
+                onOpenSubagent: ctrl.handleOpenSubagent,
+                onOpenRunsDialog: ctrl.handleOpenRunsDialog,
+                onOpenLightbox: ctrl.handleOpenLightbox,
+                onOpenBotMessage: ctrl.handleOpenBotMessage,
+                onOpenCompaction: ctrl.handleOpenCompaction,
+                dismissedCompactionError: ctrl.dismissedCompactionError,
+                onDismissCompactionError: ctrl.handleDismissCompactionError,
+                decisionAnswers,
+                onReply: queueEdit.handleReply,
+                onLocateReply: handleLocateReply,
+              }}
+            />
+          </div>
+
+          <ChatComposerDock
             activeBot={activeBot}
             activeConversationId={activeConversationId}
             allBots={allBots}
-            entries={entries}
-            tasks={tasks}
-            schedules={schedules}
-            approvals={approvals}
-            listLiveState={listLiveState}
-            liveStateProp={liveStateProp}
-            running={Boolean(liveState?.running)}
-            waitingForUser={liveState?.waitingForUser}
-            blockingCompaction={blockingCompaction}
-            liveTurnTail={liveTurnTail}
-            transcriptTruncated={transcriptTruncated}
-            earlierStatus={earlier.earlierStatus}
-            onLoadEarlier={earlier.loadEarlier}
-            unreadAnchorSeq={scroll.unreadAnchorSeq}
-            showThinking={showThinking}
-            showTools={showTools}
-            scrollToBottomPresent={scrollToBottomPresence.present}
-            scrollToBottomVisible={scrollToBottomPresence.visible}
-            unreadCount={scroll.unreadCount}
-            onScrollToBottomClick={scroll.handleScrollToBottomClick}
-            onSelectBot={onSelectBot}
-            onSelectTask={ctrl.handleSelectTask}
-            onOpenHandoff={ctrl.handleOpenHandoff}
-            onOpenSubagent={ctrl.handleOpenSubagent}
-            onOpenRunsDialog={ctrl.handleOpenRunsDialog}
-            onDecideApproval={onDecideApproval}
-            onOpenLightbox={ctrl.handleOpenLightbox}
-            onOpenBotMessage={ctrl.handleOpenBotMessage}
-            onOpenCompaction={ctrl.handleOpenCompaction}
-            dismissedCompactionError={ctrl.dismissedCompactionError}
-            onDismissCompactionError={ctrl.handleDismissCompactionError}
-            decisionAnswers={decisionAnswers}
-            onReply={queueEdit.handleReply}
-            onLocateReply={handleLocateReply}
+            availableModels={availableModels}
+            liveState={liveState}
+            queue={{
+              expanded: ctrl.queueExpanded,
+              onExpandedChange: ctrl.setQueueExpanded,
+              canSteer: canSteerQueue,
+              onStartEdit: queueEdit.handleStartEditQueue,
+              onOpenLightbox: handleOpenLightboxFromQueue,
+              onPreviewItem: handlePreviewQueueItem,
+            }}
+            queueEdit={{
+              activeEditSession: queueEdit.activeEditSession,
+              cancelling: queueEdit.cancellingQueueEdit,
+              error: queueEdit.queueEditError,
+              restored: queueEdit.queueEditRestored,
+              onCancel: handleCancelQueueEdit,
+              onDismissError: handleDismissQueueEditError,
+              onDismissNotice: handleDismissQueueEditNotice,
+            }}
+            reply={{
+              current: queueEdit.reply,
+              present: replyPresence.present,
+              visible: replyPresence.visible,
+              value: replyPresence.value,
+              onLocate: handleLocateReply,
+              onClear: queueEdit.handleClearReply,
+            }}
+            composer={{
+              inputRef: queueEdit.composerInputRef,
+              inputBarHandleRef: queueEdit.inputBarHandleRef,
+              onSendMessage: queueEdit.handleSendReply,
+              onAbort: ctrl.handleAbort,
+              onBeforeSend: scroll.snapToBottomForSend,
+            }}
+            onSlashNewTopic={activeBot ? ({ consume }) => ctrl.openConfirmReset(consume) : undefined}
+            onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? ({ consume }) => ctrl.openStopAll(consume) : undefined}
+            onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
           />
         </div>
 
-        <ChatComposerDock
+        {/* 插件工作区并排分栏（通用可扩展面板位，随插件动态挂载与卸载） */}
+        <WorkspacePanelDock activeBot={activeBot} conversationId={activeConversationId} />
+
+        {/* 右侧折叠面板 (按需懒加载) */}
+        {rightPanelOpen ? (
+          <ErrorBoundary title="dialogs.eb.inspector">
+            <Suspense fallback={<InspectorSkeleton />}>
+              <RightTaskPanel
+                open={rightPanelPresence.visible}
+                onClose={() => updateRightPanelOpen(false)}
+                tasks={tasks}
+                allBots={allBots}
+                activeBot={activeBot}
+                liveState={liveState}
+                availableModels={availableModels}
+                developerMode={showTools}
+                conversationId={activeConversationId}
+                onSelectTask={(task) => openWork(task)}
+                schedules={schedules}
+                onCreateSchedule={() => { setEditingSchedule(null); setScheduleModalOpen(true); }}
+                onViewSchedule={(schedule: ScheduledTask) => setDetailScheduleId(schedule.id)}
+                onEditSchedule={(schedule: ScheduledTask) => { setEditingSchedule(schedule); setScheduleModalOpen(true); }}
+                onOpenScheduleRuns={(schedule: ScheduledTask) => setRunsDialogTarget({ scheduleId: schedule.id })}
+                onToggleScheduleEnabled={onToggleScheduleEnabled}
+                onRunScheduleNow={onRunScheduleNow}
+                onCancelScheduleRun={onCancelScheduleRun}
+                onDeleteSchedule={onDeleteSchedule}
+                onCancelFollowUp={onCancelFollowUp}
+                topicsPanel={ctrl.effectiveTopicsPanel}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+
+        <ChatAreaModals
           activeBot={activeBot}
-          activeConversationId={activeConversationId}
           allBots={allBots}
-          availableModels={availableModels}
-          liveState={liveState}
-          queueExpanded={ctrl.queueExpanded}
-          onQueueExpandedChange={ctrl.setQueueExpanded}
-          canSteerQueue={canSteerQueue}
-          onSteerQueue={onSteerQueue}
-          onInterruptQueue={onInterruptQueue}
-          onCancelQueue={onCancelQueue}
-          onBeginEditQueue={onBeginEditQueue}
-          onStartEditQueue={queueEdit.handleStartEditQueue}
-          onEditQueue={onEditQueue}
-          onOpenLightbox={handleOpenLightboxFromQueue}
-          onPreviewQueueItem={handlePreviewQueueItem}
-          activeEditSession={queueEdit.activeEditSession}
-          cancellingQueueEdit={queueEdit.cancellingQueueEdit}
-          queueEditError={queueEdit.queueEditError}
-          queueEditRestored={queueEdit.queueEditRestored}
-          onCancelQueueEdit={() => void queueEdit.handleCancelQueueEdit()}
-          onDismissQueueEditError={() => queueEdit.setQueueEditError(null)}
-          onDismissQueueEditNotice={() => queueEdit.setQueueEditRestored(false)}
-          reply={queueEdit.reply}
-          replyPresencePresent={replyPresence.present}
-          replyPresenceVisible={replyPresence.visible}
-          replyPresenceValue={replyPresence.value}
-          onLocateReply={handleLocateReply}
-          onClearReply={queueEdit.handleClearReply}
-          onUpdateBot={onUpdateBot}
-          onSendMessage={queueEdit.handleSendReply}
-          composerInputRef={queueEdit.composerInputRef}
-          inputBarHandleRef={queueEdit.inputBarHandleRef}
-          onAbort={ctrl.handleAbort}
-          onOpenProviders={onOpenProviders}
-          onOpenSettings={onOpenSettings}
-          onBeforeSend={scroll.snapToBottomForSend}
-          onSlashNewTopic={activeBot ? ({ consume }) => ctrl.openConfirmReset(consume) : undefined}
-          onSlashStopAll={activeBot && ctrl.stoppableCount > 0 ? ({ consume }) => ctrl.openStopAll(consume) : undefined}
-          onSlashSchedule={activeBot ? openSchedulesInspector : undefined}
+          botById={ctrl.botById}
+          conversationId={activeConversationId}
+          display={{ showTools, showThinking, defaultTimezone }}
+          preview={{
+            currentHandoffTask,
+            openTopic: ctrl.openTopic,
+            openTopicNextId: ctrl.openTopicNextId,
+            onCloseTopic: () => ctrl.setOpenTopic(null),
+            historyEntryId: historyTarget?.conversationId === activeConversationId ? historyTarget?.entryId : undefined,
+            onCloseHistoryEntry: closeHistoryTarget,
+            onHighlightHistoryEntry: highlightLocated,
+            queueItem: ctrl.previewQueueItem,
+            onCloseQueueItem: () => ctrl.setPreviewQueueId(null),
+            botMessage: ctrl.previewBotMessage,
+            onCloseBotMessage: () => ctrl.setPreviewBotMessage(null),
+            compaction: ctrl.previewCompaction,
+            onCloseCompaction: () => ctrl.setPreviewCompaction(null),
+          }}
+          schedule={{
+            modalOpen: scheduleModalOpen,
+            onModalOpenChange: setScheduleModalOpen,
+            editing: editingSchedule,
+            detail: ctrl.detailSchedule,
+            onCloseDetail: () => setDetailScheduleId(null),
+            onEditFromDetail: (schedule: ScheduledTask) => { setEditingSchedule(schedule); setScheduleModalOpen(true); },
+            onOpenRunsFromDetail: (schedule: ScheduledTask) => setRunsDialogTarget({ scheduleId: schedule.id }),
+            runsSchedule: ctrl.runsDialogSchedule,
+            runsRunId: runsDialogTarget?.runId ?? null,
+            onCloseRuns: () => setRunsDialogTarget(null),
+          }}
+          session={{
+            stopAllConversationId: ctrl.stopAllConversationId,
+            confirmResetOpen: ctrl.confirmResetOpen,
+            resetHasActiveSwarm: ctrl.hasActiveSwarmForReset,
+            resetCanCancelSwarm: ctrl.canCancelSwarmForReset,
+            resetSwarmAction: ctrl.resetSwarmAction,
+            onResetSwarmActionChange: ctrl.setResetSwarmAction,
+            onConfirmResetOpenChange: ctrl.handleConfirmResetOpenChange,
+            resetError: ctrl.resetError,
+            onClearResetError: () => ctrl.setResetError(''),
+            resetting: ctrl.resetting,
+            onConfirmReset: ctrl.handleConfirmReset,
+            stopAllOpen: ctrl.stopAllOpen,
+            onStopAllOpenChange: ctrl.handleStopAllOpenChange,
+            onStopAllStopped: ctrl.handleStopAllStopped,
+            queueEditIdlePrompt:
+              queueEdit.activeEditSession && queueEdit.queueEditIdleOpen
+                ? {
+                    open: true,
+                    previewText: queueEdit.activeEditSession.original.text,
+                    attachmentCount: queueEdit.activeEditSession.original.attachments?.length ?? 0,
+                    hasSavedDraft: queueEdit.activeEditSession.hasSavedDraft,
+                  }
+                : null,
+            onQueueEditIdleOpenChange: queueEdit.setQueueEditIdleOpen,
+            onQueueEditIdleKeep: queueEdit.handleQueueEditIdleKeep,
+            onQueueEditIdleDiscard: queueEdit.handleQueueEditIdleDiscard,
+          }}
+          lightbox={{
+            active: ctrl.lightbox,
+            images: ctrl.lightboxImages,
+            onIndexChange: (nextIndex) => {
+              if (nextIndex === null) ctrl.setLightbox(null);
+              else ctrl.setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null));
+            },
+          }}
         />
       </div>
-
-      {/* 插件工作区并排分栏（通用可扩展面板位，随插件动态挂载与卸载） */}
-      <WorkspacePanelDock activeBot={activeBot} conversationId={activeConversationId} />
-
-      {/* 右侧折叠面板 (按需懒加载) */}
-      {rightPanelOpen ? (
-        <ErrorBoundary title="dialogs.eb.inspector">
-          <Suspense fallback={<InspectorSkeleton />}>
-            <RightTaskPanel
-              open={rightPanelPresence.visible}
-              onClose={() => updateRightPanelOpen(false)}
-              tasks={tasks}
-              allBots={allBots}
-              activeBot={activeBot}
-              liveState={liveState}
-              availableModels={availableModels}
-              developerMode={showTools}
-              conversationId={activeConversationId}
-              onSelectTask={(task) => {
-                openWork(task);
-              }}
-              schedules={schedules}
-              onCreateSchedule={() => {
-                setEditingSchedule(null);
-                setScheduleModalOpen(true);
-              }}
-              onViewSchedule={(schedule: ScheduledTask) => {
-                setDetailScheduleId(schedule.id);
-              }}
-              onEditSchedule={(schedule: ScheduledTask) => {
-                setEditingSchedule(schedule);
-                setScheduleModalOpen(true);
-              }}
-              onOpenScheduleRuns={(schedule: ScheduledTask) => {
-                setRunsDialogTarget({ scheduleId: schedule.id });
-              }}
-              onToggleScheduleEnabled={onToggleScheduleEnabled}
-              onRunScheduleNow={onRunScheduleNow}
-              onCancelScheduleRun={onCancelScheduleRun}
-              onDeleteSchedule={onDeleteSchedule}
-              onCancelFollowUp={onCancelFollowUp}
-              topicsPanel={ctrl.effectiveTopicsPanel}
-            />
-          </Suspense>
-        </ErrorBoundary>
-      ) : null}
-
-      <ChatAreaModals
-        activeBot={activeBot}
-        allBots={allBots}
-        botById={ctrl.botById}
-        conversationId={activeConversationId}
-        stopAllConversationId={ctrl.stopAllConversationId}
-        showTools={showTools}
-        showThinking={showThinking}
-        defaultTimezone={defaultTimezone}
-        currentHandoffTask={currentHandoffTask}
-        openTopic={ctrl.openTopic}
-        historyEntryId={historyTarget?.conversationId === activeConversationId ? historyTarget?.entryId : undefined}
-        onCloseHistoryEntry={closeHistoryTarget}
-        onHighlightHistoryEntry={highlightLocated}
-        openTopicNextId={ctrl.openTopicNextId}
-        onCloseTopic={() => ctrl.setOpenTopic(null)}
-        previewQueueItem={ctrl.previewQueueItem}
-        onClosePreviewQueue={() => ctrl.setPreviewQueueId(null)}
-        previewBotMessage={ctrl.previewBotMessage}
-        onClosePreviewBotMessage={() => ctrl.setPreviewBotMessage(null)}
-        previewCompaction={ctrl.previewCompaction}
-        onClosePreviewCompaction={() => ctrl.setPreviewCompaction(null)}
-        scheduleModalOpen={scheduleModalOpen}
-        onScheduleModalOpenChange={setScheduleModalOpen}
-        editingSchedule={editingSchedule}
-        onSaveSchedule={onSaveSchedule}
-        detailSchedule={ctrl.detailSchedule}
-        onCloseDetailSchedule={() => setDetailScheduleId(null)}
-        onEditFromDetail={(schedule: ScheduledTask) => {
-          setEditingSchedule(schedule);
-          setScheduleModalOpen(true);
-        }}
-        onOpenRunsFromDetail={(schedule: ScheduledTask) => {
-          setRunsDialogTarget({ scheduleId: schedule.id });
-        }}
-        onToggleScheduleEnabled={onToggleScheduleEnabled}
-        onCancelScheduleRun={onCancelScheduleRun}
-        runsDialogSchedule={ctrl.runsDialogSchedule}
-        runsDialogRunId={runsDialogTarget?.runId ?? null}
-        onCloseRunsDialog={() => setRunsDialogTarget(null)}
-        onRunScheduleNow={onRunScheduleNow}
-        confirmResetOpen={ctrl.confirmResetOpen}
-        resetHasActiveSwarm={ctrl.hasActiveSwarmForReset}
-        resetCanCancelSwarm={ctrl.canCancelSwarmForReset}
-        resetSwarmAction={ctrl.resetSwarmAction}
-        onResetSwarmActionChange={ctrl.setResetSwarmAction}
-        onConfirmResetOpenChange={ctrl.handleConfirmResetOpenChange}
-        resetError={ctrl.resetError}
-        onClearResetError={() => ctrl.setResetError('')}
-        resetting={ctrl.resetting}
-        onConfirmReset={ctrl.handleConfirmReset}
-        stopAllOpen={ctrl.stopAllOpen}
-        onStopAllOpenChange={ctrl.handleStopAllOpenChange} onStopAllStopped={ctrl.handleStopAllStopped}
-        queueEditIdlePrompt={
-          queueEdit.activeEditSession && queueEdit.queueEditIdleOpen
-            ? {
-                open: true,
-                previewText: queueEdit.activeEditSession.original.text,
-                attachmentCount: queueEdit.activeEditSession.original.attachments?.length ?? 0,
-                hasSavedDraft: queueEdit.activeEditSession.hasSavedDraft,
-              }
-            : null
-        }
-        onQueueEditIdleOpenChange={queueEdit.setQueueEditIdleOpen}
-        onQueueEditIdleKeep={queueEdit.handleQueueEditIdleKeep}
-        onQueueEditIdleDiscard={queueEdit.handleQueueEditIdleDiscard}
-        lightbox={ctrl.lightbox}
-        lightboxImages={ctrl.lightboxImages}
-        onLightboxIndexChange={(nextIndex) => {
-          if (nextIndex === null) ctrl.setLightbox(null);
-          else ctrl.setLightbox((prev) => (prev ? { ...prev, index: nextIndex } : null));
-        }}
-        onSelectBot={onSelectBot}
-      />
-    </div>
+    </ChatActionsProvider>
   );
 };

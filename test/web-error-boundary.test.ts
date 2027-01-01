@@ -65,7 +65,7 @@ const SITES: BoundarySite[] = [
     title: 'dialogs.eb.todo',
   },
   {
-    source: 'features/chat/area/ChatAreaModals.tsx',
+    source: 'features/chat/area/ChatSessionModals.tsx',
     condition: 'stopAllDialogOpen',
     tag: 'StopAllDialog',
     skeleton: 'ModalSkeleton',

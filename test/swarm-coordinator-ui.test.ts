@@ -1117,35 +1117,49 @@ test('ChatAreaModals reset dialog lets user choose pause vs cancel when Swarm is
   const baseProps = {
     activeBot: null,
     allBots: [],
-    showThinking: false,
-    previewQueueItem: null,
-    onClosePreviewQueue: () => {},
-    previewBotMessage: null,
-    onClosePreviewBotMessage: () => {},
     botById: () => undefined,
-    previewCompaction: null,
-    onClosePreviewCompaction: () => {},
-    scheduleModalOpen: false,
-    onScheduleModalOpenChange: () => {},
-    editingSchedule: null,
-    runsDialogSchedule: null,
-    runsDialogRunId: null,
-    onCloseRunsDialog: () => {},
-    confirmResetOpen: true,
-    resetHasActiveSwarm: true,
-    resetCanCancelSwarm: true,
-    resetSwarmAction: 'pause',
-    onResetSwarmActionChange: () => {},
-    onConfirmResetOpenChange: () => {},
-    resetError: '',
-    onClearResetError: () => {},
-    resetting: false,
-    onConfirmReset: async () => {},
-    stopAllOpen: false,
-    onStopAllOpenChange: () => {},
-    lightbox: null,
-    lightboxImages: [],
-    onLightboxIndexChange: () => {},
+    conversationId: null,
+    display: { showTools: false, showThinking: false },
+    preview: {
+      currentHandoffTask: null,
+      openTopic: null,
+      openTopicNextId: null,
+      onCloseTopic: () => {},
+      queueItem: null,
+      onCloseQueueItem: () => {},
+      botMessage: null,
+      onCloseBotMessage: () => {},
+      compaction: null,
+      onCloseCompaction: () => {},
+    },
+    schedule: {
+      modalOpen: false,
+      onModalOpenChange: () => {},
+      editing: null,
+      runsSchedule: null,
+      runsRunId: null,
+      onCloseRuns: () => {},
+    },
+    session: {
+      stopAllConversationId: '',
+      confirmResetOpen: true,
+      resetHasActiveSwarm: true,
+      resetCanCancelSwarm: true,
+      resetSwarmAction: 'pause' as const,
+      onResetSwarmActionChange: () => {},
+      onConfirmResetOpenChange: () => {},
+      resetError: '',
+      onClearResetError: () => {},
+      resetting: false,
+      onConfirmReset: async () => {},
+      stopAllOpen: false,
+      onStopAllOpenChange: () => {},
+    },
+    lightbox: {
+      active: null,
+      images: [],
+      onIndexChange: () => {},
+    },
     onSelectBot: () => {},
   };
 
@@ -1156,8 +1170,11 @@ test('ChatAreaModals reset dialog lets user choose pause vs cancel when Swarm is
       tree = (renderer.create as any)(
         h(ChatAreaModals, {
           ...baseProps,
-          onResetSwarmActionChange: (action: string) => {
-            pickedAction = action;
+          session: {
+            ...baseProps.session,
+            onResetSwarmActionChange: (action: string) => {
+              pickedAction = action;
+            },
           },
         }),
         { createNodeMock },
@@ -1174,7 +1191,12 @@ test('ChatAreaModals reset dialog lets user choose pause vs cancel when Swarm is
 
     // Closing-only swarm falls back to static warning without radio options.
     await renderer.act(async () => {
-      tree.update(h(ChatAreaModals, { ...baseProps, resetCanCancelSwarm: false }));
+      tree.update(
+        h(ChatAreaModals, {
+          ...baseProps,
+          session: { ...baseProps.session, resetCanCancelSwarm: false },
+        }),
+      );
     });
     assert.ok(JSON.stringify(tree.toJSON()).includes('开启新话题会先暂停该 Swarm'));
     assert.equal(tree.root.findAll((n: any) => n.props?.['data-testid'] === 'reset-swarm-action-cancel').length, 0);
