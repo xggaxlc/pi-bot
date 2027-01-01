@@ -221,3 +221,44 @@ export function removeOwnedPluginCss(pluginId: string, owned: Set<HTMLStyleEleme
 export function ensurePluginCssRegistrar(): void {
   globalThis.__PI_BOT_REGISTER_PLUGIN_CSS__ = registerPluginCss;
 }
+
+export function reconcilePluginCssCapture(
+  pluginId: string,
+  capture: PluginCssCapture,
+  ownedStyles: Set<HTMLStyleElement>,
+  isCurrentLoad: () => boolean,
+): boolean {
+  const mountChunks = (chunks: string[]): boolean => {
+    for (const css of chunks) {
+      if (!isCurrentLoad()) return false;
+      const el = mountPluginCss(pluginId, css);
+      if (el) ownedStyles.add(el);
+    }
+    return true;
+  };
+
+  if (capture.chunks.length > 0) {
+    if (!isCurrentLoad()) {
+      flushPluginCssCaptureToCache(capture, true);
+      return true;
+    }
+    const committed = commitPluginCssCapture(capture);
+    if (committed.hadPrefix) {
+      removeOwnedPluginCss(pluginId, ownedStyles);
+      return mountChunks(committed.chunks);
+    }
+    return true;
+  }
+
+  if (!isCurrentLoad()) {
+    flushPluginCssCaptureToCache(capture, true);
+    return true;
+  }
+  const reusable = getPluginCssCacheEntry(pluginId, capture.normalizedBundleUrl);
+  if (reusable && reusable.chunks.length > 0) {
+    reusable.committed = true;
+    reusable.latestCaptureId = undefined;
+    return mountChunks(reusable.chunks);
+  }
+  return true;
+}
