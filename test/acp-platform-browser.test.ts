@@ -42,7 +42,7 @@ const {
   createBrowserExtPlugin,
 } = await import('../src/plugins/browser-ext.js');
 const { validateEmulateArgs } = await import('../src/plugins/browser-ext-emulate.js');
-const { BROWSER_WRITE_TOOLS } = await import('../src/runtime/browser-approval.js');
+const { BROWSER_WRITE_TOOLS } = await import('../src/runtime/browser-ext/approval.js');
 const { AcpPlatformBridge } = await import('../src/runtime/acp-platform-bridge.js');
 const { OneShotApprovalStore, canonicalToolArgsFingerprint } = await import(
   '../src/runtime/acp-platform-bridge/approval-ticket.js'
@@ -52,8 +52,8 @@ const { extractToolUpdateOutput } = await import('../src/runtime/acp/protocol-op
 const { extractTrustedPlatformToolName, mapAcpToolKindToRegisteredName } = await import(
   '../src/runtime/acp/tool-mapping.js'
 );
-const { browserExtBuiltinVersion } = await import('../src/runtime/browser-ext-package.js');
-const { BROWSER_EXT_WS_PATH } = await import('../src/runtime/browser-ext-relay.js');
+const { browserExtBuiltinVersion } = await import('../src/runtime/browser-ext/package.js');
+const { BROWSER_EXT_WS_PATH } = await import('../src/runtime/browser-ext/relay.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
 

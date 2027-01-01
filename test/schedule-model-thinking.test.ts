@@ -112,8 +112,8 @@ const { setRoutineAwaitSliceMsForTest } = await import('../src/runtime/work-task
 const {
   resolveRoutineExecutionModel,
   resolveRoutineScheduleOverrides,
-} = await import('../src/runtime/routine-model.js');
-const { RoutineTaskDefinition } = await import('../src/runtime/routine-task.js');
+} = await import('../src/runtime/routines/model.js');
+const { RoutineTaskDefinition } = await import('../src/runtime/routines/task.js');
 const { hasExplicitAcpThreadModel, resolveTurnAcpModelAndThinking } = await import('../src/runtime/acp/direct-chat/shared.js');
 const {
   applySessionModelOverride,

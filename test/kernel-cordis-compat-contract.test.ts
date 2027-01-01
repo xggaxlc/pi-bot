@@ -10,7 +10,7 @@ import {
   onCordisFiberStatus,
   releaseCordisFiberProvisions,
   wrapCordisFiberDispose,
-} from '../src/kernel/cordis-compat.js';
+} from '../src/kernel/host/cordis-compat.js';
 
 /** Provide an arbitrary (non PiBotCoreServices typed) service name on any Cordis context. */
 function provideRaw(ctx: Context, name: string, value: unknown): void {

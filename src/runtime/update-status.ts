@@ -1,6 +1,6 @@
 import type { Context } from 'hono';
-import { checkUpdate } from '../cli/update.js';
-import type { UpdateCheckResult } from '../cli/update.js';
+import { checkUpdate } from '../ops/update-git/index.js';
+import type { UpdateCheckResult } from '../ops/update-git/index.js';
 
 /**
  * `GET /api/system/update-status` 的进程内缓存。

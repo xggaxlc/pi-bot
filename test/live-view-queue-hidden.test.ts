@@ -10,7 +10,7 @@ process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_TEST = '1';
 
 const { createLiveView, isHiddenInternalEntry } = await import('../src/runtime/live-view.js');
-const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });

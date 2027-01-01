@@ -12,8 +12,8 @@ import {
   createBrowserExtPlugin,
 } from '../../../plugins/browser-ext.js';
 import { isProtectedSecretsTarget } from '../../approval-helpers.js';
-import { BROWSER_WRITE_TOOLS } from '../../browser-approval.js';
-import { validateBrowserUploadFile } from '../../browser-ext-upload.js';
+import { BROWSER_WRITE_TOOLS } from '../../browser-ext/approval.js';
+import { validateBrowserUploadFile } from '../../browser-ext/upload.js';
 import type { PluginServices } from '../../services.js';
 import type { OneShotApprovalScope } from '../approval-ticket.js';
 import {

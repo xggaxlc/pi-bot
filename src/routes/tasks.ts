@@ -2,14 +2,28 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { obj, oneOf, opt, str } from '@earendil-works/pi-schema';
+import type { Conversation } from '@earendil-works/pi-durable';
 import { WORK_HISTORY_PAGE_SIZE } from '../contracts/work.js';
-import type { WorkPageCursor } from '../db.js';
-import type { TaskStatus } from '../domain/types.js';
+import type { BotDb, TaskQuery, WorkPageCursor } from '../db.js';
+import type { BoardTask, TaskStatus } from '../domain/types.js';
 import { decodeWorkCursor } from '../runtime/work-items-read.js';
 import { createLogger } from '../log.js';
 import { projectClientBoardTask, projectClientSubagentRun } from '../runtime/client-work.js';
-import type { Platform } from '../runtime/platform.js';
+import type { CollabService } from '../runtime/collab-service.js';
+import type { WorkService } from '../runtime/work.js';
 import { parseJsonBody } from './http.js';
+
+export interface TasksRouteDeps {
+  readonly db: Pick<BotDb, 'getSubagent' | 'getTask' | 'listSubagents' | 'listSubagentsPaged' | 'listTasksPaged'>;
+  assignTask: WorkService['assignTask'];
+  cancelTask: WorkService['cancelTask'];
+  continueTask: WorkService['continueTask'];
+  messageTask: WorkService['messageTask'];
+  cancelSubagent: CollabService['cancelSubagent'];
+  messageSubagent: CollabService['messageSubagent'];
+  ensureDmThread(botId: string): Promise<Conversation>;
+  tasks(filter?: TaskQuery): Promise<BoardTask[]>;
+}
 
 const log = createLogger('tasks');
 
@@ -67,7 +81,7 @@ const cancelWorkSchema = obj({
   reason: opt(str()),
 });
 
-export function registerTasks(app: Hono, platform: Platform): void {
+export function registerTasks(app: Hono, platform: TasksRouteDeps): void {
   app.get('/api/tasks', async (c) => {
     const status = c.req.query('status');
     const botId = c.req.query('botId');

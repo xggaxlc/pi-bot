@@ -132,8 +132,8 @@ test('接线抽取：lazy 的模块路径与具名导出都从 AST 读（不靠�
   );
 
   // 真实文件上验一遍（`findLazyWirings` 按路径读盘）：模块路径要按源码文件所在目录归一化。
-  const settings = findLazyWirings('app/App.tsx').find((wiring) => wiring.tag === 'SettingsModal');
-  assert.ok(settings !== undefined, 'App.tsx 里找不到 SettingsModal 的 lazy 接线');
+  const settings = findLazyWirings('app/AppModalsHost.tsx').find((wiring) => wiring.tag === 'SettingsModal');
+  assert.ok(settings !== undefined, 'AppModalsHost.tsx 里找不到 SettingsModal 的 lazy 接线');
   assert.equal(settings.module, 'features/settings/SettingsModal', '相对路径要按接线所在文件归一化');
   assert.equal(settings.exportName, 'SettingsModal');
   assert.ok(settings.line > 0, '行号要有（失败信息靠它定位）');

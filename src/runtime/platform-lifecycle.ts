@@ -143,7 +143,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.kernel.acp.bindAgents({
     getAgent: (id: string) => listAcpAgentsStatus().find((agent) => agent.id === id),
     getAgentRevision: (id: string) => getAcpAgentConfigRevision(id),
-    runAgentCommand: (input: import('../kernel/acp-registry.js').KernelAcpRunAgentCommandInput) =>
+    runAgentCommand: (input: import('../kernel/services/acp-registry.js').KernelAcpRunAgentCommandInput) =>
       runAcpAgentCommand(input),
     upsertAgent: (id: string, input: import('../contracts/acp.js').AcpAgentInput) => {
       if (!isValidAcpAgentId(id)) {
@@ -187,7 +187,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
   p.kernel.channels.bindRuntime({
     store: p.store,
     ensureDmThread: (botId: string) => p.ensureDmThread(botId),
-    sendNative: async (input: import('../kernel/channel-service.js').KernelChannelNativeSendInput) => {
+    sendNative: async (input: import('../kernel/services/channel-service.js').KernelChannelNativeSendInput) => {
       await p.collab.refreshBeforeDispatch(input.conversationId);
       await input.conversation.submit(
         {
@@ -200,7 +200,7 @@ export async function startPlatform(platform: Platform): Promise<void> {
         ctx,
       );
     },
-    sendAcp: async (input: import('../kernel/channel-service.js').KernelChannelAcpSendInput) => {
+    sendAcp: async (input: import('../kernel/services/channel-service.js').KernelChannelAcpSendInput) => {
       return p.conversations.deliverAcpKernelChannelMessage({
         conversation: input.conversation,
         conversationId: input.conversationId,
@@ -214,11 +214,11 @@ export async function startPlatform(platform: Platform): Promise<void> {
         },
       });
     },
-    enqueuePersistedAcpWake: async (input: import('../kernel/channel-service.js').KernelPersistedAcpWakeInput) => {
+    enqueuePersistedAcpWake: async (input: import('../kernel/services/channel-service.js').KernelPersistedAcpWakeInput) => {
       await p.conversations.deliverAcpPersistedWake(input);
     },
     hasPersistedAcpWake: (sourceKind: string, sourceId: string) => p.db.hasAcpPendingWake(sourceKind, sourceId),
-    submitNativeInput: async (input: import('../kernel/channel-service.js').KernelSubmitNativeInput) => {
+    submitNativeInput: async (input: import('../kernel/services/channel-service.js').KernelSubmitNativeInput) => {
       await p.collab.refreshBeforeDispatch(input.conversationId);
       return await input.conversation.submit(
         {

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
-import { pendingPluginLockCount, withPluginLock } from '../src/kernel/plugin-locks.js';
+import { pendingPluginLockCount, withPluginLock } from '../src/kernel/host/plugin-locks.js';
 
 const tempDirs: string[] = [];
 const globalKeys: string[] = [];

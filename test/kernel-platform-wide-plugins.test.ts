@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { KernelPluginsDb } from '../src/db/kernel-plugins.js';
 import { normalizePlatformWidePluginState } from '../src/domain/plugin-scope.js';
-import { computePresetPluginState } from '../src/kernel/creator-state.js';
+import { computePresetPluginState } from '../src/kernel/creator/creator-state.js';
 import { KernelPluginCreatorService, PluginKernel, validateKernelPluginManifest } from '../src/kernel/index.js';
 import { REPO_BUILTIN_KERNEL_PLUGINS_DIR } from '../src/kernel/manifest.js';
 

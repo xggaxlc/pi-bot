@@ -52,7 +52,7 @@ const {
   approvalSessionKindOf,
   resolveApprovalSource,
 } = await import('../src/runtime/approval-helpers.js');
-const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
 
 const ctx = BACKGROUND_CONTEXT;
 const model = { provider: 'pi-test', modelId: 'test-catalog-levels' };

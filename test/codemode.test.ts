@@ -157,7 +157,7 @@ const { codemodeMcpNamespaces, removeMcpServer, upsertMcpServer, closeAllMcpClie
 const { createCodemodePlugin, closeCodemodeSandbox } = await import('../src/plugins/codemode.js');
 const { createApprovals } = await import('../src/runtime/approvals.js');
 const { createLiveView } = await import('../src/runtime/live-view.js');
-const { formatThreadEntry } = await import('../src/runtime/live-view-entries.js');
+const { formatThreadEntry } = await import('../src/runtime/live-view/entries.js');
 
 const fakeModel = { provider: 'fake', modelId: 'fake-1' };
 const alpha = platform.store.createBot({ name: 'Alpha', model: fakeModel });

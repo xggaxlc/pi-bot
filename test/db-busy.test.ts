@@ -146,7 +146,7 @@ test('synchronous defaults to NORMAL and can be raised to FULL for one connectio
   );
 
   // `revoke()` lives on this connection. Dropping the option turns the DELETE back into NORMAL.
-  const sessions = fs.readFileSync(path.join(import.meta.dirname, '../src/runtime/browser-sessions.ts'), 'utf8');
+  const sessions = fs.readFileSync(path.join(import.meta.dirname, '../src/runtime/browser-ext/sessions.ts'), 'utf8');
   assert.match(sessions, /openDb\(file,\s*\{\s*synchronous:\s*'FULL'\s*\}\)/);
 });
 

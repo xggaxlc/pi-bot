@@ -1,44 +1,42 @@
-import { renderPrompt } from '../../../prompts/render.js';
+import { createBotCommPlugin } from '../../../plugins/bot-comm.js';
+import type { PluginServices } from '../../services.js';
+import { projectSinglePluginTool } from '../plugin-adapter.js';
 import type { McpToolDef } from '../types.js';
 
 export function buildSecretsToolDefinitions(): McpToolDef[] {
+  const botComm = createBotCommPlugin({} as PluginServices);
+  const requestSecret = projectSinglePluginTool(botComm, 'request_secret');
+  const listSecrets = projectSinglePluginTool(botComm, 'list_secrets');
+
   return [
     {
-      name: 'request_secret',
+      ...requestSecret,
       description: [
-        renderPrompt('tools/request_secret').trim(),
+        requestSecret.description,
         'ACP 会话补充：用户通过卡片提交后，凭据会保存在当前 Bot 的隔离凭据库中，外部 CLI 进程不会直接收到明文；请通过平台 MCP 工具 `secret_bash` 以 `$KEY_NAME` 引用使用。',
       ].join('\n'),
       inputSchema: {
-        type: 'object',
+        ...requestSecret.inputSchema,
         properties: {
+          ...(requestSecret.inputSchema.properties as Record<string, unknown>),
           name: {
             type: 'string',
             description:
               '注入本 Bot 隔离凭据库的环境变量名（大写字母开头，仅含大写字母/数字/下划线，长度 2–64，如 GITHUB_TOKEN）；在 `secret_bash` 中通过 `$KEY_NAME` 引用。',
-          },
-          label: {
-            type: 'string',
-            description: '卡片展示的凭据标题（最多 120 字符，例如「GitHub Personal Access Token」）。',
           },
           reason: {
             type: 'string',
             description: '向用户说清为什么需要该凭据、用途及必要影响（≤ 500 字，直接在卡片内展示）。',
           },
         },
-        required: ['name', 'label', 'reason'],
       },
     },
     {
-      name: 'list_secrets',
+      ...listSecrets,
       description: [
-        renderPrompt('tools/list_secrets').trim(),
+        listSecrets.description,
         'ACP 会话补充：这里列出的凭据可在平台 MCP 工具 `secret_bash` 中通过 `$KEY_NAME` 引用。',
       ].join('\n'),
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
     },
     {
       name: 'secret_bash',

@@ -1,7 +1,7 @@
 import type { Harness } from '@earendil-works/pi-durable';
 import { conversationIdOf } from '../../../domain/conversation-id.js';
 import { AppThread } from '../../../domain/docs.js';
-import type { KernelAcpPromptSectionDescriptor } from '../../../kernel/acp-registry.js';
+import type { KernelAcpPromptSectionDescriptor } from '../../../kernel/services/acp-registry.js';
 import type { AcpBridgeSessionContext } from '../../acp-platform-bridge/types.js';
 import { ctx, log } from './shared.js';
 

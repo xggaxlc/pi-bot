@@ -129,11 +129,38 @@ test('缺译文回退英语，不回退中文', () => {
   assert.equal(i18n.translateFromCatalog(catalogs, 'zh-Hant', 'demo.absent'), 'demo.absent');
 });
 
-test('三种语言的 key 完全一致', () => {
+test('三种语言的 key 完全一致且拆分子文件之间无重复 key', async () => {
   const expected = Object.keys(i18n.LOCALE_MESSAGES.en).sort();
   for (const locale of ['zh-Hans', 'zh-Hant']) {
     const actual = Object.keys(i18n.LOCALE_MESSAGES[locale] ?? {}).sort();
     assert.deepEqual(actual, expected, `${locale} 的 key 与 en 不一致`);
+  }
+
+  const fsMod = await import('node:fs');
+  const pathMod = await import('node:path');
+  const { parseSync } = await import('oxc-parser');
+  const barrels = new Set(['index.ts', 'settingsCore.ts', 'settingsIntegrations.ts', 'dialogs.ts']);
+  for (const locale of ['en', 'zh-Hans', 'zh-Hant']) {
+    const dir = pathMod.join(webRoot, 'src', 'lib', 'i18n', 'locales', locale);
+    const seen = new Map<string, string>();
+    const duplicates: string[] = [];
+    for (const file of fsMod.readdirSync(dir).filter((f) => f.endsWith('.ts') && !barrels.has(f)).sort()) {
+      const fullPath = pathMod.join(dir, file);
+      const src = fsMod.readFileSync(fullPath, 'utf8');
+      const parsed = parseSync(fullPath, src);
+      assert.equal(parsed.errors.length, 0, `${locale}/${file} parse error`);
+      const exportDecl = parsed.program.body.find((s: any) => s.type === 'ExportNamedDeclaration') as any;
+      let init = exportDecl?.declaration?.declarations?.[0]?.init;
+      if (init?.type === 'TSAsExpression') init = init.expression;
+      for (const prop of init?.properties ?? []) {
+        if (prop.type !== 'Property') continue;
+        const key = prop.key.type === 'Literal' ? String(prop.key.value) : String(prop.key.name);
+        const prev = seen.get(key);
+        if (prev) duplicates.push(`${locale}: ${key} in ${prev} & ${file}`);
+        else seen.set(key, file);
+      }
+    }
+    assert.deepEqual(duplicates, [], `${locale} 拆分子文件间存在重复 key`);
   }
 });
 

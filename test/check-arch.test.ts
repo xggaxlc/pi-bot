@@ -570,6 +570,22 @@ test('src/routes 不得依赖 src/server → 红', () => {
   assert.match(red.output, /src\/routes 不得依赖 src\/server/);
 });
 
+test('src/routes 不得依赖 src/runtime/platform.ts（value 与 type 均红）', () => {
+  for (const [label, line] of [
+    ['type', "import type { Platform } from '../runtime/platform.js';"],
+    ['value', "import { TRANSCRIPT_WINDOW_DEFAULT } from '../runtime/platform.js';"],
+  ] as const) {
+    const tree = {
+      ...cleanTree(),
+      'src/runtime/platform.ts': ['export class Platform {}', 'export const TRANSCRIPT_WINDOW_DEFAULT = 200;'],
+      'src/routes/demo.ts': [line, 'export const ok = true;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `routes -> platform (${label}) 必须红：\n${red.output}`);
+    assert.match(red.output, /src\/routes 不得依赖 src\/runtime\/platform\.ts/);
+  }
+});
+
 test('src/contracts 不得引入 node:* / hono / @earendil-works/* 或域实现 → 红', () => {
   const tree1 = {
     ...cleanTree(),
@@ -586,4 +602,240 @@ test('src/contracts 不得引入 node:* / hono / @earendil-works/* 或域实现 
   const red2 = runGuard({ ...tree2, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
   assert.equal(red2.status, 1, red2.output);
   assert.match(red2.output, /src\/contracts 不得依赖契约目录外的仓库模块/);
+});
+
+test('src/ops 不得依赖 src/cli / src/routes / src/runtime / src/server / src/config.ts → 红', () => {
+  const cases: Array<[string, string, Record<string, string[]>]> = [
+    ['config', '../config.js', { 'src/config.ts': ['export const PATHS = {};'] }],
+    ['cli', '../cli/foo.js', { 'src/cli/foo.ts': ['export const foo = 1;'] }],
+    ['routes', '../routes/bar.js', { 'src/routes/bar.ts': ['export const bar = 1;'] }],
+    ['runtime', '../runtime/baz.js', { 'src/runtime/baz.ts': ['export const baz = 1;'] }],
+    ['server', '../server.js', { 'src/server.ts': ['export const app = {};'] }],
+  ];
+  for (const [label, specifier, extra] of cases) {
+    const tree = {
+      ...cleanTree(),
+      ...extra,
+      'src/ops/probe.ts': [`import '${specifier}';`, 'export const x = 1;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `ops -> ${label} 必须红：\n${red.output}`);
+    assert.match(red.output, /src\/ops 不得依赖 src\/cli \/ src\/routes \/ src\/runtime \/ src\/server \/ src\/config\.ts/);
+  }
+});
+
+test('kernel-plugins 不得直接依赖宿主内部实现；允许 pi-bot/kernel、pi-bot/client 与 src/contracts', () => {
+  const forbidden: Array<[string, string, Record<string, string[]>]> = [
+    ['runtime', '../../src/runtime/baz.js', { 'src/runtime/baz.ts': ['export const baz = 1;'] }],
+    ['routes', '../../src/routes/bar.js', { 'src/routes/bar.ts': ['export const bar = 1;'] }],
+    ['db', '../../src/db/store.js', { 'src/db/store.ts': ['export const store = 1;'] }],
+    ['server', '../../src/server.js', { 'src/server.ts': ['export const app = {};'] }],
+    ['cli', '../../src/cli/foo.js', { 'src/cli/foo.ts': ['export const foo = 1;'] }],
+    ['ops', '../../src/ops/bak.js', { 'src/ops/bak.ts': ['export const bak = 1;'] }],
+    ['web', '../../' + 'web/src/util.js', { 'web/src/util.ts': ['export const util = 1;'] }],
+  ];
+  for (const [label, specifier, extra] of forbidden) {
+    const tree = {
+      ...cleanTree(),
+      ...extra,
+      'kernel-plugins/demo/index.ts': [`import '${specifier}';`, 'export const x = 1;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `kernel-plugins -> ${label} 必须红：\n${red.output}`);
+    assert.match(red.output, /kernel-plugins 不得直接依赖宿主内部实现/);
+  }
+
+  const allowedTree = {
+    ...cleanTree(),
+    'src/contracts/shared.ts': ['export type Shared = string;'],
+    'src/kernel/public.ts': ['export const k = 1;'],
+    'kernel-plugins/tsconfig.json': [
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            'pi-bot/kernel': ['../src/kernel/public.ts'],
+            'pi-bot/client': ['./types/pi-bot-client.d.ts'],
+          },
+        },
+      }),
+    ],
+    'kernel-plugins/types/pi-bot-client.d.ts': ["declare module 'pi-bot/client' { export const a: number; }"],
+    'kernel-plugins/demo/index.ts': [
+      "import { k } from 'pi-bot/kernel';",
+      "import type { Shared } from '../../src/contracts/shared.js';",
+      'export const x: Shared = String(k);',
+    ],
+    'kernel-plugins/demo/client.ts': ["import { a } from 'pi-bot/client';", 'export const c = a;'],
+  };
+  const ok = runGuard({ ...allowedTree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(ok.status, 0, `kernel-plugins 合法边界导入必须绿：\n${ok.output}`);
+});
+
+test('TSImportType（import(...).Type）被识别为 type 边：跨层规则拦红、合法路径绿、不构成值循环', () => {
+  const redTree = {
+    ...cleanTree(),
+    'src/runtime/platform.ts': ['export interface Platform { ok: boolean }'],
+    'src/routes/demo.ts': [
+      "export type Dep = import('../runtime/platform.js').Platform;",
+    ],
+  };
+  const red = runGuard({ ...redTree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(red.status, 1, `TSImportType 指向 platform.ts 必须红：\n${red.output}`);
+  assert.match(red.output, /src\/routes\/demo\.ts -> src\/runtime\/platform\.ts/);
+  assert.match(red.output, /\[type\]/);
+  assert.match(red.output, /src\/routes 不得依赖 src\/runtime\/platform\.ts/);
+
+  const greenTree = {
+    ...cleanTree(),
+    'src/contracts/shared.ts': ['export interface Shared { ok: boolean }'],
+    'src/routes/demo.ts': [
+      "export type Dep = import('../contracts/shared.js').Shared;",
+    ],
+  };
+  const ok = runGuard({ ...greenTree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(ok.status, 0, `TSImportType 指向合法 contracts 必须绿：\n${ok.output}`);
+
+  // 互相用 TSImportType 引用不构成运行期值循环
+  const typeCycle = {
+    ...cleanTree(),
+    'src/runtime/a.ts': ["export type A = import('./b.js').B;", 'export const a = 1;'],
+    'src/runtime/b.ts': ["export type B = import('./a.js').A;", 'export const b = 1;'],
+  };
+  const okCycle = runGuard({ ...typeCycle, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(okCycle.status, 0, `TSImportType 不得计为值循环：\n${okCycle.output}`);
+});
+
+test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；非字面量或属性方法 require 不误报', () => {
+  const cases: Array<[string, string, string]> = [
+    ['import-equals', "import rt = require('../runtime/thing.js'); export const x = rt;", '[value]'],
+    ['import-type-equals', "import type rt = require('../runtime/thing.js'); export type X = typeof rt;", '[type]'],
+    ['export-import-equals', "export import rt = require('../runtime/thing.js');", '[value]'],
+    ['require-literal', "const rt = require('../runtime/thing.js'); export const x = rt;", '[value]'],
+    ['require-template', 'const rt = require(`../runtime/thing.js`); export const x = rt;', '[value]'],
+  ];
+  for (const [label, line, expectedKind] of cases) {
+    const tree = {
+      ...cleanTree(),
+      'src/db/leak.ts': [line],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `${label} 跨层依赖必须红：\n${red.output}`);
+    assert.match(red.output, /src\/db\/leak\.ts -> src\/runtime\/thing\.ts/);
+    assert.ok(red.output.includes(expectedKind), `${label} 期望标记 ${expectedKind}，实际：\n${red.output}`);
+    assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+  }
+
+  // `obj.require(...)` 与变量参数 `require(name)` 不是静态模块边，不应误报
+  const cleanRequire = {
+    ...cleanTree(),
+    'src/db/safe.ts': [
+      "const obj = { require: (s: string) => s };",
+      "export const a = obj.require('../runtime/thing.js');",
+      "declare const req: (s: string) => unknown;",
+      "const name = '../runtime/thing.js';",
+      'export const b = req(name);',
+    ],
+  };
+  const ok = runGuard({ ...cleanRequire, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(ok.status, 0, `obj.require 或动态参数不应误报：\n${ok.output}`);
+});
+
+test('kernel-plugins-no-host-internals 默认拒绝：非白名单宿主目录与 kernel 内部文件均红，仅放行自身/contracts/public.ts', () => {
+  const forbidden: Array<[string, string, Record<string, string[]>]> = [
+    ['domain', '../../src/domain/thing.js', {}],
+    ['config', '../../src/config.js', { 'src/config.ts': ['export const C = 1;'] }],
+    ['security', '../../src/security/net-guard.js', { 'src/security/net-guard.ts': ['export const g = 1;'] }],
+    ['kernel-host', '../../src/kernel/host/host.js', { 'src/kernel/host/host.ts': ['export const h = 1;'] }],
+    ['kernel-types', '../../src/kernel/types.js', { 'src/kernel/types.ts': ['export type T = string;'] }],
+  ];
+  for (const [label, specifier, extra] of forbidden) {
+    const tree = {
+      ...cleanTree(),
+      ...extra,
+      'kernel-plugins/demo/index.ts': [`import type { } from '${specifier}';`, 'export const x = 1;'],
+    };
+    const red = runGuard({ ...tree, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+    assert.equal(red.status, 1, `kernel-plugins -> ${label} 必须被默认拒绝：\n${red.output}`);
+    assert.match(red.output, /kernel-plugins 不得直接依赖宿主内部实现/);
+  }
+
+  // 允许 kernel-plugins 自身、src/contracts.ts、src/contracts/*、src/kernel/public.ts
+  const allowed = {
+    ...cleanTree(),
+    'src/contracts.ts': ['export type RootContract = string;'],
+    'src/contracts/shared.ts': ['export type Shared = number;'],
+    'src/kernel/public.ts': ['export const k = 1;'],
+    'kernel-plugins/demo/helper.ts': ['export const helper = 2;'],
+    'kernel-plugins/demo/index.ts': [
+      "import { helper } from './helper.js';",
+      "import { k } from '../../src/kernel/public.js';",
+      "import type { RootContract } from '../../src/contracts.js';",
+      "import type { Shared } from '../../src/contracts/shared.js';",
+      'export const x: Shared = helper + k;',
+      'export type R = RootContract;',
+    ],
+  };
+  const ok = runGuard({ ...allowed, 'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }) });
+  assert.equal(ok.status, 0, `kernel-plugins 白名单边界必须绿：\n${ok.output}`);
+});
+
+test('kernel-plugins/tsconfig.json 通配 paths（*）与多 target 解析：阻止别名绕过', () => {
+  const base = {
+    ...cleanTree(),
+    'src/kernel/public.ts': ['export const k = 1;'],
+    'src/runtime/secret.ts': ['export const secret = 1;'],
+    'kernel-plugins/local/ok.ts': ['export const ok = 1;'],
+    'kernel-plugins/local/both.ts': ['export const both = 1;'],
+    'src/runtime/both.ts': ['export const bothSecret = 2;'],
+    'kernel-plugins/tsconfig.json': [
+      JSON.stringify({
+        compilerOptions: {
+          paths: {
+            'pi-bot/kernel': ['../src/kernel/public.ts'],
+            'pi-bot/*': ['../src/runtime/*'],
+            '@mix/*': ['./missing/*', '../src/runtime/*'],
+            '@mixnm/*': ['../web/node_modules/pkg/*', '../src/runtime/*'],
+            '@both/*': ['./local/*', '../src/runtime/*'],
+            '@trav/*': ['../web/node_modules/../../src/runtime/*'],
+            '@dyn/*': ['../web/*'],
+            '*': ['../src/domain/*'],
+          },
+        },
+      }),
+    ],
+  };
+
+  // 1. 精确别名优先于通配：pi-bot/kernel → public.ts 绿；* 兜底遇到不存在的 npm 包名不报悬空
+  const exactOk = runGuard({
+    ...base,
+    'kernel-plugins/demo/index.ts': [
+      "import { k } from 'pi-bot/kernel';",
+      "import React from 'react';",
+      'export const x = [k, React];',
+    ],
+    'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+  });
+  assert.equal(exactOk.status, 0, `精确别名与 npm 包名必须绿：\n${exactOk.output}`);
+
+  // 2. 各类通配、多 target 与路径穿越绕过都必须红
+  const bypassCases: Array<[string, string, string]> = [
+    ['wildcard-prefix', "import { secret } from 'pi-bot/secret';", 'src/runtime/secret.ts'],
+    ['multi-target-fallback', "import { secret } from '@mix/secret';", 'src/runtime/secret.ts'],
+    ['multi-target-after-node-modules', "import { secret } from '@mixnm/secret';", 'src/runtime/secret.ts'],
+    ['multi-target-both-exist', "import { both } from '@both/both';", 'src/runtime/both.ts'],
+    ['node-modules-traversal', "import { secret } from '@trav/secret';", 'src/runtime/secret.ts'],
+    ['substitution-traversal', "import { secret } from '@dyn/node_modules/../../src/runtime/secret';", 'src/runtime/secret.ts'],
+    ['bare-star-hits-domain', "import { tableName } from 'thing';", 'src/domain/thing.ts'],
+    ['ts-import-type-via-alias', "export type S = typeof import('pi-bot/secret').secret;", 'src/runtime/secret.ts'],
+  ];
+  for (const [label, line, expectedTarget] of bypassCases) {
+    const red = runGuard({
+      ...base,
+      'kernel-plugins/demo/index.ts': [line, 'export const mark = 1;'],
+      'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+    });
+    assert.equal(red.status, 1, `${label} 必须红：\n${red.output}`);
+    assert.ok(red.output.includes(expectedTarget), `${label} 期望命中 ${expectedTarget}，实际：\n${red.output}`);
+    assert.match(red.output, /kernel-plugins 不得直接依赖宿主内部实现/);
+  }
 });

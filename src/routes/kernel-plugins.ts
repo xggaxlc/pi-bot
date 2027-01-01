@@ -7,9 +7,9 @@ import {
   MAX_PLUGIN_ZIP_BYTES,
   MULTIPART_FRAME_SLACK_BYTES,
   buildPluginExportZip,
-} from '../kernel/creator-package.js';
+} from '../kernel/creator/creator-package.js';
 import type { KernelPluginCreatorService, PluginKernel } from '../kernel/index.js';
-import { withPluginLock } from '../kernel/plugin-locks.js';
+import { withPluginLock } from '../kernel/host/plugin-locks.js';
 import { BodyTooLargeError, parseJsonBody, readMultipartFormWithLimit } from './http.js';
 
 const scopeSchema = obj(

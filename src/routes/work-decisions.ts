@@ -4,8 +4,12 @@
 // 与现有写路由一样只过 `write-guard`（Origin + Content-Type），没有用户令牌。
 import type { Hono } from 'hono';
 import { arr, obj, opt, str } from '@earendil-works/pi-schema';
-import type { Platform } from '../runtime/platform.js';
+import type { WorkDecisions } from '../runtime/work-decisions.js';
 import { parseJsonBody } from './http.js';
+
+export interface WorkDecisionsRouteDeps {
+  answerWorkDecision: WorkDecisions['answerWorkDecision'];
+}
 
 const answerWorkDecisionQuestionSchema = obj({
   questionId: str(),
@@ -21,7 +25,7 @@ const answerWorkDecisionSchema = obj({
   answers: opt(arr(answerWorkDecisionQuestionSchema)),
 });
 
-export function registerWorkDecisions(app: Hono, platform: Platform): void {
+export function registerWorkDecisions(app: Hono, platform: WorkDecisionsRouteDeps): void {
   app.post('/api/work/:id/decisions/:progressId', async (c) => {
     const body = await parseJsonBody(c, answerWorkDecisionSchema, { fallback: {} });
     const result = await platform.answerWorkDecision({

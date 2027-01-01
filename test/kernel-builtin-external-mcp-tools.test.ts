@@ -68,7 +68,7 @@ const { Hono } = await import('hono');
 const { BUILTIN_EXTERNAL_MCP_TOOL_NAMES } = await import('../src/contracts/external-mcp.js');
 const { PluginKernel, builtinKernelPluginsDir } = await import('../src/kernel/index.js');
 const { registerKernelPlugins } = await import('../src/routes/kernel-plugins.js');
-const { ExternalMcpService } = await import('../src/runtime/external-mcp.js');
+const { ExternalMcpService } = await import('../src/runtime/external-mcp/service.js');
 
 const ALL_19_TOOLS = [
   'list_dir',

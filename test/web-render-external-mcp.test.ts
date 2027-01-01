@@ -200,7 +200,7 @@ test('settings.externalMcp.endpointHint：简繁英均不再写死旧数量「�
   const pathMod = await import('node:path');
   for (const locale of ['zh-Hans', 'zh-Hant', 'en']) {
     const content = fsMod.readFileSync(
-      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsIntegrations.ts`),
+      pathMod.resolve(`web/src/lib/i18n/locales/${locale}/settingsMcp.ts`),
       'utf8',
     );
     assert.ok(!content.includes('三个工具'), `${locale} must not say 三个工具`);
@@ -341,7 +341,7 @@ test('McpTab：插件启用 / 停用 / 加载失败时外部接入区块严格�
 test('ExternalMcpToolsTab：无重复大标题、接入区在工具区之前、全开/全关样式一致并按状态禁用', async () => {
   const pathMod = await import('node:path');
   const { create, act } = requireFromWeb('react-test-renderer');
-  const { KernelClientBundler } = await import('../src/kernel/client-bundler.js');
+  const { KernelClientBundler } = await import('../src/kernel/host/client-bundler.js');
   const { EXTERNAL_MCP_TOOL_CATALOG, EXTERNAL_MCP_TOOL_GROUPS, createDefaultSettings } = await import(
     '../kernel-plugins/external-mcp-tools/shared/catalog.js'
   );

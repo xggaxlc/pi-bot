@@ -1,20 +1,21 @@
-import { renderPrompt } from '../../../prompts/render.js';
+import { createBotCommPlugin } from '../../../plugins/bot-comm.js';
+import { createRemoteToolsPlugin } from '../../../plugins/remote-tools.js';
+import type { PluginServices } from '../../services.js';
+import { projectSinglePluginTool } from '../plugin-adapter.js';
 import type { McpToolDef } from '../types.js';
 
 export function buildPlatformToolDefinitions(): McpToolDef[] {
+  const services = {} as PluginServices;
+  const remoteTools = createRemoteToolsPlugin(services);
+  const botComm = createBotCommPlugin(services);
+  const nativeRemoteBash = (remoteTools.tools ?? []).find((t) => t.name === 'remote_bash')!;
+
   return [
-    {
-      name: 'env_list',
-      description: renderPrompt('tools/env_list').trim(),
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
-    },
-    {
-      name: 'remote_bash',
+    projectSinglePluginTool(remoteTools, 'env_list'),
+    projectSinglePluginTool(remoteTools, 'remote_bash', {
+      // ACP 桥没有原生 background/waitSec/daemon 参数，改由桥接层分窗托管 jobId/action。
       description: [
-        renderPrompt('tools/remote_bash').replace(/[^。]*?(?:background|waitSec|daemon)[^。]*。?/g, '').trim(),
+        nativeRemoteBash.description.replace(/[^。]*?(?:background|waitSec|daemon)[^。]*。?/g, '').trim(),
         '为避开外部会话 3 分钟单次 MCP 超时，桥接层单次最多同步等待 120 秒；若审批或命令执行未完成，会自动转后台托管并返回 jobId。',
         '传 jobId 并配合 action="wait"（继续等待）、"status"（查看最新输出尾部）或 "cancel"（取消并终止远端进程组）。',
       ].join(' '),
@@ -44,14 +45,7 @@ export function buildPlatformToolDefinitions(): McpToolDef[] {
           },
         },
       },
-    },
-    {
-      name: 'list_bots',
-      description: renderPrompt('tools/list_bots').trim(),
-      inputSchema: {
-        type: 'object',
-        properties: {},
-      },
-    },
+    }),
+    projectSinglePluginTool(botComm, 'list_bots'),
   ];
 }

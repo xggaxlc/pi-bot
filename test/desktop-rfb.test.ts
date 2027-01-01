@@ -5,7 +5,7 @@ import test from 'node:test';
 import * as desModule from '../kernel-plugins/desktop/server/des.js';
 import * as rfbModule from '../kernel-plugins/desktop/server/rfb.js';
 import * as wireModule from '../kernel-plugins/desktop/server/rfb-wire.js';
-import { KernelMediaService } from '../src/kernel/media-service.js';
+import { KernelMediaService } from '../src/kernel/services/media-service.js';
 
 const media = new KernelMediaService();
 const encodeWebp = (rgba: Buffer, width: number, height: number, quality: number) =>

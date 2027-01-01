@@ -45,11 +45,11 @@ interface BoundarySite {
 
 /** 8 处：App 里 5 个懒弹窗 + 工作台面板 + 待办面板 + 「全部停止」（插件面板如电脑桌面由 WorkspacePanelDock 统一包 ErrorBoundary）。 */
 const SITES: BoundarySite[] = [
-  { source: 'app/App.tsx', condition: 'settingsOpen', tag: 'SettingsModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.settings' },
-  { source: 'app/App.tsx', condition: 'editingBot', tag: 'EditBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.botSettings' },
-  { source: 'app/App.tsx', condition: 'createBotOpen', tag: 'CreateBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.createBot' },
-  { source: 'app/App.tsx', condition: 'createGroupOpen', tag: 'GroupNameModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.group' },
-  { source: 'app/App.tsx', condition: 'cloningBot', tag: 'CloneBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.clone' },
+  { source: 'app/AppModalsHost.tsx', condition: 'settingsOpen', tag: 'SettingsModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.settings' },
+  { source: 'app/AppModalsHost.tsx', condition: 'modals.editingBot', tag: 'EditBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.botSettings' },
+  { source: 'app/AppModalsHost.tsx', condition: 'modals.createBotOpen', tag: 'CreateBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.createBot' },
+  { source: 'app/AppModalsHost.tsx', condition: 'modals.createGroupOpen', tag: 'GroupNameModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.group' },
+  { source: 'app/AppModalsHost.tsx', condition: 'modals.cloningBot', tag: 'CloneBotModal', skeleton: 'ModalSkeleton', title: 'dialogs.eb.clone' },
   {
     source: 'features/chat/ChatArea.tsx',
     condition: 'rightPanelOpen',
@@ -58,7 +58,7 @@ const SITES: BoundarySite[] = [
     title: 'dialogs.eb.inspector',
   },
   {
-    source: 'features/chat/ChatArea.tsx',
+    source: 'features/chat/area/ChatAreaBanners.tsx',
     condition: 'hasTodos',
     tag: 'TodoPanel',
     skeleton: 'TodoPanelSkeleton',

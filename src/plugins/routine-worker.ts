@@ -2,7 +2,7 @@ import { defineExtension, defineTool } from '@earendil-works/pi-durable';
 import { renderPrompt } from '../prompts/render.js';
 import { routineCompleteParameters } from '../runtime/tool-params/routines.js';
 import { AppThread } from '../domain/docs.js';
-import { ROUTINE_COMPLETE_TOOL, ROUTINE_WORKER_EXTENSION } from '../runtime/routine-outcome.js';
+import { ROUTINE_COMPLETE_TOOL, ROUTINE_WORKER_EXTENSION } from '../runtime/routines/outcome.js';
 import { isRoutineWorkerSession } from '../runtime/session-kind.js';
 
 /**

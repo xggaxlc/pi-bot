@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { Hono } from 'hono';
-import { BrowserSessions } from '../src/runtime/browser-sessions.js';
+import { BrowserSessions } from '../src/runtime/browser-ext/sessions.js';
 import { authGuard, registerAuth, browserSessionOwner, parseCookieValue, verifySessionToken, createSessionToken } from '../src/routes/auth.js';
 import { writeGuard } from '../src/routes/write-guard.js';
 

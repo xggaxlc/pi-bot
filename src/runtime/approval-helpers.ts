@@ -3,7 +3,7 @@ import path from 'node:path';
 import { PATHS } from '../config.js';
 import type { ApprovalRequest, ApprovalSource } from '../contracts/work.js';
 import type { BotDb } from '../db.js';
-import { BROWSER_WRITE_TOOLS, summarizeBrowserActSteps } from './browser-approval.js';
+import { BROWSER_WRITE_TOOLS, summarizeBrowserActSteps } from './browser-ext/approval.js';
 import { getEnvironment } from '../domain/environments.js';
 import {
   POSIX_BACKSLASH_ESCAPE,

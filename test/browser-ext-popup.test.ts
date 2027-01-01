@@ -324,7 +324,7 @@ test('web card: list-only management with refresh, source and browser name', () 
   for (const removed of ['connectThis', 'manualTitle', 'remoteTitle', 'pairing-token', 'connectBtn', 'takeover']) {
     assert.equal(card.includes(removed), false, `Web 卡片不得再出现 ${removed}`);
   }
-  const i18n = fs.readFileSync(path.join(root, 'web/src/lib/i18n/locales/zh-Hans/settingsCore.ts'), 'utf8');
+  const i18n = fs.readFileSync(path.join(root, 'web/src/lib/i18n/locales/zh-Hans/settingsSecurity.ts'), 'utf8');
   assert.ok(i18n.includes("'settings.browser.cleanupDisconnected': '清理未连接记录'"));
   assert.ok(i18n.includes("'settings.browser.listTitle': '已连接的浏览器'"));
   assert.ok(i18n.includes("'settings.browser.refresh': '刷新'"));

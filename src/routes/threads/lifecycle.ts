@@ -1,11 +1,27 @@
 import type { Hono } from 'hono';
 import type { FollowUpStatus } from '../../contracts/followup.js';
-import type { Platform } from '../../runtime/platform.js';
-import { toFollowUpView } from '../../runtime/followups.js';
+import type { ConversationService } from '../../runtime/conversation-service.js';
+import { toFollowUpView, type FollowUpService } from '../../runtime/followups.js';
+import type { ModelManager } from '../../runtime/models.js';
+import type { ThreadService } from '../../runtime/threads.js';
 import { parseJsonBody } from '../http.js';
 import { archiveThreadSchema, resetThreadSchema, threadAgentSchema, updateTodosSchema } from './schemas.js';
 
-export function registerThreadLifecycle(app: Hono, platform: Platform): void {
+export interface ThreadLifecycleRouteDeps {
+  readonly followUps: Pick<FollowUpService, 'cancelFollowUp' | 'listFollowUps'>;
+  readonly models: Pick<ModelManager, 'resolve'>;
+  readonly threadService: Pick<ThreadService, 'setThreadAgentOverrides' | 'thread'>;
+  archiveThread(conversationId: string, archived: boolean): Promise<void>;
+  refreshMemory(conversationId: string): Promise<void>;
+  resetThread(
+    conversationId: string,
+    handoff?: string,
+    options?: { swarmAction?: 'pause' | 'cancel' },
+  ): Promise<void>;
+  updateTodos: ConversationService['updateTodos'];
+}
+
+export function registerThreadLifecycle(app: Hono, platform: ThreadLifecycleRouteDeps): void {
   app.post('/api/threads/:conversationId/archive', async (c) => {
     const body = await parseJsonBody(c, archiveThreadSchema, { fallback: {} });
     await platform.archiveThread(c.req.param('conversationId'), body.archived !== false);

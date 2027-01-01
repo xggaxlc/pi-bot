@@ -205,8 +205,8 @@ const { defineTask } = await import('@earendil-works/pi-durable');
 const { writeGlobalSettings } = await import('../src/domain/settings.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 const { taskContinueRequestId, reportRequestId } = await import('../src/runtime/work-ids.js');
-const { enqueueReceipt, getReceipt, markReceiptDelivered } = await import('../src/runtime/receipt-outbox-store.js');
-const { isMergeable } = await import('../src/runtime/delivery-batch.js');
+const { enqueueReceipt, getReceipt, markReceiptDelivered } = await import('../src/runtime/delivery/receipt-outbox-store.js');
+const { isMergeable } = await import('../src/runtime/delivery/batch.js');
 const { turnLimitCopy } = await import('../src/runtime/turn-limit.js');
 type WorkTask = import('../src/runtime/work-task.js').WorkTask;
 

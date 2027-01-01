@@ -255,8 +255,8 @@ test('usePresence & usePresenceValue: SSR 首帧语义与确定性退出/取消/
   }
 });
 
-test('web/src/index.css 定义全套进出场动画类、折叠类与 prefers-reduced-motion 降级规则', () => {
-  const css = readWebSource('index.css');
+test('web/src/styles/animations.css 定义全套进出场动画类、折叠类与 prefers-reduced-motion 降级规则', () => {
+  const css = readWebSource('styles/animations.css');
 
   const requiredSelectors = [
     '.animate-dialog-in',

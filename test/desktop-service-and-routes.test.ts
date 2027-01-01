@@ -20,8 +20,8 @@ process.env.PI_BOT_NO_SERVE = '1';
 delete process.env.PI_BOT_PASSWORD;
 
 const { app, platform } = await import('../src/server.js');
-const { KernelHttpService } = await import('../src/kernel/http-registry.js');
-const { KernelMediaService } = await import('../src/kernel/media-service.js');
+const { KernelHttpService } = await import('../src/kernel/services/http-registry.js');
+const { KernelMediaService } = await import('../src/kernel/services/media-service.js');
 const {
   DesktopService,
   buildIsolatedDesktopEnv,
@@ -47,7 +47,7 @@ const { verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.j
 const { AUTH_COOKIE_NAME, authenticateHeaders, createSessionToken, registerAuth, resolveInstanceSecret } = await import(
   '../src/routes/auth.js'
 );
-const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { BrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const { toAllowedHostSet, verifyHostHeader } = await import('../src/routes/host-guard.js');
 const { isOriginAllowed, toAllowedOriginSet } = await import('../src/routes/write-guard.js');
 

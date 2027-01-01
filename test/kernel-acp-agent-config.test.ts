@@ -27,9 +27,9 @@ delete process.env.PI_MODELS_PATH;
 process.env.PI_ACP_CONFIG_PATH = acpPath;
 
 const { Hono } = await import('hono');
-const { createGuardedPluginContext } = await import('../src/kernel/lifecycle-guard.js');
-const { KernelAcpService } = await import('../src/kernel/acp-registry.js');
-const { runKernelDryRunMount } = await import('../src/kernel/loader-utils.js');
+const { createGuardedPluginContext } = await import('../src/kernel/host/lifecycle-guard.js');
+const { KernelAcpService } = await import('../src/kernel/services/acp-registry.js');
+const { runKernelDryRunMount } = await import('../src/kernel/host/loader-utils.js');
 const {
   AcpConfigValidationError,
   findBotsBoundToAcpAgent,

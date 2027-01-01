@@ -14,16 +14,16 @@ import type { SchedulerService } from '../runtime/scheduler.js';
 import type { PluginServices } from '../runtime/services.js';
 import type { SwarmService } from '../runtime/swarm/service.js';
 import type { WorkService } from '../runtime/work.js';
-import type { KernelAcpService } from './acp-registry.js';
-import type { KernelChannelService } from './channel-service.js';
-import type { KernelExternalMcpService } from './external-mcp-registry.js';
-import type { KernelHarnessService } from './harness-registry.js';
-import type { KernelHttpService } from './http-registry.js';
-import type { KernelLifecycleService } from './lifecycle-service.js';
-import type { KernelMediaService } from './media-service.js';
-import type { KernelSecretsService } from './secrets-vault.js';
-import type { KernelStorageService } from './storage-service.js';
-import type { KernelUploadsService } from './uploads-service.js';
+import type { KernelAcpService } from './services/acp-registry.js';
+import type { KernelChannelService } from './services/channel-service.js';
+import type { KernelExternalMcpService } from './services/external-mcp-registry.js';
+import type { KernelHarnessService } from './services/harness-registry.js';
+import type { KernelHttpService } from './services/http-registry.js';
+import type { KernelLifecycleService } from './services/lifecycle-service.js';
+import type { KernelMediaService } from './services/media-service.js';
+import type { KernelSecretsService } from './services/secrets-vault.js';
+import type { KernelStorageService } from './services/storage-service.js';
+import type { KernelUploadsService } from './services/uploads-service.js';
 import type {
   KernelPluginView,
   KernelPluginsListResponse,

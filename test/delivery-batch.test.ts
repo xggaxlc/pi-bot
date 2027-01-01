@@ -25,9 +25,9 @@ import fs from 'node:fs';
 import test from 'node:test';
 
 const { BATCH_MAX_MS, BATCH_WINDOW_MS, batchFlushAt, bucketReceipts, isMergeable } = await import(
-  '../src/runtime/delivery-batch.js'
+  '../src/runtime/delivery/batch.js'
 );
-type BatchCandidate = import('../src/runtime/delivery-batch.js').BatchCandidate;
+type BatchCandidate = import('../src/runtime/delivery/batch.js').BatchCandidate;
 
 /** 一个固定的「现在」：用例只往前推它，不读真时钟。 */
 const T0 = 1_700_000_000_000;
@@ -194,7 +194,7 @@ test('12. 坏 completedAt（NaN / 缺失）抛错，不产出永远不刷的桶'
 test('13. 源码：不 submit、不读时钟、不连库、不 import platform.ts', () => {
   // 只扫代码不扫注释：注释里本来就要解释「为什么不能 submit」。
   const code = fs
-    .readFileSync(new URL('../src/runtime/delivery-batch.ts', import.meta.url), 'utf8')
+    .readFileSync(new URL('../src/runtime/delivery/batch.ts', import.meta.url), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^\s*\/\/.*$/gm, '');
   for (const banned of ['.submit(', 'Date.now', 'performance.now', 'new Date(', 'node:sqlite', 'platform', 'setTimeout']) {
@@ -203,7 +203,7 @@ test('13. 源码：不 submit、不读时钟、不连库、不 import platform.t
   const imports = [...code.matchAll(/^import .* from '([^']+)'/gm)].map((match) => match[1]);
   assert.deepEqual(
     imports,
-    ['../contracts/work.js', './turn-limit.js'],
+    ['../../contracts/work.js', '../turn-limit.js'],
     '合同层（可续跑 allowlist）+ 失败原因的**类型**；运行期不碰库、不读钟',
   );
   // 硬顶必须比窗口长，否则窗口形同虚设（桶永远在 60 秒那一刻刷）。

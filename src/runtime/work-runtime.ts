@@ -19,7 +19,7 @@ import { createLogger } from '../log.js';
 import type { EventBus } from './events.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import type { LiveStateView } from './live-view.js';
-import type { RoutineCompletion } from './routine-outcome.js';
+import type { RoutineCompletion } from './routines/outcome.js';
 import type { PluginServices } from './services.js';
 import { shouldDeliverRunResult, type ScheduledRunDelivery, type SchedulerService } from './scheduler.js';
 import { threadIndexRows } from '../db/thread-index.js';
@@ -30,20 +30,20 @@ import {
   createDeliveryLedger,
   receiptForMerge,
   type DeliveryLedger,
-} from './delivery-ledger.js';
-import { createReceiptSweep, type ReceiptSweep, type SweepOutcome } from './delivery-sweep.js';
+} from './delivery/ledger.js';
+import { createReceiptSweep, type ReceiptSweep, type SweepOutcome } from './delivery/sweep.js';
 import {
   createReceiptOutbox,
   type LegacyReconcileReport,
   type ReceiptOutbox,
-} from './receipt-outbox.js';
+} from './delivery/receipt-outbox.js';
 import {
   clearReceiptWithdrawn,
   getReceipt,
   getReceiptForWork,
   markReceiptWithdrawn,
   receiptIdForWorkItem,
-} from './receipt-outbox-store.js';
+} from './delivery/receipt-outbox-store.js';
 import { patchWorkRuntimeMeta, setWorkItemProgress, type WorkRuntimeMetaPatch } from './work-items-mutate.js';
 import { createWorkDeliveryPorts, deliverTerminalSides, type WorkDeliveryWiring } from './work-delivery.js';
 import { defineWorkTask, type WorkDelivery, type WorkDeliveryPorts, type WorkTask } from './work-task.js';

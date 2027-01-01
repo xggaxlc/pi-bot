@@ -16,19 +16,19 @@ import type { DomainStore } from '../domain/store.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import { isUnknownConversation } from './delete-cascade.js';
-import type { ReceiptRecord } from './delivery-confirm.js';
+import type { ReceiptRecord } from './delivery/confirm.js';
 import {
   type BatchFlushRow,
   batchReceiptInput,
   formatCrossResetContext,
   singleReceiptInput,
-} from './delivery-batch-flush.js';
+} from './delivery/batch-flush.js';
 import { getTailDmTopic } from './dm-topics-index.js';
-import { loadWorkRowsForReceipt, toReceiptRecord } from './delivery-ledger.js';
+import { loadWorkRowsForReceipt, toReceiptRecord } from './delivery/ledger.js';
 import { conversationIdOf } from '../domain/conversation-id.js';
 import { parentWorkOrderIsTerminal } from './parent-terminal.js';
-import type { ReceiptOutboxPorts, ReceiptTarget, SubmitReceiptResult } from './receipt-outbox.js';
-import type { ReceiptOutboxRow } from './receipt-outbox-store.js';
+import type { ReceiptOutboxPorts, ReceiptTarget, SubmitReceiptResult } from './delivery/receipt-outbox.js';
+import type { ReceiptOutboxRow } from './delivery/receipt-outbox-store.js';
 import type { SchedulerService } from './scheduler.js';
 import type { PluginServices } from './services.js';
 import { receiptCopyOf } from './work-delivery.js';

@@ -1,14 +1,18 @@
 import type { Context, Hono } from 'hono';
 import { obj, oneOf, opt } from '@earendil-works/pi-schema';
+import type { ApprovalRequest } from '../db.js';
 import { decideApprovalForPlatform } from '../runtime/approvals.js';
-import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody } from './http.js';
+
+export type ApprovalsRouteDeps = Parameters<typeof decideApprovalForPlatform>[0] & {
+  listApprovals(status?: string): ApprovalRequest[];
+};
 
 const decideApprovalSchema = obj({
   decision: opt(oneOf(['allow', 'deny', 'always'] as const)),
 });
 
-export function registerApprovals(app: Hono, platform: Platform): void {
+export function registerApprovals(app: Hono, platform: ApprovalsRouteDeps): void {
   app.get('/api/approvals', (c) => c.json(platform.listApprovals(c.req.query('status'))));
 
   const handleDecide = async (c: Context) => {

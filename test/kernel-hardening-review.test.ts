@@ -10,9 +10,9 @@ import type { AddressInfo } from 'node:net';
 import { Hono } from 'hono';
 import { WebSocket } from 'ws';
 import { KernelMediaService, KernelPluginCreatorService, PluginKernel } from '../src/kernel/index.js';
-import { KernelHttpService } from '../src/kernel/http-registry.js';
-import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
-import { createGuardedPluginContext } from '../src/kernel/lifecycle-guard.js';
+import { KernelHttpService } from '../src/kernel/services/http-registry.js';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/host/module-hooks.js';
+import { createGuardedPluginContext } from '../src/kernel/host/lifecycle-guard.js';
 import { Context } from 'cordis';
 
 const tempDirs: string[] = [];
@@ -392,7 +392,7 @@ test('hardening client-bundler: CSS file:// url()/@import is rejected while web 
     'evil.css': `@import "file:///etc/hosts"; body { background: url("file:///etc/passwd"); }`,
   });
   await assert.rejects(
-    () => import('../src/kernel/client-bundler.js').then(({ KernelClientBundler }) => new KernelClientBundler().bundle('css-esc', dir, 'client.js')),
+    () => import('../src/kernel/host/client-bundler.js').then(({ KernelClientBundler }) => new KernelClientBundler().bundle('css-esc', dir, 'client.js')),
     /file:\/\/ URLs/,
   );
 
@@ -403,6 +403,6 @@ test('hardening client-bundler: CSS file:// url()/@import is rejected while web 
     'ok.css': `.x { background: url('/api/own-icon'); mask-image: url('data:image/svg+xml;utf8,<svg/>'); }`,
   });
   await assert.doesNotReject(() =>
-    import('../src/kernel/client-bundler.js').then(({ KernelClientBundler }) => new KernelClientBundler().bundle('css-ok', okDir, 'client.js')),
+    import('../src/kernel/host/client-bundler.js').then(({ KernelClientBundler }) => new KernelClientBundler().bundle('css-ok', okDir, 'client.js')),
   );
 });

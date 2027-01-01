@@ -20,11 +20,12 @@ import {
   parseRequestedScope,
   type ExternalMcpOAuthOptions,
   type ResolvedOAuthClient,
-} from '../runtime/external-mcp-oauth.js';
-import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/external-mcp-oauth-ui.js';
-import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp.js';
-import type { Platform } from '../runtime/platform.js';
+} from '../runtime/external-mcp/oauth.js';
+import { renderOAuthConsentPage, renderOAuthErrorPage } from '../runtime/external-mcp/oauth-ui.js';
+import { ExternalMcpService, type ExternalMcpOptions } from '../runtime/external-mcp/service.js';
 import { clientIpKey, isTrustedProxy } from './auth.js';
+
+export type ExternalMcpRouteDeps = ConstructorParameters<typeof ExternalMcpService>[0];
 import { BodyTooLargeError, parseJsonBody, readRequestTextWithLimit } from './http.js';
 import { normalizeOrigin } from './write-guard.js';
 
@@ -270,7 +271,7 @@ async function validateAuthorizeParams(
  * - 管理 API（挂在 `/api/external-mcp/clients*`，走全局登录态 `authGuard`）：列已授权客户端 / 撤销
  * - 服务端入口 `POST /mcp`（顶层路径，只认 OAuth access token Bearer 鉴权）。
  */
-export function registerExternalMcp(app: Hono, platform: Platform, options: ExternalMcpRouteOptions = {}): void {
+export function registerExternalMcp(app: Hono, platform: ExternalMcpRouteDeps, options: ExternalMcpRouteOptions = {}): void {
   const oauth =
     options.oauth ??
     new ExternalMcpOAuthStore(options.oauthFile ?? PATHS.externalMcpOAuth, {

@@ -2,10 +2,13 @@
 // 约定：这里只做路由注册，不含业务逻辑；路径、方法、状态码、query 名、请求/响应形状与搬家前逐字一致。
 import type { Hono } from 'hono';
 import { nullable, obj, oneOf, opt, str, unknown } from '@earendil-works/pi-schema';
-import { TemplateNotFoundError } from '../domain/store.js';
+import { TemplateNotFoundError, type DomainStore } from '../domain/store.js';
 import type { BotConfig, ThinkingLevel } from '../domain/types.js';
-import type { Platform } from '../runtime/platform.js';
 import { parseJsonBody, templateFailure } from './http.js';
+
+export interface TemplatesRouteDeps {
+  readonly store: Pick<DomainStore, 'listTemplates' | 'createTemplate' | 'getTemplate' | 'saveTemplate' | 'deleteTemplate'>;
+}
 
 const templateBodySchema = obj(
   {
@@ -20,7 +23,7 @@ const templateBodySchema = obj(
   { open: true },
 );
 
-export function registerTemplates(app: Hono, platform: Platform): void {
+export function registerTemplates(app: Hono, platform: TemplatesRouteDeps): void {
   /** `GET /api/templates` — list all templates. Same list as `bootstrap.templates`. */
   app.get('/api/templates', (c) =>
     c.json(

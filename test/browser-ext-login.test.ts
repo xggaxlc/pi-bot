@@ -17,7 +17,7 @@ process.env.PI_BOT_DATA = dataDir;
 const { registerAuth, authGuard } = await import('../src/routes/auth.js');
 const { registerBrowserExt } = await import('../src/routes/browser-ext.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
-const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
+const { BrowserExtRelay } = await import('../src/runtime/browser-ext/relay.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });

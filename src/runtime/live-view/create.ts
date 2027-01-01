@@ -1,5 +1,5 @@
-import { createToolCallArgsCache } from '../live-view-entry-helpers.js';
-import { createAttachmentTombstoneCache } from '../live-view-entries.js';
+import { createToolCallArgsCache } from './entry-helpers.js';
+import { createAttachmentTombstoneCache } from './entries.js';
 import { createIndexQueue } from './index-queue.js';
 import { createProjection } from './projection.js';
 import type { LiveViewDeps } from './types.js';

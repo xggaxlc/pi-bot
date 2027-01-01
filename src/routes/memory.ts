@@ -6,10 +6,20 @@ import type { Hono } from 'hono';
 import { num, obj, oneOf, opt, str } from '@earendil-works/pi-schema';
 import { createLogger } from '../log.js';
 import { JOURNAL_DIR, journalDayOfPath, journalHitLine } from '../memory/journal.js';
-import type { MemoryOp, MemoryScope } from '../memory/store.js';
-import type { Platform } from '../runtime/platform.js';
+import type { DomainStore } from '../domain/store.js';
+import type { BotConfig } from '../domain/types.js';
+import type { MemoryOp, MemoryScope, MemoryStore } from '../memory/store.js';
 import { readText } from '../util/files.js';
 import { parseJsonBody } from './http.js';
+
+export interface MemoryRouteDeps {
+  readonly store: Pick<DomainStore, 'listBots'>;
+  readonly memory: Pick<MemoryStore, 'undo' | 'read' | 'limitsFor' | 'history' | 'fileFor' | 'replaceAll' | 'apply' | 'readTopic' | 'writeTopic' | 'deleteTopic'>;
+  listThreads(botId?: string): Promise<Array<{ conversationId: string }>>;
+  refreshMemory(conversationId: string): Promise<unknown>;
+  whoIs(conversationId: string): Promise<{ bot: BotConfig }>;
+  searchMemory(input: { conversationId: string; query: string; scope: 'all'; via: 'http' }): Promise<string>;
+}
 
 // 与 server.ts 同一个 logger 名字，日志行内容不变。
 const log = createLogger('server');
@@ -41,7 +51,7 @@ const deleteTopicSchema = obj({
   conversationId: opt(str()),
 });
 
-export function registerMemory(app: Hono, platform: Platform): void {
+export function registerMemory(app: Hono, platform: MemoryRouteDeps): void {
   async function refreshAfterUiMemoryChange(scope: MemoryScope, conversationId?: string): Promise<void> {
     if (scope === 'user') {
       for (const bot of platform.store.listBots()) {

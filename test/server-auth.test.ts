@@ -30,7 +30,7 @@ const {
   verifySessionToken,
 } = await import('../src/routes/auth.js');
 const { verifyWebSocketUpgradeRequest } = await import('../src/routes/ws-guard.js');
-const { defaultBrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { defaultBrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
 
 after(async () => {

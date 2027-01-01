@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { parseSync } from 'oxc-parser';
 
 import { h, importWeb, installSsrDialogPortal, readWebSource, renderUi, repoRoot } from './helpers/web.js';
 import { PI_BOT_CLIENT_EXPORTS } from '../src/contracts/kernel-client.js';
@@ -543,7 +546,7 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
 
   // 2) src/kernel/client-bundler.ts 必须直接引用契约常量，不许再手写一份清单。
   const bundlerSource = fs.readFileSync(
-    path.join(repoRoot, 'src', 'kernel', 'client-bundler.ts'),
+    path.join(repoRoot, 'src', 'kernel', 'host', 'client-bundler.ts'),
     'utf8',
   );
   const shimCall = bundlerSource.match(
@@ -558,8 +561,8 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
   );
   assert.match(
     bundlerSource,
-    /import\s*\{[^}]*\bPI_BOT_CLIENT_EXPORTS\b[^}]*\}\s*from\s*['"]\.\.\/contracts\/kernel-client\.js['"]/,
-    'client-bundler 应从 ../contracts/kernel-client.js 引入 PI_BOT_CLIENT_EXPORTS',
+    /import\s*\{[^}]*\bPI_BOT_CLIENT_EXPORTS\b[^}]*\}\s*from\s*['"]\.\.\/\.\.\/contracts\/kernel-client\.js['"]/,
+    'client-bundler 应从 ../../contracts/kernel-client.js 引入 PI_BOT_CLIENT_EXPORTS',
   );
   const bundlerExports = [...PI_BOT_CLIENT_EXPORTS];
 
@@ -671,4 +674,182 @@ test('pi-bot/client 导出清单五方一致：contracts 常量 = client-bundler
     [...contractExports].sort(),
     'PiBotClientSdk 字段必须与 PI_BOT_CLIENT_EXPORTS 一致（default 导出的 SDK 对象不得漏/多）',
   );
+});
+
+function resolveTsModule(baseFile: string, specifier: string): string | undefined {
+  const raw = path.resolve(path.dirname(baseFile), specifier);
+  const stem = raw.replace(/\.(js|jsx|ts|tsx|mjs|mts)$/, '');
+  for (const candidate of [`${stem}.ts`, `${stem}.tsx`, `${stem}.mts`, `${stem}.d.ts`, path.join(stem, 'index.ts'), raw]) {
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  }
+  return undefined;
+}
+
+function collectExportedTypeNames(entryFile: string, visited = new Set<string>()): Set<string> {
+  const resolved = path.resolve(entryFile);
+  if (visited.has(resolved)) return new Set();
+  visited.add(resolved);
+
+  const source = fs.readFileSync(resolved, 'utf8');
+  const { program, errors } = parseSync(resolved, source);
+  assert.equal(errors.length, 0, `解析 ${resolved} 失败：${errors.map((e) => e.message).join('; ')}`);
+
+  const names = new Set<string>();
+  for (const stmt of program.body as any[]) {
+    if (stmt.type === 'ExportAllDeclaration') {
+      const target = stmt.source?.value;
+      if (typeof target !== 'string') continue;
+      if (stmt.exported?.name) {
+        names.add(stmt.exported.name);
+        continue;
+      }
+      const next = resolveTsModule(resolved, target);
+      if (next) {
+        for (const name of collectExportedTypeNames(next, visited)) names.add(name);
+      }
+      continue;
+    }
+    if (stmt.type !== 'ExportNamedDeclaration') continue;
+    const decl = stmt.declaration;
+    if (decl) {
+      if (
+        (decl.type === 'TSTypeAliasDeclaration'
+          || decl.type === 'TSInterfaceDeclaration'
+          || decl.type === 'TSEnumDeclaration'
+          || decl.type === 'ClassDeclaration')
+        && typeof decl.id?.name === 'string'
+      ) {
+        names.add(decl.id.name);
+      }
+      continue;
+    }
+    for (const spec of stmt.specifiers ?? []) {
+      const exportedName = spec.exported?.name ?? spec.exported?.value;
+      if (typeof exportedName === 'string') names.add(exportedName);
+    }
+  }
+  return names;
+}
+
+test('pi-bot/client 契约类型别名非 any 且与 src/contracts 对应导出双向可赋值（防 skipLibCheck 静默降级）', () => {
+  const dtsPath = path.join(repoRoot, 'kernel-plugins', 'types', 'pi-bot-client.d.ts');
+  const contractsIndexPath = path.join(repoRoot, 'src', 'contracts', 'index.ts');
+  const source = fs.readFileSync(dtsPath, 'utf8');
+  const { program, errors } = parseSync(dtsPath, source);
+  assert.equal(errors.length, 0, `解析 pi-bot-client.d.ts 失败：${errors.map((e) => e.message).join('; ')}`);
+
+  const contractAliases: Array<{ aliasName: string; targetName: string }> = [];
+  for (const stmt of program.body as any[]) {
+    if (stmt.type !== 'TSModuleDeclaration' || stmt.id?.value !== 'pi-bot/client') continue;
+    for (const inner of stmt.body?.body ?? []) {
+      if (inner.type !== 'ExportNamedDeclaration') continue;
+      const decl = inner.declaration;
+      if (decl?.type !== 'TSTypeAliasDeclaration') continue;
+      const ann = decl.typeAnnotation;
+      if (ann?.type !== 'TSImportType') continue;
+      const srcVal = ann.source?.value;
+      if (typeof srcVal !== 'string' || !srcVal.includes('contracts')) continue;
+      assert.equal(
+        srcVal,
+        '../../src/contracts/index.js',
+        `pi-bot-client.d.ts 的 ${decl.id?.name} 必须从 ../../src/contracts/index.js 单一来源导入，实际为 ${srcVal}`,
+      );
+      assert.equal(
+        ann.qualifier?.type,
+        'Identifier',
+        `pi-bot-client.d.ts 的 ${decl.id?.name} 必须是简单 import('../../src/contracts/index.js').X 形态`,
+      );
+      contractAliases.push({
+        aliasName: decl.id.name,
+        targetName: ann.qualifier.name,
+      });
+    }
+  }
+
+  assert.ok(
+    contractAliases.length >= 17,
+    `期望至少提取到 17 个 src/contracts 类型别名，实际 ${contractAliases.length}`,
+  );
+  // AST 直接校验每个别名在 src/contracts/index.ts（含递归 export *）中真实存在，
+  // 不受 skipLibCheck:true 或 TS 内部 errorType 静默吞错影响。
+  const exportedContractTypes = collectExportedTypeNames(contractsIndexPath);
+  for (const { aliasName, targetName } of contractAliases) {
+    assert.equal(
+      aliasName,
+      targetName,
+      `pi-bot-client.d.ts 契约别名应同名透传：${aliasName} -> ${targetName}`,
+    );
+    assert.equal(
+      exportedContractTypes.has(targetName),
+      true,
+      `src/contracts/index.ts 未导出类型 ${targetName}（pi-bot-client.d.ts 中会静默退化为 any/errorType）`,
+    );
+  }
+
+  const kernelTsconfig = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'kernel-plugins', 'tsconfig.json'), 'utf8'),
+  );
+  const resolvedPaths: Record<string, string[]> = {};
+  for (const [key, targets] of Object.entries(kernelTsconfig.compilerOptions?.paths ?? {})) {
+    if (!Array.isArray(targets)) continue;
+    resolvedPaths[key] = targets.map((t) => path.resolve(repoRoot, 'kernel-plugins', String(t)));
+  }
+  resolvedPaths['pi-bot/client'] = [dtsPath];
+  resolvedPaths['__pi_bot_contracts_check__'] = [contractsIndexPath];
+
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-client-types-'));
+  try {
+    const checkLines = [
+      "import type * as Client from 'pi-bot/client';",
+      "import type * as Contracts from '__pi_bot_contracts_check__';",
+      'type IsAny<T> = 0 extends (1 & T) ? true : false;',
+      'type Assert<T extends true> = T;',
+      'type Mutual<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;',
+      ...contractAliases.flatMap(({ aliasName, targetName }) => [
+        `export type _nonAny_${aliasName} = Assert<IsAny<Client.${aliasName}> extends false ? true : false>;`,
+        `export type _nonAnyContract_${targetName} = Assert<IsAny<Contracts.${targetName}> extends false ? true : false>;`,
+        `export type _mutual_${aliasName} = Assert<Mutual<Client.${aliasName}, Contracts.${targetName}>>;`,
+      ]),
+    ];
+    const checkFile = path.join(tempDir, 'check.ts');
+    const tsconfigFile = path.join(tempDir, 'tsconfig.json');
+    fs.writeFileSync(checkFile, `${checkLines.join('\n')}\n`, 'utf8');
+    fs.writeFileSync(
+      tsconfigFile,
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'ES2022',
+            module: 'ESNext',
+            moduleResolution: 'bundler',
+            strict: true,
+            skipLibCheck: true,
+            noEmit: true,
+            lib: ['ES2022', 'DOM', 'DOM.Iterable'],
+            types: [],
+            paths: resolvedPaths,
+          },
+          files: [checkFile, dtsPath],
+        },
+        null,
+        2,
+      )}\n`,
+      'utf8',
+    );
+
+    const tscBin = path.join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+    try {
+      execFileSync(process.execPath, [tscBin, '-p', tsconfigFile], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } catch (error) {
+      const failure = error as { stdout?: string; stderr?: string };
+      assert.fail(
+        `pi-bot-client.d.ts 契约类型别名校验失败（可能已改名/缺失或退化为 any）：\n${failure.stdout ?? ''}${failure.stderr ?? ''}`,
+      );
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });

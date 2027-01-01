@@ -14,13 +14,13 @@ const {
   receiptForTransition,
   toReceiptRecord,
   workItemKindOf,
-} = await import('../src/runtime/delivery-ledger.js');
-const { createReceiptOutbox } = await import('../src/runtime/receipt-outbox.js');
+} = await import('../src/runtime/delivery/ledger.js');
+const { createReceiptOutbox } = await import('../src/runtime/delivery/receipt-outbox.js');
 const {
   OUTBOX_QUERY_CHUNK_SIZE,
   getReceipt,
   getReceiptForWork,
-} = await import('../src/runtime/receipt-outbox-store.js');
+} = await import('../src/runtime/delivery/receipt-outbox-store.js');
 const { applyWorkStatus } = await import('../src/runtime/work-status.js');
 const { receiptRetryRequestId, scheduledReportRequestId } = await import('../src/runtime/work-ids.js');
 

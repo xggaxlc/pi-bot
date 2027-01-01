@@ -2,7 +2,7 @@ import type { Context, Hono } from 'hono';
 import { obj, str } from '@earendil-works/pi-schema';
 import type { ModelManager } from '../runtime/models.js';
 import { AuthSessionService } from '../runtime/auth-session.js';
-import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-sessions.js';
+import { defaultBrowserSessions, type BrowserSessions } from '../runtime/browser-ext/sessions.js';
 import { browserSessionOwner } from './auth.js';
 import { parseJsonBody } from './http.js';
 

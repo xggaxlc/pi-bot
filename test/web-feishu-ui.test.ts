@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import test from 'node:test';
 
-import { KernelClientBundler } from '../src/kernel/client-bundler.js';
+import { KernelClientBundler } from '../src/kernel/host/client-bundler.js';
 import { h, importWeb, installSsrDialogPortal, renderUi } from './helpers/web.js';
 import { installMinimalDom, renderer } from './helpers/web-render.js';
 import type { FeishuBindingView, FeishuState } from '../kernel-plugins/feishu/shared/types.js';

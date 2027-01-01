@@ -16,10 +16,10 @@ process.env.PI_BOT_NO_SERVE = '1';
 process.env.PI_BOT_TEST = '1';
 after(() => fs.rmSync(data, { recursive: true, force: true }));
 
-const { KernelLifecycleService } = await import('../../src/kernel/lifecycle-service.js');
-const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../../src/kernel/module-hooks.js');
-const { KernelSecretsService } = await import('../../src/kernel/secrets-vault.js');
-const { KernelUploadsService } = await import('../../src/kernel/uploads-service.js');
+const { KernelLifecycleService } = await import('../../src/kernel/services/lifecycle-service.js');
+const { installKernelModuleHooks, registerKernelPluginRoot } = await import('../../src/kernel/host/module-hooks.js');
+const { KernelSecretsService } = await import('../../src/kernel/services/secrets-vault.js');
+const { KernelUploadsService } = await import('../../src/kernel/services/uploads-service.js');
 
 installKernelModuleHooks();
 registerKernelPluginRoot(path.resolve('kernel-plugins/feishu'));

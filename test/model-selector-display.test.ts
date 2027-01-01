@@ -334,7 +334,7 @@ test('选中的模型必须同时写 Bot 默认与当前会话；没有会话时
   assert.match(bar, /if \(conversationId\) \{/, '没有会话（新窗口）时只写 Bot');
   assert.match(bar, /<ModelSelector[\s\S]*?conversationId=\{conversationId\}/, '会话 id 要传到选择器（它靠这个分窗口）');
 
-  const area = readWebSource('features/chat/ChatArea.tsx');
+  const area = readWebSource('features/chat/area/ChatComposerDock.tsx');
   assert.match(area, /conversationId=\{activeConversationId\}/, '把会话 id 传下去');
   assert.match(area, /runtimeModel=\{liveState\?\.model\}/, '底部读的是 `pi.agent.model`');
   assert.match(area, /runtimeThinkingLevel=\{liveState\?\.thinkingLevel\}/);

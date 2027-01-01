@@ -5,13 +5,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { PATHS } from '../src/config.js';
 import { listTrash } from '../src/domain/trash.js';
-import { KernelPluginCreatorService } from '../src/kernel/creator.js';
-import { PluginKernel } from '../src/kernel/host.js';
+import { KernelPluginCreatorService } from '../src/kernel/creator/creator.js';
+import { PluginKernel } from '../src/kernel/host/host.js';
 import {
   KERNEL_PLUGINS_TRASH_DIRNAME,
   migrateLegacyKernelPluginsTrash,
   pruneKernelPluginsTrash,
-} from '../src/kernel/plugin-trash.js';
+} from '../src/kernel/host/plugin-trash.js';
 import { MaintenanceService } from '../src/runtime/maintenance.js';
 import { fsStamp } from '../src/util/files.js';
 import { importWeb } from './helpers/web.js';

@@ -11,8 +11,8 @@ import {
 } from '../src/contracts/bot-transfer.js';
 import { conversationIdOf } from '../src/domain/conversation-id.js';
 import { AppThread } from '../src/domain/docs.js';
-import { KernelAcpService } from '../src/kernel/acp-registry.js';
-import { KernelHarnessService } from '../src/kernel/harness-registry.js';
+import { KernelAcpService } from '../src/kernel/services/acp-registry.js';
+import { KernelHarnessService } from '../src/kernel/services/harness-registry.js';
 import {
   legacyAcpPromptSectionFallback,
   syncAcpPromptSections,
@@ -22,7 +22,7 @@ import { buildAcpPlatformSystemPrompt } from '../src/runtime/acp-platform-prompt
 import { AcpPlatformBridge } from '../src/runtime/acp-platform-bridge/bridge.js';
 import { dispatchBridgeTool } from '../src/runtime/acp-platform-bridge/tool-dispatch/index.js';
 import { RemoteBashHost } from '../src/runtime/acp-platform-bridge/tool-dispatch/platform.js';
-import { formatThreadEntry } from '../src/runtime/live-view-entries.js';
+import { formatThreadEntry } from '../src/runtime/live-view/entries.js';
 import { RiskClassifier, analyzeToolCallRisk } from '../src/runtime/risk-classifier.js';
 import { extractSwarmMemberActivity } from '../src/runtime/swarm/activity.js';
 

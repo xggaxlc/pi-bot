@@ -16,7 +16,6 @@ import type { SkillPromoteInput } from '../domain/skill-promote.js';
 import { DomainStore } from '../domain/store.js';
 import type { TrashEntry } from '../domain/trash.js';
 import type { BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
-import { createLogger } from '../log.js';
 import { MemoryDb } from '../memory/db.js';
 import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
 import type { MemoryService } from '../memory/service.js';
@@ -33,7 +32,7 @@ import { EnvironmentsPool as EnvironmentsPoolImpl, type EnvironmentsPool } from 
 import { EventBus, type DmActivity } from './events.js';
 import { KernelPluginCreatorService, PluginKernel, builtinKernelPluginsDir } from '../kernel/index.js';
 import type { BackgroundJobService } from './background-jobs.js';
-import type { BrowserExtRelay } from './browser-ext-relay.js';
+import type { BrowserExtRelay } from './browser-ext/relay.js';
 import type { FollowUpService } from './followups.js';
 import type { SwarmService } from './swarm/index.js';
 import { CardHoldService } from './card-hold.js';
@@ -63,6 +62,8 @@ import {
 import { buildPluginServices } from './platform-services.js';
 import { startPlatform, stopPlatform } from './platform-lifecycle.js';
 import { createPlatformCollaborators } from './platform-wiring.js';
+import type { PlatformRuntimeRefs } from './platform-wiring-helpers.js';
+import { reindexPlatformThreads } from './platform-reindex.js';
 import type { RetentionService } from './retention-service.js';
 import type { RiskClassifier } from './risk-classifier.js';
 import type { RuntimeLock } from './runtime-lock.js';
@@ -79,7 +80,6 @@ import type { WorkService } from './work.js';
 import type { WorkDecisions } from './work-decisions.js';
 import type { WorkRuntime } from './work-runtime.js';
 import type { WorkTask } from './work-task.js';
-import { INDEX_QUEUE_BACKPRESSURE } from './live-view.js';
 
 export type { DeleteAttachmentResult, UploadsRetentionResult } from './uploads-service.js';
 export type {
@@ -98,20 +98,7 @@ export { PROGRESS_WINDOW_MS } from './collab-service.js';
 export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './collab-service.js';
 export type { WorkspaceShareCode, WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
 
-const log = createLogger('platform');
 const ctx: Context = BACKGROUND_CONTEXT;
-
-// Background recall seeding yields across macrotasks because NodeSqliteStorage settles reads synchronously.
-const REINDEX_INITIAL_DELAY_MS = 50;
-const REINDEX_THREAD_PAUSE_MS = 10;
-const REINDEX_SKIP_YIELD_COUNT = 16;
-const REINDEX_SKIP_BUDGET_MS = 15;
-const REINDEX_QUEUE_DRAIN_TIMEOUT_MS = 5_000;
-const REINDEX_QUEUE_DRAIN_POLL_MS = 20;
-/** How long a catch-up conversation waits for `memoryIndexQueue` to empty before deferring to the next boot. */
-const REINDEX_QUEUE_EMPTY_TIMEOUT_MS = 30_000;
-/** Per-thread `'more'` rounds per boot: each round either queues up to the budget or advances the watermark. */
-const REINDEX_MAX_CATCHUP_ROUNDS_PER_THREAD = 1_000;
 
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
@@ -133,11 +120,15 @@ export class Platform {
   readonly kernel: PluginKernel;
   readonly kernelCreator: KernelPluginCreatorService;
 
-  private harness!: Harness;
+  private readonly refs = {} as PlatformRuntimeRefs;
+  private get harness(): Harness { return this.refs.harness; }
+  private set harness(value: Harness) { this.refs.harness = value; }
   private registry!: ReturnType<typeof createRegistry>;
   private extensions!: Map<string, Extension>;
-  private threads!: ThreadService;
-  private workTask!: WorkTask;
+  private get threads(): ThreadService { return this.refs.threads; }
+  private set threads(value: ThreadService) { this.refs.threads = value; }
+  private get workTask(): WorkTask { return this.refs.workTask; }
+  private set workTask(value: WorkTask) { this.refs.workTask = value; }
   private readonly workRuntime: WorkRuntime;
   /** Test-only wall clock override for `app.work` timeout checks; defaults to `Date.now()`. */
   private workClock: () => number = () => Date.now();
@@ -145,7 +136,8 @@ export class Platform {
   private readonly compaction: CompactionGate;
   private readonly retention: RetentionService;
   private readonly usagePost: UsagePost;
-  private memoryDistillTask!: ReturnType<typeof createMemoryDistillTask>;
+  private get memoryDistillTask(): ReturnType<typeof createMemoryDistillTask> { return this.refs.memoryDistillTask; }
+  private set memoryDistillTask(value: ReturnType<typeof createMemoryDistillTask>) { this.refs.memoryDistillTask = value; }
   private dmDistillTask!: ReturnType<typeof createDmDistillTask>;
   private readonly riskClassifier: RiskClassifier;
   private storage!: Awaited<ReturnType<typeof openNodeSqliteStorage>>;
@@ -156,7 +148,8 @@ export class Platform {
   private readonly threadQuery: ThreadQuery;
   private readonly work: WorkService;
   private readonly migrations: ReturnType<typeof createMigrations>;
-  private services!: PluginServices;
+  private get services(): PluginServices { return this.refs.services; }
+  private set services(value: PluginServices) { this.refs.services = value; }
   private readonly uploads: UploadsService;
   private readonly conversations: ConversationService;
   private readonly collab: CollabService;
@@ -198,11 +191,7 @@ export class Platform {
       environmentsPool: this.environmentsPool,
       subscriptions: this.subscriptions,
       decodeTiming: this.decodeTiming,
-      harness: () => this.harness,
-      threads: () => this.threads,
-      workTask: () => this.workTask,
-      services: () => this.services,
-      memoryDistillTask: () => this.memoryDistillTask,
+      refs: this.refs,
       workClock: () => this.workClock(),
       whoIs: (conversationId) => this.whoIs(conversationId),
       decisionOf: (progressId) => this.decisionOf(progressId),
@@ -422,168 +411,16 @@ export class Platform {
   subscribe(conversationId: string, listener?: ThreadListener): () => void { return this.conversations.subscribe(conversationId, listener); }
   private toThreadEntry(record: EntryRecord): ThreadEntry | undefined { return this.live.toThreadEntry(record); }
 
-  private waitForReindexSlot(delayMs: number): Promise<boolean> {
-    if (this.stopping) return Promise.resolve(false);
-    return new Promise((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const cancel = () => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-          timer = undefined;
-        }
-        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
-        resolve(false);
-      };
-      this.reindexCancel = cancel;
-      timer = setTimeout(() => {
-        timer = undefined;
-        if (this.reindexCancel === cancel) this.reindexCancel = undefined;
-        resolve(!this.stopping);
-      }, delayMs);
-      timer.unref?.();
+  private reindexThreads(): Promise<void> {
+    return reindexPlatformThreads({
+      conversations: this.conversations,
+      threads: () => this.threads,
+      live: this.live,
+      memoryDb: this.memoryDb,
+      isStopping: () => this.stopping,
+      setCancel: (cancel) => { this.reindexCancel = cancel; },
+      getCancel: () => this.reindexCancel,
     });
-  }
-
-  /**
-   * Keep the chunk queue under its cap while seeding: without this the cold reindex enqueues ~30k entries faster
-   * than the 25-chunks-per-tick drain retires them (941MB RSS peak), and `INDEX_QUEUE_MAX` starts dropping.
-   */
-  private async drainIndexQueueBeforeSeeding(): Promise<void> {
-    if (this.live.indexQueueStats().pending <= INDEX_QUEUE_BACKPRESSURE) return;
-    const started = Date.now();
-    while (
-      !this.stopping &&
-      this.live.indexQueueStats().pending > INDEX_QUEUE_BACKPRESSURE &&
-      Date.now() - started < REINDEX_QUEUE_DRAIN_TIMEOUT_MS
-    ) {
-      if (!(await this.waitForReindexSlot(REINDEX_QUEUE_DRAIN_POLL_MS))) return;
-    }
-  }
-
-  /**
-   * One-time backfill for history the retired per-conversation 2000-chunk cap (and the old newest-page-only first
-   * seed) left out of the recall index. A conversation whose chunks start **after** its oldest entry (or that has a
-   * watermark but no chunks at all) gets its watermark dropped so the seeding loop re-reads it from the oldest
-   * page; conversations whose index already starts at the first entry keep their watermark and are not rescanned.
-   * Gated once per database by `recallBackfillDone()`, resumable (an interrupted pass only repeats the checks, an
-   * interrupted seed resumes from the per-page watermark) and never fatal.
-   */
-  private async resetPrunedRecallWatermarks(
-    threads: readonly { conversationId: string }[],
-  ): Promise<{ ok: boolean; reset: number } | undefined> {
-    let reset = 0;
-    let failed = false;
-    let checkedSinceYield = 0;
-    let sliceStart = performance.now();
-    for (let i = 0; i < threads.length; i += 1) {
-      if (this.stopping) return undefined;
-      const conversationId = threads[i]!.conversationId;
-      try {
-        if (this.memoryDb.recallSeedHead(conversationId) !== undefined) {
-          const oldest = await this.conversations.oldestEntryId(conversationId);
-          if (oldest !== undefined) {
-            const indexed = this.memoryDb.minIndexedEntryId(conversationId);
-            if (indexed === undefined || indexed > oldest) {
-              this.memoryDb.resetRecallSeedHead(conversationId);
-              reset += 1;
-            }
-          }
-        }
-      } catch (error) {
-        failed = true;
-        log.warn(`recall backfill check failed for ${conversationId}`, error);
-      }
-      checkedSinceYield += 1;
-      if (checkedSinceYield >= REINDEX_SKIP_YIELD_COUNT || performance.now() - sliceStart >= REINDEX_SKIP_BUDGET_MS) {
-        if (!(await this.waitForReindexSlot(0))) return undefined;
-        checkedSinceYield = 0;
-        sliceStart = performance.now();
-      }
-    }
-    return { ok: !failed, reset };
-  }
-
-  /** Wait until `memoryIndexQueue` is empty; `false` when stopping or the timeout bites. */
-  private async waitForIndexQueueEmpty(): Promise<boolean> {
-    const started = Date.now();
-    while (
-      !this.stopping &&
-      this.live.indexQueueStats().pending > 0 &&
-      Date.now() - started < REINDEX_QUEUE_EMPTY_TIMEOUT_MS
-    ) {
-      if (!(await this.waitForReindexSlot(REINDEX_QUEUE_DRAIN_POLL_MS))) return false;
-    }
-    if (this.stopping) return false;
-    const pending = this.live.indexQueueStats().pending;
-    if (pending > 0) {
-      log.warn(
-        `recall backfill paused: index queue still holds ${pending} chunk(s) after ${REINDEX_QUEUE_EMPTY_TIMEOUT_MS}ms; ` +
-          'remaining history resumes from its watermark on the next boot',
-      );
-      return false;
-    }
-    return true;
-  }
-
-  private async reindexThreads(): Promise<void> {
-    try {
-      this.conversations.startCommitObserver();
-      const threads = await this.threads.threads();
-      for (const thread of threads) {
-        this.live.rememberBot(thread.conversationId, thread.botId);
-      }
-      // Yield via macrotask before scanning threads so httpServer.listen() and /health are never starved.
-      if (!(await this.waitForReindexSlot(REINDEX_INITIAL_DELAY_MS))) return;
-      if (!this.memoryDb.recallBackfillDone()) {
-        const backfill = await this.resetPrunedRecallWatermarks(threads);
-        if (backfill === undefined) return;
-        if (backfill.reset > 0) {
-          log.info(`recall backfill: reset watermark for ${backfill.reset} conversation(s) to re-index full history`);
-        }
-        if (backfill.ok) this.memoryDb.markRecallBackfillDone();
-      }
-      let scanned = 0;
-      let skipped = 0;
-      let skippedSinceYield = 0;
-      let sliceStart = performance.now();
-      for (let i = 0; i < threads.length && !this.stopping; i += 1) {
-        const conversationId = threads[i]!.conversationId;
-        let outcome = await this.conversations.seedThreadIndex(conversationId, this.memoryDb);
-        // A backlog longer than one call resumes from the watermark: drain the queue to empty (un-flushed
-        // entries must not be re-queued) and yield before calling again. The round cap only guards against a
-        // pathological loop; anything left over resumes from the watermark on the next boot.
-        for (let round = 0; outcome === 'more' && !this.stopping; round += 1) {
-          if (round >= REINDEX_MAX_CATCHUP_ROUNDS_PER_THREAD) break;
-          if (!(await this.waitForIndexQueueEmpty())) return;
-          if (!(await this.waitForReindexSlot(0))) return;
-          outcome = await this.conversations.seedThreadIndex(conversationId, this.memoryDb);
-        }
-        if (this.stopping) return;
-        if (outcome === 'scanned') scanned += 1;
-        else skipped += 1;
-        if (i + 1 >= threads.length) break;
-        if (outcome === 'scanned') {
-          await this.drainIndexQueueBeforeSeeding();
-          if (!(await this.waitForReindexSlot(REINDEX_THREAD_PAUSE_MS))) return;
-          skippedSinceYield = 0;
-          sliceStart = performance.now();
-        } else {
-          skippedSinceYield += 1;
-          if (skippedSinceYield >= REINDEX_SKIP_YIELD_COUNT || performance.now() - sliceStart >= REINDEX_SKIP_BUDGET_MS) {
-            if (!(await this.waitForReindexSlot(0))) return;
-            skippedSinceYield = 0;
-            sliceStart = performance.now();
-          }
-        }
-      }
-      if (!this.stopping) {
-        log.info(
-          `seeded recall index for ${threads.length} thread(s) (scanned=${scanned}, unchanged=${skipped}, on-demand subscriptions active)`,
-        );
-      }
-    } catch (error) {
-      if (!this.stopping) log.warn('background recall index seeding failed', error);
-    }
   }
 
   // ------------------------- collaboration (`work.ts` & `collab-service.ts`)

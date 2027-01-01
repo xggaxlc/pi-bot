@@ -12,7 +12,7 @@ import type { DomainStore } from '../../../domain/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel } from '../../../domain/types.js';
 import type { MemoryStore } from '../../../memory/store.js';
 import type { AcpBridgeSessionKind } from '../../acp-platform-bridge.js';
-import type { RoutineCompletion } from '../../routine-outcome.js';
+import type { RoutineCompletion } from '../../routines/outcome.js';
 import type { AcpClientManager, AcpTokenUsageSource, AcpTurnTokenUsage } from '../../acp-manager.js';
 import type { AcpUsageStatus } from '../usage-normalize.js';
 import type { AcpPendingWakeRecord, AcpWakeSourceKind, InsertAcpPendingWakeInput } from '../../../db/acp-pending-wakes.js';
@@ -201,7 +201,7 @@ export interface AcpDirectChatRunnerDeps {
   isImmutableWakeSource?: (sourceKind: string) => boolean;
   listPromptSections?: (
     context: import('../../acp-platform-bridge.js').AcpBridgeSessionContext,
-  ) => import('../../../kernel/acp-registry.js').KernelAcpPromptSectionDescriptor[];
+  ) => import('../../../kernel/services/acp-registry.js').KernelAcpPromptSectionDescriptor[];
 }
 
 export interface AcpDirectSendInput {

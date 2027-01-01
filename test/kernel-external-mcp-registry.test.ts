@@ -8,16 +8,16 @@ import test from 'node:test';
 import { Hono } from 'hono';
 import { BUILTIN_EXTERNAL_MCP_TOOL_NAMES, externalMcpSourceIdForClient } from '../src/contracts/external-mcp.js';
 import { Context } from 'cordis';
-import { KernelExternalMcpService } from '../src/kernel/external-mcp-registry.js';
+import { KernelExternalMcpService } from '../src/kernel/services/external-mcp-registry.js';
 import { PluginKernel } from '../src/kernel/index.js';
-import { createGuardedPluginContext } from '../src/kernel/lifecycle-guard.js';
+import { createGuardedPluginContext } from '../src/kernel/host/lifecycle-guard.js';
 import { registerAuth, formatSessionCookie, createSessionToken, verifySessionToken } from '../src/routes/auth.js';
 import { registerExternalMcp } from '../src/routes/external-mcp.js';
 import { hostGuard } from '../src/routes/host-guard.js';
 import { parseAllowedOrigins, writeGuard } from '../src/routes/write-guard.js';
-import { BrowserSessions } from '../src/runtime/browser-sessions.js';
-import { ExternalMcpOAuthStore } from '../src/runtime/external-mcp-oauth.js';
-import { ExternalMcpService, type ExternalMcpPlatform } from '../src/runtime/external-mcp.js';
+import { BrowserSessions } from '../src/runtime/browser-ext/sessions.js';
+import { ExternalMcpOAuthStore } from '../src/runtime/external-mcp/oauth.js';
+import { ExternalMcpService, type ExternalMcpPlatform } from '../src/runtime/external-mcp/service.js';
 
 function makeTmpDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

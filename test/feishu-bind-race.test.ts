@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/module-hooks.js';
+import { installKernelModuleHooks, registerKernelPluginRoot } from '../src/kernel/host/module-hooks.js';
 import {
   activateFeishuBinding,
   deleteFeishuBot,

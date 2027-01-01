@@ -1,9 +1,7 @@
-import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
-import { compile } from '@earendil-works/pi-schema';
-import { conversationIdOf } from '../../../domain/conversation-id.js';
 import { createPlatformPlugin } from '../../../plugins/platform.js';
 import type { PluginServices } from '../../services.js';
-import { awaitBridgeToolApproval, toBridgeToolResult, type BridgeApprovalDeps } from '../bridge-approval.js';
+import { awaitBridgeToolApproval, type BridgeApprovalDeps } from '../bridge-approval.js';
+import { buildBridgeToolApi, executePluginTool, validateToolArgs } from '../plugin-adapter.js';
 import { BRIDGE_PLATFORM_ACTIONS } from '../tool-definitions/platform-admin.js';
 import type { AcpBridgeSessionContext, BridgeToolResult } from '../types.js';
 
@@ -50,14 +48,12 @@ export async function runPlatformAdminBridgeTool(
     return failure('当前会话与桥接凭证绑定的智能体不一致，平台管理操作未执行。');
   }
 
-  const tool = (createPlatformPlugin(services).tools ?? []).find((entry) => entry.name === 'platform');
+  const plugin = createPlatformPlugin(services);
+  const tool = (plugin.tools ?? []).find((entry) => entry.name === 'platform');
   if (!tool) return failure('Error: 平台管理工具不可用');
-  // 原生调用由 harness 先按 schema 校验；桥上的参数来自外部进程，这里按同一份 schema 校验（不做类型转换）。
-  const errors = compile(tool.parameters as never).errors(args);
-  if (errors.length > 0) {
-    const detail = errors.map((item) => `${item.path || '/'}: ${item.message}`).join('; ');
-    return failure(`platform 参数不合法：${detail}`);
-  }
+  // 原生调用由 harness 先按 schema 校验；桥上的参数来自外部进程，这里在审批前按同一份 schema 校验。
+  const validated = validateToolArgs(tool, args);
+  if (!validated.ok) return validated.result;
 
   const approval = await awaitBridgeToolApproval({
     deps,
@@ -69,11 +65,16 @@ export async function runPlatformAdminBridgeTool(
   });
   if (approval.ok === false) return approval.result;
 
-  const api = {
-    conversationId: conversationIdOf(context.conversationId),
-    // 交真实线程给原生守卫：即使桥接上下文的会话种类过期，Swarm 会话也仍会被原生实现拒绝。
-    snapshot: async () => who.thread,
-  };
-  const result = await tool.execute(args as never, api as never, BACKGROUND_CONTEXT as never);
-  return toBridgeToolResult(result.output, result.isError);
+  return await executePluginTool({
+    plugin,
+    toolName: 'platform',
+    args,
+    api: buildBridgeToolApi({
+      conversationId: context.conversationId,
+      // 交真实线程给原生守卫：即使桥接上下文的会话种类过期，Swarm 会话也仍会被原生实现拒绝。
+      snapshot: async () => who.thread,
+    }),
+    validate: false,
+    missingLabel: '平台管理工具不可用',
+  });
 }

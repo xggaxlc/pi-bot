@@ -21,7 +21,7 @@ import {
   createToolCallArgsCache,
   extractAssistantToolCalls,
   sanitizeLiveToolArgs,
-} from '../live-view-entry-helpers.js';
+} from './entry-helpers.js';
 import {
   cacheHitRatioOf,
   cacheReadTokensOf,
@@ -43,7 +43,7 @@ import {
   ttftMsOf,
   type AssistantMessageLike,
   type UsageLike,
-} from '../live-view-entries.js';
+} from './entries.js';
 import { CONTEXT_TOKEN_CACHE_MAX, DISPATCH_TOOL_NAME } from './constants.js';
 import type { LiveViewDeps } from './types.js';
 

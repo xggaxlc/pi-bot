@@ -9,8 +9,8 @@ import { Hono } from 'hono';
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-bot-browser-package-'));
 process.env.PI_BOT_DATA = dataDir;
 
-const { BrowserExtRelay } = await import('../src/runtime/browser-ext-relay.js');
-const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { BrowserExtRelay } = await import('../src/runtime/browser-ext/relay.js');
+const { BrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const { registerBrowserExt, BROWSER_EXT_ID } = await import('../src/routes/browser-ext.js');
 const { AUTH_COOKIE_NAME, authGuard, createSessionToken } = await import('../src/routes/auth.js');
 const {
@@ -19,7 +19,7 @@ const {
   buildBrowserExtPackage,
   extensionIdFromManifestKey,
   isBrowserExtRuntimePath,
-} = await import('../src/runtime/browser-ext-package.js');
+} = await import('../src/runtime/browser-ext/package.js');
 
 after(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });

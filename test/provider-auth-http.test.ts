@@ -13,7 +13,7 @@ process.env.PI_BOT_DATA = path.join(root, 'data');
 process.env.PI_MODELS_PATH = path.join(root, 'models.json');
 fs.writeFileSync(process.env.PI_MODELS_PATH, '{"providers":{}}');
 const { ModelManager } = await import('../src/runtime/models.js');
-const { BrowserSessions } = await import('../src/runtime/browser-sessions.js');
+const { BrowserSessions } = await import('../src/runtime/browser-ext/sessions.js');
 const { authGuard, registerAuth } = await import('../src/routes/auth.js');
 const { registerProviderAuth } = await import('../src/routes/provider-auth.js');
 const { writeGuard } = await import('../src/routes/write-guard.js');
