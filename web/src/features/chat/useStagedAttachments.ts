@@ -1,16 +1,16 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { ThreadAttachment } from '../../types';
 import { deleteStagedUpload, stageUpload } from '../../lib/api';
-import { prepareAttachments } from '../../lib/prepareAttachments';
+import { prepareAttachments } from './lib/prepareAttachments';
 import {
   applyPreparedAttachments,
   isBlobPreviewUrl,
   pendingFromExistingAttachment,
   stageIncomingFiles,
   type PendingAttachment,
-} from '../../lib/attachmentQueue';
-import { readDraft, writeDraft } from '../../lib/drafts';
-import { sendErrorMessage } from '../../lib/sendError';
+} from './lib/attachmentQueue';
+import { readDraft, writeDraft } from './lib/drafts';
+import { sendErrorMessage } from './lib/sendError';
 import {
   EMPTY_ATTACHMENTS,
   NO_BOT_BUCKET,
@@ -20,7 +20,7 @@ import {
   takeAttachments,
   writeAttachments,
   type AttachmentBuckets,
-} from '../../lib/pendingAttachments';
+} from './lib/pendingAttachments';
 import { t } from '../../lib/i18n';
 
 /** 共享的空数组：`retryableFiles` 的初值，省掉每次渲染一个新引用。 */

@@ -10,8 +10,8 @@ import {
   shiftUsageDay,
   todayInTimezone,
   usageErrorText,
-} from '../../lib/usage';
-import type { UsageCounters, UsageFailure, UsagePayload } from '../../lib/usage';
+} from './lib/usage';
+import type { UsageCounters, UsageFailure, UsagePayload } from './lib/usage';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
 import { UsageChart, type UsageChartMetric } from './UsageChart';
 import { useI18n } from '../../lib/i18n';

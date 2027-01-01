@@ -3,7 +3,7 @@ import { FileText, Image as ImageIcon, Loader2, RotateCcw, X } from 'lucide-reac
 import { Hint } from '../../components/Tooltip';
 import type { LightboxImage } from '../dialogs/ImageLightbox';
 import { MAX_IMAGE_EDGE } from '../../lib/attachments';
-import { type PendingAttachment } from '../../lib/attachmentQueue';
+import { type PendingAttachment } from './lib/attachmentQueue';
 import { useI18n } from '../../lib/i18n';
 
 export interface PendingAttachmentListProps {

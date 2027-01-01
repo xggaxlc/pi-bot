@@ -21,7 +21,7 @@
  * candidate: an opaque source also gets a jpeg candidate (re-encoding an already
  * well-compressed photo to webp often *grows* it) and the smallest of the two wins.
  */
-import { t } from './i18n';
+import { t } from '../../../lib/i18n';
 import {
   classifyFile,
   DECODE_TIMEOUT_NOTE,
@@ -29,7 +29,7 @@ import {
   isServerTranscodedImage,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_EDGE,
-} from './attachments';
+} from '../../../lib/attachments';
 
 /** 代码里用的是同一个常量；对外仍从这里导出，避免老调用方改路径。 */
 export { MAX_IMAGE_EDGE };

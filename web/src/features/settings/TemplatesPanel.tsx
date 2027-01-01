@@ -6,7 +6,7 @@ import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { ConfirmDialog } from '../dialogs/ConfirmDialog';
 import { EditTemplateModal } from './EditTemplateModal';
 import { useI18n } from '../../lib/i18n';
-import { localizeBuiltinTemplate } from '../../lib/builtinTemplateLabels';
+import { localizeBuiltinTemplate } from './lib/builtinTemplateLabels';
 
 interface TemplatesPanelProps {
   templates: BotTemplateSummary[];

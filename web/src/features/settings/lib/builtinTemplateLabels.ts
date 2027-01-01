@@ -1,5 +1,5 @@
-import type { BotTemplateSummary } from '../types';
-import { t, type MessageKey, type UiLocale } from './i18n';
+import type { BotTemplateSummary } from '../../../types';
+import { t, type MessageKey, type UiLocale } from '../../../lib/i18n';
 
 /**
  * Display-only localization for the seven shipped templates in `templates/bots/<id>/bot.yaml`.

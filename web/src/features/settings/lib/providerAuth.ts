@@ -1,5 +1,5 @@
-import { api } from './api';
-import { t } from './i18n';
+import { api } from '../../../lib/api';
+import { t } from '../../../lib/i18n';
 
 export interface ProviderAuthMethodOption {
   type: 'oauth' | 'api_key';

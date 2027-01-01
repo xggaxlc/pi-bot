@@ -37,7 +37,7 @@ const usageLib = await importWeb<{
   shiftUsageDay: (day: string, deltaDays: number) => string;
   usageErrorText: (code?: string) => string;
   USAGE_ERROR_TEXT: Record<string, string>;
-}>('lib/usage');
+}>('features/settings/lib/usage');
 
 const BOTS = [
   { id: 'bot-dj7z', name: '豆见' },

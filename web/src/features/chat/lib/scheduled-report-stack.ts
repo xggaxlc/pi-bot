@@ -24,8 +24,8 @@
  *    `wake` 计划后面通常跟着 assistant 的跟进回复，所以它天然不会叠上。没有 `scheduleId` 的旧 entry
  *    不归并：没有聚合键时宁可多画一张卡，也不要把两个计划叠进同一叠。
  */
-import { isProcessThreadEntry } from '../../../src/contracts/thread.js';
-import type { ThreadEntry } from '../types';
+import { isProcessThreadEntry } from '../../../../../src/contracts/thread.js';
+import type { ThreadEntry } from '../../../types';
 
 /** 一叠汇报：头 + 被折进去的更早的那些。 */
 export interface ScheduledReportStack {

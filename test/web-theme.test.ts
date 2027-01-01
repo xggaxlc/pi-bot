@@ -940,7 +940,7 @@ test('SYNCED_THEME_CSS_VARS 在 base 浅/深模式下均可通过 getComputedSty
   const { SYNCED_THEME_CSS_VARS, readDocumentThemeSnapshot } = await importWeb<{
     SYNCED_THEME_CSS_VARS: readonly string[];
     readDocumentThemeSnapshot: () => { theme: 'light' | 'dark'; cssVars: Record<string, string> };
-  }>('lib/sandboxedIframe');
+  }>('features/chat/lib/sandboxedIframe');
 
   const prevWindow = (globalThis as any).window;
   const prevDocument = (globalThis as any).document;

@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { t } from '../../../lib/i18n';
 /**
  * 待发附件「先入列、后处理」的状态机。
  *
@@ -22,8 +22,8 @@ import {
   isSyncRejectedAttachment,
   MAX_ATTACHMENTS,
   type AttachmentKind,
-} from './attachments';
-import type { ThreadAttachment } from '../types';
+} from '../../../lib/attachments';
+import type { ThreadAttachment } from '../../../types';
 import { readAttachments, writeAttachments, type AttachmentBuckets } from './pendingAttachments';
 import type { PreparedAttachmentItem } from './prepareAttachments';
 

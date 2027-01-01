@@ -1,4 +1,4 @@
-import type { ThreadEntry } from '../types';
+import type { ThreadEntry } from '../../../types';
 
 /**
  * **只服务旧数据**的老任务报告规则（C7-14：旧 transcript 不迁移，必须一直能看）。

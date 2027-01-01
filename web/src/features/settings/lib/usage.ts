@@ -14,7 +14,7 @@
  */
 
 /** 接口一行里的数字列（与 `src/runtime/usage-ledger.ts` 的 `UsageCounters` 逐字对齐）。 */
-import { t } from './i18n';
+import { t } from '../../../lib/i18n';
 
 export interface UsageCounters {
   input: number;

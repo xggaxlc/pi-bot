@@ -8,8 +8,8 @@ import {
   oauthAuthProviders,
   safeAuthorizationUrl,
   subscriptionDisplay,
-} from '../../../lib/providerAuth';
-import type { AuthEvent, AuthStep, ProviderAuthMethod } from '../../../lib/providerAuth';
+} from '../lib/providerAuth';
+import type { AuthEvent, AuthStep, ProviderAuthMethod } from '../lib/providerAuth';
 
 export const providerActionBtn =
   'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap';

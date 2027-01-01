@@ -1,7 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Copy, Check, AlertCircle } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
-import { cleanMessageText } from '../../lib/messageText';
+import { cleanMessageText } from './lib/messageText';
 import { useI18n } from '../../lib/i18n';
 import { copyText } from '../../lib/clipboard';
 

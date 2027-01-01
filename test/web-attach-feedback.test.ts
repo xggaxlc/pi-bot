@@ -33,20 +33,20 @@ const {
   applyPreparedAttachments,
   pendingAttachmentSendError,
   stageIncomingFiles,
-} = await importWeb<typeof import('../web/src/lib/attachmentQueue.js')>('lib/attachmentQueue');
-const { prepareAttachments } = await importWeb<typeof import('../web/src/lib/prepareAttachments.js')>(
-  'lib/prepareAttachments',
+} = await importWeb<typeof import('../web/src/features/chat/lib/attachmentQueue.js')>('features/chat/lib/attachmentQueue');
+const { prepareAttachments } = await importWeb<typeof import('../web/src/features/chat/lib/prepareAttachments.js')>(
+  'features/chat/lib/prepareAttachments',
 );
 const { isSyncRejectedAttachment } = await importWeb<typeof import('../web/src/lib/attachments.js')>(
   'lib/attachments',
 );
 const { shrinkImage, PREVIEW_EDGE } = await importWeb<
-  typeof import('../web/src/lib/imageShrink.js')
->('lib/imageShrink');
+  typeof import('../web/src/features/chat/lib/imageShrink.js')
+>('features/chat/lib/imageShrink');
 const { DECODE_TIMEOUT_NOTE } = await importWeb<{ DECODE_TIMEOUT_NOTE: string }>('lib/attachments');
 const { readAttachments, removeAttachment } = await importWeb<
-  typeof import('../web/src/lib/pendingAttachments.js')
->('lib/pendingAttachments');
+  typeof import('../web/src/features/chat/lib/pendingAttachments.js')
+>('features/chat/lib/pendingAttachments');
 const { PendingAttachmentList, buildPendingLightboxImages } = await importWeb<
   typeof import('../web/src/features/chat/PendingAttachmentList.js')
 >('features/chat/PendingAttachmentList');

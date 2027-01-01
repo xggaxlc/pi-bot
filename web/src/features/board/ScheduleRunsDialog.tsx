@@ -27,7 +27,7 @@ import {
   resolveInitialMobilePane,
   stepRunSelection,
   type ScheduleRunsMobilePane,
-} from '../../lib/scheduleRunsView';
+} from './lib/scheduleRunsView';
 import { cn } from '../../lib/utils';
 import { usePresence } from '../../lib/usePresence';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';

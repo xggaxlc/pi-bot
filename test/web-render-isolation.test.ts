@@ -301,7 +301,7 @@ async function rowHarness() {
     'lib/workCard',
   );
   const { stackScheduledReports } = await importWeb<{ stackScheduledReports: (entries: any[]) => any }>(
-    'lib/scheduled-report-stack',
+    'features/chat/lib/scheduled-report-stack',
   );
 
   const workCardLayout = (entries: any[], tasks: any[]) => buildWorkCardLayout(entries, tasks);
@@ -412,7 +412,7 @@ test('第三刀：行模型是纯函数 —— 同一份 entries 再算一遍，
     'lib/workCard',
   );
   const { stackScheduledReports } = await importWeb<{ stackScheduledReports: (entries: any[]) => any }>(
-    'lib/scheduled-report-stack',
+    'features/chat/lib/scheduled-report-stack',
   );
 
   const entries = timeline();

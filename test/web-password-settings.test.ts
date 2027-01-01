@@ -26,7 +26,7 @@ interface PasswordDraft {
 const settingsLib = await importWeb<{
   passwordCardMode: (status: PasswordStatus) => 'set' | 'change' | 'managed';
   validatePasswordDraft: (mode: 'set' | 'change' | 'managed', draft: PasswordDraft) => string | null;
-}>('lib/passwordSettings');
+}>('features/settings/lib/passwordSettings');
 
 const { PasswordSettingsView } = await importWeb<{ PasswordSettingsView: React.FC<any> }>(
   'features/settings/PasswordSettingsCard',
@@ -169,7 +169,7 @@ test('卡片接线：成功后重载回登录页、用真密码框、不碰 Secr
   assert.doesNotMatch(card, /\bas any\b/);
 
   // 成功后唯一的「离开」动作：整页重载（服务端已清 Cookie，不能假装还在登录态）
-  const lib = readWebSource('lib/passwordSettings.ts');
+  const lib = readWebSource('features/settings/lib/passwordSettings.ts');
   assert.match(lib, /window\.location\.reload\(\)/);
   assert.match(card, /reloadForRelogin\(\)/);
 

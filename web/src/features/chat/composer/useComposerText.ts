@@ -1,5 +1,5 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { draftStorageKey, readDraft, writeDraft } from '../../../lib/drafts';
+import { draftStorageKey, readDraft, writeDraft } from '../lib/drafts';
 
 export interface ComposerHandle {
   getText: () => string;

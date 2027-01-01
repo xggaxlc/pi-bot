@@ -12,11 +12,11 @@
  * 2. 送达方式在这一页**只展示**：改它走创建 / 编辑弹窗（D220 起 `PATCH` 收 `deliver`，三档见 `lib/scheduleDeliver`）。
  * 3. 运行记录**只在展开时拉**，见 `createScheduleTabStore` 的 `toggleRuns`。
  */
-import { listScheduleRuns, listSchedules, runScheduleNow, updateSchedule } from './api';
-import { normalizeScheduleDeliver } from './scheduleDeliver';
-import { formatScheduleTime, reportStatusLabel } from './scheduleRun';
-import type { ScheduledTask, ScheduledTaskRun } from '../types';
-import { t as translate } from './i18n';
+import { listScheduleRuns, listSchedules, runScheduleNow, updateSchedule } from '../../../lib/api';
+import { normalizeScheduleDeliver } from '../../../lib/scheduleDeliver';
+import { formatScheduleTime, reportStatusLabel } from '../../../lib/scheduleRun';
+import type { ScheduledTask, ScheduledTaskRun } from '../../../types';
+import { t as translate } from '../../../lib/i18n';
 
 /** 卡片上的三条动作。`pause` / `resume` 走同一条 PATCH，`run` 走 `POST …/run`。 */
 export type ScheduleAction = 'pause' | 'resume' | 'run';

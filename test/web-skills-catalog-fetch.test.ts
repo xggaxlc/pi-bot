@@ -33,7 +33,7 @@ const { createSkillsCatalogGate } = await importWeb<{
     ) => { started: boolean; outcome: Promise<{ status: string; value?: T; error?: unknown }> };
     reset: () => void;
   };
-}>('lib/skillsCatalogGate');
+}>('features/dialogs/lib/skillsCatalogGate');
 
 const { useSkillsCatalog } = await importWeb<{
   useSkillsCatalog: (params: {

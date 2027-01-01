@@ -33,11 +33,11 @@ const {
   unreadableFileError,
 } = await importWeb<typeof import('../web/src/lib/attachments.js')>('lib/attachments');
 
-const { prepareAttachments } = await importWeb<typeof import('../web/src/lib/prepareAttachments.js')>(
-  'lib/prepareAttachments',
+const { prepareAttachments } = await importWeb<typeof import('../web/src/features/chat/lib/prepareAttachments.js')>(
+  'features/chat/lib/prepareAttachments',
 );
 
-const { shrinkImage } = await importWeb<typeof import('../web/src/lib/imageShrink.js')>('lib/imageShrink');
+const { shrinkImage } = await importWeb<typeof import('../web/src/features/chat/lib/imageShrink.js')>('features/chat/lib/imageShrink');
 const { AttachmentList } = await importWeb<typeof import('../web/src/features/chat/AttachmentList.js')>(
   'features/chat/AttachmentList',
 );
@@ -55,8 +55,8 @@ const {
   'features/chat/FilePreviewDialog',
 );
 const { IFRAME_SANDBOX_CSP, PREVIEW_HTML_CSP, buildPreviewHtmlSrcdoc } = await importWeb<
-  typeof import('../web/src/lib/sandboxedIframe.js')
->('lib/sandboxedIframe');
+  typeof import('../web/src/features/chat/lib/sandboxedIframe.js')
+>('features/chat/lib/sandboxedIframe');
 
 function sizedFile(name: string, type: string, size: number): File {
   // 构造轻量 File 替身以覆盖大体积上限分支，避免在单测里真实分配 30MB+ 内存。

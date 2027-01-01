@@ -1,4 +1,4 @@
-import { t } from './i18n';
+import { t } from '../../../lib/i18n';
 import {
   AttachmentKind,
   DECODE_TIMEOUT_NOTE,
@@ -16,7 +16,7 @@ import {
   materializeReadableFile,
   probeFileReadable,
   totalAttachmentBytesError,
-} from './attachments';
+} from '../../../lib/attachments';
 
 export interface PreparedAttachmentItem {
   /**

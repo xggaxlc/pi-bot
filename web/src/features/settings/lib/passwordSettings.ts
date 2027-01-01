@@ -1,5 +1,5 @@
-import type { PasswordStatus } from './api/auth';
-import { t } from './i18n';
+import type { PasswordStatus } from '../../../lib/api/auth';
+import { t } from '../../../lib/i18n';
 
 /**
  * 访问密码卡片的纯逻辑（无 React、无网络）：三态判据 + 表单校验。

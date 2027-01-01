@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { importWeb, readWebSource } from './helpers/web.js';
 
-const { SPEC_COLLAPSED_MAX_PX, specToggleVisible } = await importWeb('lib/specCollapse');
+const { SPEC_COLLAPSED_MAX_PX, specToggleVisible } = await importWeb('features/chat/lib/specCollapse');
 
 /**
  * 折叠的那套东西跟着 Spec 一起搬进了 `HandoffDelegatorMessage`（执行控制台改成完整时间线后，Spec 不再是一张

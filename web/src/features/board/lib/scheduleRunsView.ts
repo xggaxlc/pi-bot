@@ -1,7 +1,7 @@
-import type { ThreadEntry } from '../types';
-import { alignSendFileEntries, buildFoldedProcessLayout, type ProcessGroupLayout } from './processGroup';
-import { describeMessageBody } from './taskExecutionView';
-import { getIntlLocale, t as translate } from './i18n';
+import type { ThreadEntry } from '../../../types';
+import { alignSendFileEntries, buildFoldedProcessLayout, type ProcessGroupLayout } from '../../../lib/processGroup';
+import { describeMessageBody } from '../../../lib/taskExecutionView';
+import { getIntlLocale, t as translate } from '../../../lib/i18n';
 
 export interface RunTraceOptions {
   showThinking?: boolean;

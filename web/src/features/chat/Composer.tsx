@@ -9,8 +9,8 @@ import {
   PASTE_FILE_CHARS,
   pasteFileName,
 } from '../../lib/attachments';
-import { decideRestore, decideSubmitClear } from '../../lib/composerSubmit';
-import { writeDraft } from '../../lib/drafts';
+import { decideRestore, decideSubmitClear } from './lib/composerSubmit';
+import { writeDraft } from './lib/drafts';
 import { Upload } from 'lucide-react';
 import { usePresence } from '../../lib/usePresence';
 import { ComposerActionButtons, NoModelGuideCard } from './composer/ComposerActionButtons';

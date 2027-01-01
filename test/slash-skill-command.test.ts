@@ -50,7 +50,7 @@ const {
   filterSlashMenuItems: (params: any) => any[];
   isSkillSlashQuery: (query: string | null) => boolean;
   skillSourceLabel: (source: string) => string;
-}>('lib/slashCommands');
+}>('features/chat/lib/slashCommands');
 
 const { Composer } = await importWeb<{ Composer: any }>('features/chat/Composer');
 const { TooltipProvider } = await importWeb<{ TooltipProvider: any }>('components/Tooltip');

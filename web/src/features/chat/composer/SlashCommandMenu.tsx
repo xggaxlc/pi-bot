@@ -6,7 +6,7 @@ import {
   skillSourceLabel,
   type SlashActionSpec,
   type SlashMenuItem,
-} from '../../../lib/slashCommands';
+} from '../lib/slashCommands';
 import { useI18n } from '../../../lib/i18n';
 import { isTouchDevice } from './inputPolicy';
 

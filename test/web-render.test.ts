@@ -32,7 +32,7 @@ const { stackScheduledReports } = await importWeb<{
     stacks: Map<number, { head: any; older: any[]; olderIndexes: number[] }>;
     folded: Set<number>;
   };
-}>('lib/scheduled-report-stack');
+}>('features/chat/lib/scheduled-report-stack');
 const { skipReasonLabel } = await importWeb<{ skipReasonLabel: (reason?: string | null) => string }>(
   'lib/scheduleRun',
 );

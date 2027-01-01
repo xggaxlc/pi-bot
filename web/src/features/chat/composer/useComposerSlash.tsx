@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useMemo, useRef } from 'react';
 import { Clock, OctagonX, RotateCcw, Settings2 } from 'lucide-react';
 import type { AcpAgentStatus, SendMode, SkillEntry } from '../../../types';
-import { writeDraft } from '../../../lib/drafts';
+import { writeDraft } from '../lib/drafts';
 import {
   applySlashInsert,
   composeSlashSubmit,
@@ -9,7 +9,7 @@ import {
   filterSlashMenuItems,
   isSkillSlashQuery,
   type SlashMenuItem,
-} from '../../../lib/slashCommands';
+} from '../lib/slashCommands';
 import { SlashCommandMenu, type SlashActionContext, type SlashActionItem } from './SlashCommandMenu';
 import { useI18n } from '../../../lib/i18n';
 

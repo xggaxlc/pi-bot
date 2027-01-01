@@ -398,7 +398,7 @@ test('系统提示词各段字符占比：正确拆解 instructions 子段、降
       items: Array<{ key: string; chars: number; percent: number }>;
     };
     formatCompactChars: (chars: number) => string;
-  }>('lib/promptBreakdown');
+  }>('features/inspector/lib/promptBreakdown');
 
   assert.equal(formatCompactChars(0), '0');
   assert.equal(formatCompactChars(999), '999');
@@ -488,7 +488,7 @@ test('系统提示词占比：5 份真实快照严格守恒、固定 6 项折叠
       totalChars: number;
       items: Array<{ key: string; chars: number; percent: number }>;
     };
-  }>('lib/promptBreakdown');
+  }>('features/inspector/lib/promptBreakdown');
   const { buildDisplayBreakdown, formatBreakdownPercent } = await importWeb<{
     buildDisplayBreakdown: (
       items: readonly { key: string; chars: number; percent: number }[],
@@ -655,7 +655,7 @@ test('parseSystemPromptBreakdown 边界：同 tag 嵌套、未闭合标签、未
       totalChars: number;
       items: Array<{ key: string; chars: number; percent: number }>;
     };
-  }>('lib/promptBreakdown');
+  }>('features/inspector/lib/promptBreakdown');
 
   const assertConserved = (input: string) => {
     const res = parseSystemPromptBreakdown(input);

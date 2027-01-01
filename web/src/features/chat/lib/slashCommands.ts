@@ -1,5 +1,5 @@
-import type { AcpAgentStatus, SkillCatalog, SkillEntry } from '../types';
-import { t } from './i18n';
+import type { AcpAgentStatus, SkillCatalog, SkillEntry } from '../../../types';
+import { t } from '../../../lib/i18n';
 
 export interface SlashActionSpec {
   command: string;

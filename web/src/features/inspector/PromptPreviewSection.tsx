@@ -7,7 +7,7 @@ import {
   formatCompactChars,
   parseSystemPromptBreakdown,
   type PromptBreakdownItem,
-} from '../../lib/promptBreakdown';
+} from './lib/promptBreakdown';
 
 const BREAKDOWN_SEGMENT_COLORS = [
   'bg-indigo-400/80 dark:bg-indigo-400/70',

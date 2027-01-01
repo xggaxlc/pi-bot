@@ -7,7 +7,7 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { markAuthRequired } from '../../lib/auth';
 import { copyText } from '../../lib/clipboard';
-import { buildPreviewHtmlSrcdoc } from '../../lib/sandboxedIframe';
+import { buildPreviewHtmlSrcdoc } from './lib/sandboxedIframe';
 import { MessageRenderer } from './MessageRenderer';
 import { type MessageKey, t as translate, useI18n } from '../../lib/i18n';
 

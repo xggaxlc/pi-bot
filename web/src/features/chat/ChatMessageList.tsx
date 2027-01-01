@@ -11,7 +11,7 @@ import type { ChatLiveBanner } from '../../lib/liveBanner';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { StatusBadge } from '../../ui/StatusBadge';
 import { buildWorkCardLayout } from '../../lib/workCard';
-import { stackScheduledReports } from '../../lib/scheduled-report-stack';
+import { stackScheduledReports } from './lib/scheduled-report-stack';
 import { alignSendFileEntries, buildProcessGroupLayout } from '../../lib/processGroup';
 import { applyDecisionPatches } from '../../lib/decisionAnswer';
 import { continueTask } from '../../lib/api';
@@ -30,7 +30,7 @@ import {
   type ChatEntryRowModel,
 } from './ChatEntryRow';
 import { EntryTimestamp } from '../../components/EntryTimestamp';
-import { legacyTaskRefId } from '../../lib/legacyTaskRef';
+import { legacyTaskRefId } from './lib/legacyTaskRef';
 import { Hint } from '../../components/Tooltip';
 import { compactionHintText, pickCompactionHint } from '../../lib/compactionHint';
 import { findUnreadDividerTarget } from '../../lib/unreadAnchor';
