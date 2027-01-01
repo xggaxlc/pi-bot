@@ -782,7 +782,7 @@ test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；�
       '}',
       'export function inCatch() {',
       '  try {} catch (require) {',
-      '    (require as (label: string) => void)("./catch");',
+      '    require("./catch");',
       '  }',
       '}',
       'export function inForOf(fns: Array<(label: string) => void>) {',
@@ -839,8 +839,15 @@ test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；�
     [
       'type-only-import-named-require',
       [
-        "import type { thing as require } from '../runtime/thing.js';",
+        "import type { tableName as require } from '../domain/thing.js';",
         'export type T = typeof require;',
+        "export const real = require('../runtime/thing.js');",
+      ],
+    ],
+    [
+      'inline-type-import-named-require',
+      [
+        "import { type tableName as require } from '../domain/thing.js';",
         "export const real = require('../runtime/thing.js');",
       ],
     ],
@@ -854,9 +861,33 @@ test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；�
       ],
     ],
     [
+      'after-catch-param',
+      [
+        'export function f() {',
+        '  try {} catch (require) {}',
+        "  return require('../runtime/thing.js');",
+        '}',
+      ],
+    ],
+    [
+      'try-block-before-catch-param',
+      [
+        'export function f() {',
+        "  try { return require('../runtime/thing.js'); } catch (require) { return null; }",
+        '}',
+      ],
+    ],
+    [
       'ambient-declare-const',
       [
         'declare const require: (id: string) => unknown;',
+        "export const real = require('../runtime/thing.js');",
+      ],
+    ],
+    [
+      'ambient-declare-function',
+      [
+        'declare function require(id: string): unknown;',
         "export const real = require('../runtime/thing.js');",
       ],
     ],
