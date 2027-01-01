@@ -30,17 +30,79 @@ function patternBindsRequire(pattern) {
   }
 }
 
-/** 判定单个声明节点是否在所在词法/函数作用域绑定 `require`（排除 `declare` 环境声明与纯类型导入）。 */
-function declarationBindsRequire(node, { includeVar = false, includeLexical = true } = {}) {
+const EMPTY_LOADER_SOURCES = {
+  createRequireNames: new Set(),
+  moduleNamespaces: new Set(),
+};
+
+/** 收集顶层从 `node:module` / `module` 引入的 `createRequire` 与模块默认/命名空间导入名。 */
+function collectCreateRequireSources(program) {
+  const createRequireNames = new Set();
+  const moduleNamespaces = new Set();
+  if (program?.type !== 'Program' || !Array.isArray(program.body)) {
+    return EMPTY_LOADER_SOURCES;
+  }
+  for (const statement of program.body) {
+    if (statement?.type !== 'ImportDeclaration' || statement.importKind === 'type') continue;
+    const source = statement.source?.value;
+    if ((source !== 'node:module' && source !== 'module') || !Array.isArray(statement.specifiers)) continue;
+    for (const specifier of statement.specifiers) {
+      if (specifier?.importKind === 'type' || specifier?.local?.type !== 'Identifier') continue;
+      if (specifier.type === 'ImportSpecifier') {
+        const imported = specifier.imported?.type === 'Identifier'
+          ? specifier.imported.name
+          : specifier.imported?.value;
+        if (imported === 'createRequire') createRequireNames.add(specifier.local.name);
+      } else if (specifier.type === 'ImportDefaultSpecifier' || specifier.type === 'ImportNamespaceSpecifier') {
+        moduleNamespaces.add(specifier.local.name);
+      }
+    }
+  }
+  return createRequireNames.size === 0 && moduleNamespaces.size === 0
+    ? EMPTY_LOADER_SOURCES
+    : { createRequireNames, moduleNamespaces };
+}
+
+/** 判定变量声明项是否由 `node:module` 的 `createRequire(...)` 初始化（真实加载器，不算遮蔽）。 */
+function isCreateRequireDeclarator(declarator, loaderSources) {
+  if (!declarator || loaderSources === EMPTY_LOADER_SOURCES) return false;
+  if (declarator.id?.type !== 'Identifier' || declarator.id.name !== 'require') return false;
+  let init = declarator.init;
+  while (
+    init
+    && (init.type === 'ParenthesizedExpression'
+      || init.type === 'TSAsExpression'
+      || init.type === 'TSSatisfiesExpression'
+      || init.type === 'TSNonNullExpression')
+  ) {
+    init = init.expression;
+  }
+  if (!init || init.type !== 'CallExpression') return false;
+  const callee = init.callee;
+  if (callee?.type === 'Identifier') {
+    return loaderSources.createRequireNames.has(callee.name);
+  }
+  if (callee?.type === 'MemberExpression' && !callee.computed && callee.object?.type === 'Identifier') {
+    return loaderSources.moduleNamespaces.has(callee.object.name)
+      && callee.property?.type === 'Identifier'
+      && callee.property.name === 'createRequire';
+  }
+  return false;
+}
+
+/** 判定单个声明节点是否在所在词法/函数作用域绑定 `require`（排除 `declare` 环境声明、纯类型导入与 `createRequire(...)` 加载器）。 */
+function declarationBindsRequire(node, { includeVar = false, includeLexical = true, loaderSources = EMPTY_LOADER_SOURCES } = {}) {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'ExportNamedDeclaration' || node.type === 'ExportDefaultDeclaration') {
-    return declarationBindsRequire(node.declaration, { includeVar, includeLexical });
+    return declarationBindsRequire(node.declaration, { includeVar, includeLexical, loaderSources });
   }
   if (node.type === 'VariableDeclaration') {
     if (node.declare) return false;
     const isVar = node.kind === 'var';
     if (isVar ? !includeVar : !includeLexical) return false;
-    return Array.isArray(node.declarations) && node.declarations.some((declarator) => patternBindsRequire(declarator?.id));
+    return Array.isArray(node.declarations) && node.declarations.some(
+      (declarator) => patternBindsRequire(declarator?.id) && !isCreateRequireDeclarator(declarator, loaderSources),
+    );
   }
   if (!includeLexical) return false;
   if (
@@ -71,19 +133,19 @@ const VAR_SCOPE_BOUNDARIES = new Set([
 ]);
 
 /** 在当前函数/模块/静态块作用域内查找被提升的 `var require` 绑定（不跨入内层作用域）。 */
-function subtreeVarBindsRequire(node) {
+function subtreeVarBindsRequire(node, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return false;
-  if (Array.isArray(node)) return node.some((child) => subtreeVarBindsRequire(child));
+  if (Array.isArray(node)) return node.some((child) => subtreeVarBindsRequire(child, loaderSources));
   if (node.type === 'VariableDeclaration' && !node.declare && node.kind === 'var') {
-    return declarationBindsRequire(node, { includeVar: true, includeLexical: false });
+    return declarationBindsRequire(node, { includeVar: true, includeLexical: false, loaderSources });
   }
   for (const key of Object.keys(node)) {
     if (key === 'type' || key === 'start' || key === 'end') continue;
     const value = node[key];
     if (!value || typeof value !== 'object') continue;
     if (Array.isArray(value)) {
-      if (value.some((child) => !VAR_SCOPE_BOUNDARIES.has(child?.type) && subtreeVarBindsRequire(child))) return true;
-    } else if (!VAR_SCOPE_BOUNDARIES.has(value.type) && subtreeVarBindsRequire(value)) {
+      if (value.some((child) => !VAR_SCOPE_BOUNDARIES.has(child?.type) && subtreeVarBindsRequire(child, loaderSources))) return true;
+    } else if (!VAR_SCOPE_BOUNDARIES.has(value.type) && subtreeVarBindsRequire(value, loaderSources)) {
       return true;
     }
   }
@@ -91,20 +153,20 @@ function subtreeVarBindsRequire(node) {
 }
 
 /** 判定节点自身是否为 `require` 创建新的词法/函数级绑定作用域。 */
-function nodeBindsRequire(node, isFunctionBody = false) {
+function nodeBindsRequire(node, isFunctionBody = false, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return false;
   if (node.type === 'Program' || node.type === 'StaticBlock' || node.type === 'TSModuleBlock') {
-    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement))) return true;
-    return subtreeVarBindsRequire(node);
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement, { loaderSources }))) return true;
+    return subtreeVarBindsRequire(node, loaderSources);
   }
   if (node.type === 'BlockStatement') {
-    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement))) return true;
-    return isFunctionBody && subtreeVarBindsRequire(node);
+    if (Array.isArray(node.body) && node.body.some((statement) => declarationBindsRequire(statement, { loaderSources }))) return true;
+    return isFunctionBody && subtreeVarBindsRequire(node, loaderSources);
   }
   if (node.type === 'SwitchStatement') {
     return Array.isArray(node.cases) && node.cases.some(
       (switchCase) => Array.isArray(switchCase?.consequent)
-        && switchCase.consequent.some((statement) => declarationBindsRequire(statement)),
+        && switchCase.consequent.some((statement) => declarationBindsRequire(statement, { loaderSources })),
     );
   }
   if (node.type === 'FunctionDeclaration' || node.type === 'FunctionExpression' || node.type === 'ArrowFunctionExpression') {
@@ -118,22 +180,34 @@ function nodeBindsRequire(node, isFunctionBody = false) {
     return patternBindsRequire(node.param);
   }
   if (node.type === 'ForStatement') {
-    return declarationBindsRequire(node.init, { includeVar: false, includeLexical: true });
+    return declarationBindsRequire(node.init, { includeVar: false, includeLexical: true, loaderSources });
   }
   if (node.type === 'ForInStatement' || node.type === 'ForOfStatement') {
-    return declarationBindsRequire(node.left, { includeVar: false, includeLexical: true });
+    return declarationBindsRequire(node.left, { includeVar: false, includeLexical: true, loaderSources });
   }
   return false;
 }
 
 /** 深度优先遍历 AST，同时追踪词法作用域是否遮蔽了 `require`。oxc 的节点都是「类型 + 子节点」，够用且不跟版本漂。 */
-export function walkAst(node, visit, requireShadowed = false, isFunctionBody = false) {
+export function walkAst(node, visit, requireShadowed = false, isFunctionBody = false, loaderSources = EMPTY_LOADER_SOURCES) {
   if (!node || typeof node !== 'object') return;
   if (Array.isArray(node)) {
-    for (const child of node) walkAst(child, visit, requireShadowed);
+    for (const child of node) walkAst(child, visit, requireShadowed, false, loaderSources);
     return;
   }
-  const nextShadowed = requireShadowed || nodeBindsRequire(node, isFunctionBody);
+  const nextLoaderSources = node.type === 'Program' ? collectCreateRequireSources(node) : loaderSources;
+  if (node.type === 'SwitchStatement') {
+    visit(node, requireShadowed);
+    if (node.discriminant && typeof node.discriminant === 'object') {
+      walkAst(node.discriminant, visit, requireShadowed, false, nextLoaderSources);
+    }
+    const casesShadowed = requireShadowed || nodeBindsRequire(node, false, nextLoaderSources);
+    if (Array.isArray(node.cases)) {
+      walkAst(node.cases, visit, casesShadowed, false, nextLoaderSources);
+    }
+    return;
+  }
+  const nextShadowed = requireShadowed || nodeBindsRequire(node, isFunctionBody, nextLoaderSources);
   if (typeof node.type === 'string') visit(node, nextShadowed);
   const isFunction = node.type === 'FunctionDeclaration'
     || node.type === 'FunctionExpression'
@@ -142,7 +216,7 @@ export function walkAst(node, visit, requireShadowed = false, isFunctionBody = f
     if (key === 'type' || key === 'start' || key === 'end') continue;
     const value = node[key];
     if (value && typeof value === 'object') {
-      walkAst(value, visit, nextShadowed, isFunction && key === 'body');
+      walkAst(value, visit, nextShadowed, isFunction && key === 'body', nextLoaderSources);
     }
   }
 }

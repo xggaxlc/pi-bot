@@ -913,6 +913,178 @@ test('TSImportEqualsDeclaration 与字面量 require() 被识别为依赖边；�
   }
 });
 
+test('createRequire 真实加载器与 switch 判别式依赖不得被误当成 require 遮蔽（#1270）', () => {
+  const baseTree = {
+    'src/runtime/thing.js': ['export const thing = 1;'],
+    'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+  };
+
+  const mustReportCases: Array<[string, string, string[]]> = [
+    [
+      'createRequire-const-js',
+      'src/db/a.js',
+      [
+        'import { createRequire } from "node:module";',
+        'const require = createRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-let-js',
+      'src/db/a.js',
+      [
+        "import { createRequire } from 'node:module';",
+        'let require = createRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-var-module-specifier',
+      'src/db/a.js',
+      [
+        "import { createRequire } from 'module';",
+        'var require = createRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-aliased-import',
+      'src/db/a.js',
+      [
+        "import { createRequire as makeRequire } from 'node:module';",
+        'const require = makeRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-default-module',
+      'src/db/a.js',
+      [
+        "import module from 'node:module';",
+        'const require = module.createRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-namespace-module',
+      'src/db/a.js',
+      [
+        "import * as module from 'node:module';",
+        'const require = module.createRequire(import.meta.url);',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'createRequire-ts-assertion',
+      'src/db/a.ts',
+      [
+        "import { createRequire } from 'node:module';",
+        'export const require = createRequire(import.meta.url) as (id: string) => unknown;',
+        'export const value = require("../runtime/thing.js");',
+      ],
+    ],
+    [
+      'switch-discriminant-before-case-const',
+      'src/db/a.js',
+      [
+        'switch (require("../runtime/thing.js")) { case 0: const require = id => id; void require; }',
+      ],
+    ],
+    [
+      'switch-discriminant-with-createRequire-and-shadowed-cases',
+      'src/db/a.js',
+      [
+        'import { createRequire } from "node:module";',
+        'const require = createRequire(import.meta.url);',
+        'switch (require("../runtime/thing.js")) {',
+        '  case 0:',
+        '    const require = id => id;',
+        '    require("./case-shadowed");',
+        '    break;',
+        '  case 1:',
+        '    require("./shared-case-shadowed");',
+        '    break;',
+        '}',
+      ],
+    ],
+    [
+      'switch-discriminant-with-var-createRequire',
+      'src/db/a.js',
+      [
+        'import { createRequire } from "node:module";',
+        'switch (require("../runtime/thing.js")) {',
+        '  case 0:',
+        '    var require = createRequire(import.meta.url);',
+        '    void require;',
+        '}',
+      ],
+    ],
+  ];
+
+  for (const [label, filePath, lines] of mustReportCases) {
+    const red = runGuard({ ...baseTree, [filePath]: lines });
+    assert.equal(red.status, 1, `${label} 必须报跨层违规：\n${red.output}`);
+    assert.match(red.output, new RegExp(`${filePath.replace('.', '\\.')} -> src/runtime/thing\\.js`));
+    assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+    assert.match(red.output, /1 条依赖边/, `${label} 仅应计入 1 条真实依赖边：\n${red.output}`);
+  }
+
+  // 非 node:module 来源、纯类型导入与外层已遮蔽的 switch 判别式仍按普通遮蔽处理，不计为依赖
+  const stillShadowedCases: Array<[string, Record<string, string | string[]>]> = [
+    [
+      'fake-createRequire-import',
+      {
+        'src/db/fake.js': ['export const createRequire = () => (id) => id;'],
+        'src/db/a.js': [
+          "import { createRequire } from './fake.js';",
+          'const require = createRequire(import.meta.url);',
+          'export const value = require("../runtime/thing.js");',
+        ],
+      },
+    ],
+    [
+      'type-only-createRequire-import',
+      {
+        'src/db/a.ts': [
+          "import type { createRequire } from 'node:module';",
+          'declare const createRequire: (url: string) => (id: string) => string;',
+          'const require = createRequire(import.meta.url);',
+          'export const value = require("../runtime/thing.js");',
+        ],
+      },
+    ],
+    [
+      'createRequire-overridden-by-inner-param',
+      {
+        'src/db/a.ts': [
+          "import { createRequire } from 'node:module';",
+          'const require = createRequire(import.meta.url);',
+          'export function f(require: (id: string) => string) {',
+          '  return require("../runtime/thing.js");',
+          '}',
+          'void require;',
+        ],
+      },
+    ],
+    [
+      'outer-shadowed-switch-discriminant',
+      {
+        'src/db/a.js': [
+          'export function f(require) {',
+          '  switch (require("../runtime/thing.js")) {',
+          '    case 0: break;',
+          '  }',
+          '}',
+        ],
+      },
+    ],
+  ];
+  for (const [label, extraFiles] of stillShadowedCases) {
+    const ok = runGuard({ ...baseTree, ...extraFiles });
+    assert.equal(ok.status, 0, `${label} 不应误报：\n${ok.output}`);
+  }
+});
+
 test('kernel-plugins-no-host-internals 默认拒绝：非白名单宿主目录与 kernel 内部文件均红，仅放行自身/contracts/public.ts', () => {
   const forbidden: Array<[string, string, Record<string, string[]>]> = [
     ['domain', '../../src/domain/thing.js', {}],
