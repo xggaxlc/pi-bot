@@ -3,6 +3,7 @@ import { executionConversationId } from '../domain/types.js';
 import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { MemoryStore } from './store.js';
+import { bumpConsolidationActivity } from './consolidate-state.js';
 import {
   CAPACITY_REPLACE_ONLY_RATIO,
   MAX_DISTILLED_ENTRY_CHARS,
@@ -403,6 +404,12 @@ async function runDistillTaskMemory(
 
   if (outcome.status === 'applied') {
     log.info(`distilled bot memory (${outcome.action}) for ${bot.id} from task #${taskId}`);
+    bumpConsolidationActivity(deps.memoryDb, bot.id);
+    try {
+      deps.onConsolidationActivity?.(bot.id);
+    } catch (error) {
+      log.warn(`onConsolidationActivity callback failed for ${bot.id}`, error);
+    }
   }
   return markSettled(outcome);
 }

@@ -3,7 +3,7 @@ import type { BotConfig } from '../domain/types.js';
 import type { MemoryLimits } from './store.js';
 import { MEMORY_LIMITS } from './store.js';
 
-/** `off` / `review` / `flush` / `both`; consumed by the background review tasks. */
+/** `off` / `review` / `flush` / `both`; `review`/`both` run distill, `flush`/`both` run auto-consolidate. */
 export type AutoReviewMode = 'off' | 'review' | 'flush' | 'both';
 
 /**
@@ -18,7 +18,7 @@ export interface MemoryConfig {
   injection: MemoryInjection;
   limits: MemoryLimits;
   autoReview: AutoReviewMode;
-  /** How many answered runs between background reviews. */
+  /** Activity count threshold to trigger background memory consolidation (default 8). */
   reviewEvery: number;
   /** `null`: use each bot's own model; otherwise one model for every review/flush task. */
   reviewModel: { provider: string; modelId: string } | null;
@@ -65,6 +65,11 @@ function coerceModel(raw: unknown): MemoryConfig['reviewModel'] {
   const value = raw as { provider?: unknown; modelId?: unknown };
   if (typeof value.provider !== 'string' || typeof value.modelId !== 'string') return null;
   return { provider: value.provider, modelId: value.modelId };
+}
+
+/** Whether background memory consolidation is enabled (`autoReview` is `'flush'` or `'both'`). */
+export function isConsolidateAutoReviewEnabled(config: Pick<MemoryConfig, 'autoReview'>): boolean {
+  return config.autoReview === 'flush' || config.autoReview === 'both';
 }
 
 /**

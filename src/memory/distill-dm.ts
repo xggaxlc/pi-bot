@@ -7,6 +7,7 @@ import { conversationIdOf } from '../domain/conversation-id.js';
 import { appendJournalLine } from './journal.js';
 import { PIN_REQUEST } from './store.js';
 import type { MemoryStore } from './store.js';
+import { bumpConsolidationActivity } from './consolidate-state.js';
 import {
   MAX_DISTILLED_ENTRY_CHARS,
   buildDmDistillMessages,
@@ -308,6 +309,12 @@ async function runDistillDmMemory(
   });
   if (outcome.status === 'applied') {
     log.info(`distilled dm memory (${outcome.action}) for ${bot.id} in ${input.conversationId}`);
+    bumpConsolidationActivity(deps.memoryDb, bot.id);
+    try {
+      deps.onConsolidationActivity?.(bot.id);
+    } catch (error) {
+      log.warn(`onConsolidationActivity callback failed for ${bot.id}`, error);
+    }
   }
   return markSettled(outcome);
 }

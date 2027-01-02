@@ -115,6 +115,14 @@ export class MemoryStore {
 
   /** 只用最外层写入持有它：收敛成「一次调用 = 每个 (scope, owner) 最多一条」。 */
   private writeDirty: Map<string, { scope: MemoryScope; owner: string }> | null = null;
+  private activeBatchId: string | null = null;
+
+  /** Tag every `memory_events` row written inside `fn` with the same `batchId` (used by auto-consolidation). */
+  withBatch<T>(batchId: string, fn: () => T): T {
+    const prev = this.activeBatchId;
+    this.activeBatchId = batchId;
+    try { return fn(); } finally { this.activeBatchId = prev; }
+  }
 
   setProvider(provider: MemoryProvider | null): void {
     this.providerImpl = provider;
@@ -404,6 +412,7 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
       target: 'l1',
+      ...(this.activeBatchId ? { batchId: this.activeBatchId } : {}),
     });
     this.providerImpl?.onMemoryWrite?.({ scope, owner, before, after, actor }, owner);
     // M-d: the journal line rides on a *successful* L1 write — never on a rejected one, never a second time for an
@@ -564,6 +573,7 @@ export class MemoryStore {
       conversationId: actor.conversationId ?? null,
       target: `topic:${target}`,
       beforeExisted,
+      ...(this.activeBatchId ? { batchId: this.activeBatchId } : {}),
     });
     this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已写入 ${target}（${text.length} 字符）` };
@@ -596,6 +606,7 @@ export class MemoryStore {
       source: actor.source,
       conversationId: actor.conversationId ?? null,
       target: `topic:${target}`,
+      ...(this.activeBatchId ? { batchId: this.activeBatchId } : {}),
     });
     this.syncTopicIndexByOwner(scope, owner);
     return { ok: true, message: `已删除 ${target}` };

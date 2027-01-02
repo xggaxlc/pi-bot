@@ -75,7 +75,7 @@ export interface ExtractedTaskTrace {
 
 export type DistillOutcome = {
   status: 'applied' | 'none' | 'skipped';
-  action?: 'add' | 'replace' | 'archive_to_topic' | 'journal';
+  action?: 'add' | 'replace' | 'archive_to_topic' | 'journal' | 'consolidate';
   reason?: string;
 };
 
@@ -94,6 +94,8 @@ export interface DistillDeps {
   readonly models: ModelManager;
   readonly harness: () => Harness;
   readonly onModelUsage?: (report: DistillModelUsageReport) => void;
+  /** Optional callback fired after distillation records new consolidation activity for `botId`. */
+  readonly onConsolidationActivity?: (botId: string) => void;
 }
 
 /**
@@ -632,6 +634,7 @@ export async function invokeDistillModel(input: {
   signal?: AbortSignal;
   logContext: string;
   thinking?: ThinkingLevel;
+  maxTokens?: number;
   onUsage?: (usage: AssistantMessage['usage'], model: Model<Api>) => void;
 }): Promise<{ rawText: string; thinking: ThinkingLevel } | { settled: boolean; outcome: DistillOutcome }> {
   const requested = input.thinking ?? 'off';
@@ -644,7 +647,7 @@ export async function invokeDistillModel(input: {
     { messages: input.messages },
     {
       cacheRetention: 'none',
-      maxTokens: DISTILL_MAX_OUTPUT_TOKENS,
+      maxTokens: input.maxTokens ?? DISTILL_MAX_OUTPUT_TOKENS,
       signal: input.signal,
       ...(thinking === 'off' ? {} : { reasoning: thinking }),
     },
