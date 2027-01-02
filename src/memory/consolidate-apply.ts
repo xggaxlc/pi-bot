@@ -11,6 +11,7 @@ import { stripLeadingH1 } from './consolidate-prompt.js';
 import type { ConsolidateOp, ConsolidatePlan } from './consolidate-prompt.js';
 import { entryBody } from './store.js';
 import type { MemoryStore } from './store.js';
+import { nextTopicTextWithBlock, topicHasExactBlock } from './topic-archive.js';
 import {
   isUndoableMemoryOp,
   stripTopicsSection,
@@ -278,16 +279,20 @@ function applyOneOp(
   const targetEntries = op.indices.map((idx) => snapshotTarget(snapshotEntries, verifiedEntries, idx));
 
   const existingTopic = memory.readTopic('bot', op.topic, bot);
-  const nextTopicText = !existingTopic.trim()
-    ? `# ${op.title}\n\n${cleanBody}\n`
-    : existingTopic.includes(cleanBody)
-      ? existingTopic
-      : `${existingTopic.trimEnd()}\n\n---\n\n${cleanBody}\n`;
+  // Dedupe only on a whole archive block: a substring match would treat a longer block
+  // (`- 超时设为 3 秒时发生误报`) as holding a shorter fact (`- 超时设为 3 秒`) and then drop the L1 original (#1290).
+  const nextTopicText = nextTopicTextWithBlock(existingTopic, op.title, cleanBody);
 
-  // Topic already holds this body: skip the write so no `before === after` no-op event is recorded.
+  // Topic already holds this exact block: skip the write so no `before === after` no-op event is recorded.
   if (nextTopicText !== existingTopic) {
     const topicRes = memory.writeTopic('bot', op.topic, nextTopicText, bot, actor);
     if (!topicRes.ok) throw new BatchAbortError(`store_rejected:${topicRes.message}`);
+  }
+
+  // The L1 originals may only go once the topic is confirmed to hold this exact block: an unconfirmed write
+  // aborts the batch (rolling everything back) instead of losing the only complete copy.
+  if (!topicHasExactBlock(memory.readTopic('bot', op.topic, bot), cleanBody)) {
+    throw new BatchAbortError('topic_archive_unconfirmed');
   }
 
   for (const oldText of targetEntries) {
