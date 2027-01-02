@@ -157,9 +157,25 @@ test('the self-heal leaves the ChatGPT subscription catalog untouched', async ()
   const slugs = await connectSubscription(manager);
   const before = subscriptionIds(manager);
 
+  const internals = manager as unknown as {
+    baseRuntime: { dispose: () => Promise<void> };
+    directConnection: SubscriptionConnection & { runtime: { dispose: () => Promise<void> } };
+  };
+  const oldBase = internals.baseRuntime;
+  const reusedDirect = internals.directConnection.runtime;
+  let oldBaseDisposed = 0;
+  let reusedDirectDisposed = 0;
+  const origBaseDispose = oldBase.dispose.bind(oldBase);
+  const origDirectDispose = reusedDirect.dispose.bind(reusedDirect);
+  oldBase.dispose = async () => { oldBaseDisposed += 1; await origBaseDispose(); };
+  reusedDirect.dispose = async () => { reusedDirectDisposed += 1; await origDirectDispose(); };
+
   // The live catalog now knows the id: the next refresh heals models.json and rebuilds the runtime (#492).
   writeCatalog([KNOWN_MODEL]);
   await manager.syncRemoteCatalogs();
+
+  assert.equal(oldBaseDisposed, 1, 'rebuildRuntime must dispose the retired base runtime');
+  assert.equal(reusedDirectDisposed, 0, 'rebuildRuntime must NOT dispose the reused direct subscription runtime');
 
   // The heal really ran — and under the #496 rules the card is not dropped: an entry without a recorded
   // baseline cannot be attributed to this build, so it keeps its fields and only gains the capability.
