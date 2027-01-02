@@ -108,7 +108,7 @@ Behind a reverse proxy, set `PI_BOT_ALLOWED_HOSTS`, `PI_BOT_ALLOWED_ORIGINS`, an
 ```bash
 npm run bot status        # runtime lock, data dir, and /health check
 npm run bot doctor        # check Node.js, sharp, data dir, and port
-npm run bot logs -f       # follow runtime logs (filter with --work <id>)
+npm run bot -- logs -f    # follow runtime logs (filter with --work <id>)
 npm run bot upgrade       # check, back up, build, restart, and auto-rollback on failure
 ```
 

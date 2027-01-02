@@ -108,7 +108,7 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（或 `PI_MODELS_PATH`）。OpenAI
 ```bash
 npm run bot status        # 查看运行时锁、数据目录与 /health 探活
 npm run bot doctor        # 自检 Node.js、sharp、数据目录与端口
-npm run bot logs -f       # 实时跟踪日志（支持 --work <id> 过滤）
+npm run bot -- logs -f    # 实时跟踪日志（支持 --work <id> 过滤）
 npm run bot upgrade       # 检查、备份、构建、重启，失败自动回滚
 ```
 
