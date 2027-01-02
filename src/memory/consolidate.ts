@@ -294,6 +294,7 @@ async function runConsolidateBotMemory(
       );
       return { status: 'applied', action: 'consolidate' };
     }
+    if (applied.skippedStaleCount > 0) return { status: 'none', reason: 'stale_snapshot' };
     return applied.skippedPinnedCount > 0
       ? { status: 'none', reason: 'all_ops_pinned' }
       : { status: 'none' };
