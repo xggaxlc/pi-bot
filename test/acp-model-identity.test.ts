@@ -127,7 +127,7 @@ test('真实协议往返：上游列表在会话之间切换时始终用所选�
       model: 'opus',
       fallback: { requested: 'Opus 5.6', actual: 'Opus 5.5' },
     });
-    // 调用方没给名字（acp_run、智能体默认模型）：只按 id，不借用别的会话里的名字。
+    // 调用方没给名字（例如智能体默认模型）：只按 id，不借用别的会话里的名字。
     assert.deepEqual(await run(LIST_B, 'opus'), { model: 'opus', fallback: undefined });
     setList(LIST_A);
     const warm = { agentId: 'cc', prompt: 'hi', cwd: workspace, customPath, model: 'opus' };

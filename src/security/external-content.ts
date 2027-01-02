@@ -24,7 +24,6 @@ export type ExternalSource =
   | 'remote_glob'
   | 'webhook'
   | 'extension'
-  | 'acp_run'
   | 'browser_ext';
 
 export const EXTERNAL_NOTICE =

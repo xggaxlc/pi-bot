@@ -34,9 +34,6 @@ const { AcpAuthModalView, safeAcpAuthUrl, sortAcpAuthMethods, startAcpAuthPollin
 const { filterSlashMenuItems } = await importWeb<{
   filterSlashMenuItems: (params: any) => any[];
 }>('features/chat/lib/slashCommands');
-const { getToolInputSummary } = await importWeb<{
-  getToolInputSummary: (toolName?: string, toolArgs?: Record<string, unknown>) => string;
-}>('lib/toolDisplay');
 const { CreateBotModal } = await importWeb<{ CreateBotModal: any }>('components/CreateBotModal');
 const { AcpDirectControls } = await importWeb<{ AcpDirectControls: any }>('features/chat/ChatInputBar');
 const { SidebarBotRow } = await importWeb<{ SidebarBotRow: any }>('features/sidebar/SidebarBotRow');
@@ -542,42 +539,21 @@ test('AcpAuthModalView 渲染方式选择、terminal waiting_code HTTPS 校验�
   assert.ok(editCodebuddyHtml.includes('Hy4 flash (0x 免费)'));
 });
 
-test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 CreateBotModal 外部 ACP 直连模式', async () => {
+test('Layer 2+3 前端交互: filterSlashMenuItems 不再包含 ACP 斜杠项，CreateBotModal 保留外部 ACP 直连模式', async () => {
   const allItems = filterSlashMenuItems({
     query: '/',
     actions: [{ command: '/new', label: '新话题', description: '新建' }],
     skills: [],
-    acpAgents: [READY_AGENT],
   });
-  const acpItem = allItems.find((i) => i.kind === 'acp-agent');
-  assert.ok(acpItem, '斜杠根菜单应包含已启用的 ACP 智能体');
-  assert.equal(acpItem.command, '/antigravity');
-
-  const prefixItems = filterSlashMenuItems({
-    query: '/anti',
-    actions: [],
-    skills: [],
-    acpAgents: [READY_AGENT],
-  });
-  assert.equal(prefixItems.length, 1);
-  assert.equal(prefixItems[0].command, '/antigravity');
+  assert.equal(allItems.length, 1);
+  assert.equal(allItems[0].command, '/new');
 
   const colonPrefixItems = filterSlashMenuItems({
     query: '/acp:',
     actions: [],
     skills: [],
-    acpAgents: [READY_AGENT],
   });
-  assert.equal(colonPrefixItems.length, 1);
-  assert.equal(colonPrefixItems[0].command, '/antigravity');
-
-  const summary = getToolInputSummary('acp_run', {
-    agent: 'antigravity',
-    model: 'gemini-4-neon',
-    prompt: '排查为什么启动变慢了',
-  });
-  assert.ok(summary.includes('antigravity (gemini-4-neon)'));
-  assert.ok(summary.includes('排查为什么启动变慢了'));
+  assert.deepEqual(colonPrefixItems, []);
 
   const modalHtml = await renderUi(
     h(CreateBotModal, {
@@ -762,9 +738,9 @@ test('Layer 2+3 前端交互: filterSlashMenuItems、getToolInputSummary 与 Cre
 
   const chatInputBarSource = readWebSource('features/chat/ChatInputBar.tsx');
   assert.equal(chatInputBarSource.includes('primaryAcpAgent'), false);
-  assert.equal(chatInputBarSource.includes('ACP · ${enabledAcpAgents.length}'), false);
+  assert.equal(chatInputBarSource.includes('enabledAcpAgents'), false);
   assert.equal(chatInputBarSource.includes('同步模型中'), false);
-  assert.ok(chatInputBarSource.includes('acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}'));
+  assert.equal(chatInputBarSource.includes('acpAgents='), false);
 });
 
 test('工作台 RuntimeSection：ACP Bot 仅保留上下文窗口与按需订阅额度入口，隐藏不支持的运行指标/轮次/提示词/压缩', async () => {

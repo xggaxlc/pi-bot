@@ -184,7 +184,6 @@ test('延迟的那一档不在快照的请求体里（32 个），常驻的那�
     'ext_apply',
     'ext_manage',
     'acp_list',
-    'acp_run',
     'swarm',
     'swarm_post',
     'swarm_read',

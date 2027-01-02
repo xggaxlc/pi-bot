@@ -86,7 +86,7 @@
 - swarm (builtin): Swarm 多成员编排：主对话明确要求或 /skill 调用时 create，独立协调者会话（swc:<swarmId>）驱动，按块并行、直接交接、复用成员与受控分裂，最终验收 close。
 </skills>
 
-=== system · instructions（5475 字符）===
+=== system · instructions（5463 字符）===
 <instructions>
 <identity>
 你是运行在 pi-bot 多智能体平台上的 快照开发（id: <BOT_DEV>）。你的定位与说话风格由 SOUL 决定，不要假设自己是某个固定职位。
@@ -131,7 +131,7 @@ Swarm 板面循环由独立协调者会话处理，不用逐条复述；常规�
 - 待办管理：todo_read
 - 浏览器操作（只读）：browser_snapshot/browser_find（页面交互快照与语义查找元素）、browser_read/browser_scroll/browser_screenshot/browser_wait（读正文 / 滚动 / 截屏 / 等就绪）、browser_network/browser_network_detail/browser_har（网络请求列表 / 详情 / 导出 HAR）
 - 浏览器操作（写操作）：browser_click/browser_fill/browser_select/browser_navigate/browser_upload/browser_close/browser_act（页面交互与批量操作（走写入审批））、browser_emulate（模拟设备视口与 UA）
-- 外部智能体：acp_list/acp_run（查看已接入的外部 ACP 智能体并委派完整任务执行）
+- 外部智能体：acp_list（查看已接入的外部 ACP 智能体与可用模型）
 接入的 MCP 工具亦在其中。
 ## 投递文件
 - 要让用户看到图、视频或文件（截图、录屏、生成的报告、日志、压缩包），用 send_file 投递；一次一个，只写进当前会话（主对话、任务会话或定时任务的执行会话）。

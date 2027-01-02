@@ -342,7 +342,6 @@ test('执行期守卫全部原样保留：report_to_user 各会话真实可达�
     ['bot-comm', 'share_workspace', { path: '/tmp' }],
     ['bot-comm', 'stop_all_work', {}],
     ['platform', 'platform', { action: 'bots.list' }],
-    ['acp', 'acp_run', { agent: 'nonexistent', prompt: 'hi' }],
     ['skills', 'skill_promote', { name: 'foo' }],
     ['followup', 'followup_set', { reason: 'later', delaySec: 60 }],
     ['followup', 'followup_cancel', { id: 'fu-1' }],

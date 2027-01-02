@@ -334,7 +334,6 @@ export class ConversationService {
     reply?: MessageReply,
     stagedUploads: readonly string[] = [],
     options: {
-      skipModelExpansion?: boolean;
       existingAttachments?: readonly ExistingAttachmentRef[];
       clientSubmissionId?: string;
       extraPrefix?: string;

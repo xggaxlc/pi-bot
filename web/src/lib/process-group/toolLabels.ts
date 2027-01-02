@@ -114,9 +114,8 @@ export const TOOL_LABELS: Readonly<Record<string, string>> = {
   ext_apply: '启用功能扩展',
   ext_manage: '管理功能扩展',
 
-  // 外部 ACP 智能体（acp_run 只用于跨智能体委派；acp_* 别名用于直聊外部智能体自身的内置步骤）
+  // 外部 ACP 智能体（acp_* 别名用于直聊外部智能体自身的内置步骤）
   acp_list: '查看外部智能体',
-  acp_run: '委派外部智能体',
   acp_step: '执行智能体步骤',
   acp_plan: '更新执行步骤',
   acp_compact: '压缩上下文',
@@ -208,7 +207,6 @@ const TOOL_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
   ext_apply: 'chat.tool.extApply',
   ext_manage: 'chat.tool.extManage',
   acp_list: 'chat.tool.acpList',
-  acp_run: 'chat.tool.acpRun',
   acp_step: 'chat.tool.acpStep',
   acp_plan: 'chat.tool.acpPlan',
   acp_compact: 'chat.tool.acpCompact',

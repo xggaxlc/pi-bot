@@ -1,6 +1,6 @@
 import type { BackgroundJobLogsResponse, BackgroundJobRecord } from '../../contracts/background-jobs.js';
 import { isLocalEnvId } from '../conversation-env.js';
-import { jobNoun, stopGraceMsForKind } from './command-runner.js';
+import { STOP_GRACE_MS } from './command-runner.js';
 import { statusLabelOf } from './delivery.js';
 import { killOrphanProcessTree } from './local-exec.js';
 import { readJobLogSlice } from './log-writer.js';
@@ -37,16 +37,16 @@ export async function stopBackgroundJob(
     return { ok: false, code: 'not_found', message: `未找到后台命令 ${id}。` };
   }
   if (input.conversationId && existing.conversationId !== input.conversationId) {
-    return { ok: false, code: 'not_found', message: `当前对话未找到${jobNoun(existing.kind)} ${id}。` };
+    return { ok: false, code: 'not_found', message: `当前对话未找到后台命令 ${id}。` };
   }
   if (input.botId && existing.botId !== input.botId) {
-    return { ok: false, code: 'not_found', message: `未找到${jobNoun(existing.kind)} ${id}。` };
+    return { ok: false, code: 'not_found', message: `未找到后台命令 ${id}。` };
   }
   if (existing.status !== 'running') {
     return {
       ok: false,
       code: 'not_running',
-      message: `${jobNoun(existing.kind)} ${id} 当前状态为「${statusLabelOf(existing.status)}」，无需终止。`,
+      message: `后台命令 ${id} 当前状态为「${statusLabelOf(existing.status)}」，无需终止。`,
     };
   }
 
@@ -75,11 +75,10 @@ export async function stopBackgroundJob(
   if (input.silent) activeJob.silentStop = true;
   activeJob.abort.abort();
 
-  const graceMs = stopGraceMsForKind(existing.kind);
   const settled = await Promise.race([
     activeJob.done.then(() => true),
     new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => resolve(false), graceMs);
+      const timer = setTimeout(() => resolve(false), STOP_GRACE_MS);
       timer.unref?.();
     }),
   ]);
@@ -131,7 +130,7 @@ export function readBackgroundJobLogs(
   const id = input.id.trim();
   const job = id ? host.db.getBackgroundJob(id) : undefined;
   if (!job || job.conversationId !== input.conversationId) {
-    return { ok: false, code: 'not_found', message: `当前对话未找到${jobNoun(job?.kind)} ${input.id}。` };
+    return { ok: false, code: 'not_found', message: `当前对话未找到后台命令 ${input.id}。` };
   }
   const activeJob = host.getActive(job.id);
   const liveStats = activeJob?.logWriter.stats();

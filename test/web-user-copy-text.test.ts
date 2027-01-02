@@ -91,13 +91,6 @@ test('#639 普通用户消息（没有指令）照旧原样复制，不 trim、�
   assert.deepEqual(copyTextsOf(userEntry({ text: '普通消息' })), ['普通消息']);
 });
 
-test('#639 ACP 指令用 raw 而不是显示名，正文照旧跟在后面', () => {
-  const acp = { kind: 'acp', name: 'claude-code', label: 'Claude Code', raw: '/claude-code' };
-  assert.equal(userCopyText({ text: '修复报错', slashCommand: acp }), '/claude-code 修复报错');
-  assert.equal(userCopyText({ text: '', slashCommand: acp }), '/claude-code');
-  assert.deepEqual(copyTextsOf(userEntry({ text: '修复报错', slashCommand: acp })), ['/claude-code 修复报错']);
-});
-
 test('#639 `cleanMessageText` 不清洗命令原文（复制值等于徽章 title 里的那一行）', async () => {
   // 端到端对照：`MessageCopyButton` 点击时对它收到的 text 只做 `cleanMessageText(text, isBot=false)`。
   // 用户消息这一路径必须原样返回，否则上面的断言就测不到真正进剪贴板的内容。

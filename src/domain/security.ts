@@ -19,7 +19,6 @@ export const CAPABILITIES: Capability[] = [
   'bot.message',
   'memory.write.user',
   'platform.write',
-  'acp.delegate',
   'skill.promote',
   'extension.manage',
   'extension.tool.read',
@@ -41,7 +40,6 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'ask',
     'memory.write.user': 'deny',
     'platform.write': 'deny',
-    'acp.delegate': 'ask',
     'skill.promote': 'deny',
     'extension.manage': 'deny',
     'extension.tool.read': 'ask',
@@ -58,7 +56,6 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'deny',
-    'acp.delegate': 'ask',
     'skill.promote': 'ask',
     'extension.manage': 'ask',
     'extension.tool.read': 'ask',
@@ -75,7 +72,6 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'ask',
-    'acp.delegate': 'ask',
     'skill.promote': 'ask',
     'extension.manage': 'ask',
     'extension.tool.read': 'allow',
@@ -92,7 +88,6 @@ export const SECURITY_PRESETS: Record<SecurityPreset, Record<Capability, Decisio
     'bot.message': 'allow',
     'memory.write.user': 'allow',
     'platform.write': 'allow',
-    'acp.delegate': 'allow',
     'skill.promote': 'allow',
     'extension.manage': 'allow',
     'extension.tool.read': 'allow',
@@ -160,18 +155,30 @@ export function saveSecurityPolicy(policy: SecurityPolicy): void {
   securityYaml.invalidate(PATHS.security);
 }
 
+const VALID_PRESETS = new Set<SecurityPreset>(SECURITY_PRESET_LIST);
+const VALID_DECISIONS = new Set<Decision>(['allow', 'ask', 'deny']);
+const CAPABILITY_SET = new Set<string>(CAPABILITIES);
+
 /**
  * Global policy, then the bot's override.
  * Both loosening (e.g. global `standard` + bot `open`) and tightening (e.g. global `open` + bot `strict` /
  * explicit `deny` rules) take effect uniformly across all capabilities.
+ * Unknown legacy keys (e.g. removed `acp.delegate`) in stored `bot.yaml` are ignored so they cannot leak
+ * into resolved rules or falsely trigger `hasTightenedSecurityRules`.
  */
 export function effectiveRules(
   policy: SecurityPolicy,
   override?: SecurityOverride,
 ): { preset: SecurityPreset; rules: Record<Capability, Decision>; dangerousPatterns: string[] } {
   const preset = override?.preset ?? policy.preset;
-  const baseRules = { ...SECURITY_PRESETS[preset] };
-  const rules = override?.rules ? { ...baseRules, ...override.rules } : baseRules;
+  const rules = { ...SECURITY_PRESETS[preset] };
+  if (override?.rules) {
+    for (const [cap, dec] of Object.entries(override.rules)) {
+      if (CAPABILITY_SET.has(cap) && typeof dec === 'string' && VALID_DECISIONS.has(dec as Decision)) {
+        rules[cap as Capability] = dec as Decision;
+      }
+    }
+  }
   return {
     preset,
     rules,
@@ -183,10 +190,6 @@ export function effectiveRules(
 export function hasTightenedSecurityRules(rules: Record<Capability, Decision>): boolean {
   return Object.values(rules).some((decision) => decision !== 'allow');
 }
-
-const VALID_PRESETS = new Set<SecurityPreset>(SECURITY_PRESET_LIST);
-const VALID_DECISIONS = new Set<Decision>(['allow', 'ask', 'deny']);
-const CAPABILITY_SET = new Set<string>(CAPABILITIES);
 
 /** Normalize & validate `PATCH /api/bots/:id`'s `security` payload against `existing.security`. */
 export function normalizeBotSecurityPatch(
@@ -209,9 +212,16 @@ export function normalizeBotSecurityPatch(
     }
   }
 
-  let rules: Partial<Record<Capability, Decision>> | undefined = existing?.rules
-    ? { ...existing.rules }
-    : undefined;
+  let rules: Partial<Record<Capability, Decision>> | undefined;
+  if (existing?.rules) {
+    const filtered: Partial<Record<Capability, Decision>> = {};
+    for (const [cap, dec] of Object.entries(existing.rules)) {
+      if (CAPABILITY_SET.has(cap) && typeof dec === 'string' && VALID_DECISIONS.has(dec as Decision)) {
+        filtered[cap as Capability] = dec as Decision;
+      }
+    }
+    rules = Object.keys(filtered).length > 0 ? filtered : undefined;
+  }
   if ('rules' in rec) {
     if (rec.rules === null || rec.rules === undefined) {
       rules = undefined;

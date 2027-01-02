@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import type { AcpAgentStatus, SendMode, SkillEntry } from '../../types';
+import type { SendMode, SkillEntry } from '../../types';
 import {
   directoryDropError,
   getEmptyDropError,
@@ -80,8 +80,6 @@ interface ComposerProps {
   slashSkillsLoading?: boolean;
   /** 斜杠菜单打开时触发一次刷新，及时拾取会话中新保存的技能。 */
   onSlashMenuOpen?: () => void;
-  /** 全局已启用的外部 ACP 智能体（用于 `/<agentId>` 补全）。 */
-  acpAgents?: readonly AcpAgentStatus[];
   /**
    * 当前 Bot 的 id。草稿按它分开存（`pibot:draft:<botId>`），切换 Bot 不会把上一个 Bot 的草稿带过去。
    * 没有 activeBot 时为空：文字只留在内存里，发送按钮不可用，行为与旧实现一致。
@@ -122,7 +120,6 @@ export const Composer: React.FC<ComposerProps> = ({
   slashSkills = [],
   slashSkillsLoading = false,
   onSlashMenuOpen,
-  acpAgents = [],
   draftKey,
   inputRef,
   composerHandleRef,
@@ -179,7 +176,6 @@ export const Composer: React.FC<ComposerProps> = ({
     onSlashStopAll,
     onSlashSchedule,
     onSlashSettings,
-    acpAgents,
     slashSkills,
     slashSkillsLoading,
     onSlashMenuOpen,

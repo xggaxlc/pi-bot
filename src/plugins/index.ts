@@ -407,7 +407,7 @@ export function buildExtensions(services: PluginServices): Map<string, Extension
   add(createBackgroundJobsPlugin(services));
   add(createExtensionsMgmtPlugin(services));
   add(createMcpPlugin());
-  add(createAcpPlugin(services));
+  add(createAcpPlugin());
   add(createCodemodePlugin({ namespaces: codemodeMcpNamespaces }));
   // 不在 `PLUGIN_META`（不是可开关的插件）：`ThreadService.extensionsFor()` 把它追加到**所有**扩展之后，
   // 内置插件与用户功能扩展的 `afterTool` 就地看到的都还是原始图片。

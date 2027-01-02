@@ -2,7 +2,7 @@
  * 3a：`bash` / `secret_bash` / `powershell` 也要挡「隔离凭据目录」。
  *
  * 病根：`evaluateCall` 里那条「`<data>/secrets` 与 `<data>/auth.password` 对任何文件工具永不可访问」的硬规则
- * 只覆盖了 read / list_dir / grep / glob / write / edit / send_file / `acp_run(cwd)` —— **`bash` 完全不在里面**。
+ * 只覆盖了 read / list_dir / grep / glob / write / edit / send_file —— **`bash` 完全不在里面**。
  * 于是 `bash: command="cat ~/.pi-bot/secrets/xxx"` 只按普通 `shell` 能力走策略：策略 `allow`（含全局 `open`、
  * 后台会话 auto_allow）时明文凭据直接出来。这是真漏，不是措辞问题。
  *
