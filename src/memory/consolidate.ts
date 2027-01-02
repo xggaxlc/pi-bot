@@ -48,6 +48,7 @@ import type { ConsolidateBriefing } from './consolidate-state.js';
 import {
   CONSOLIDATE_MAX_OUTPUT_TOKENS,
   buildConsolidateMessages,
+  displayedEntryCount,
   gatherConsolidateInputs,
   parseConsolidatePlan,
 } from './consolidate-prompt.js';
@@ -68,6 +69,7 @@ export {
   consolidateFailureAtKey,
   consolidateLastAtKey,
   consolidatePendingKey,
+  displayedEntryCount,
   formatBriefingJournalLine,
   formatConsolidateBriefing,
   gatherConsolidateInputs,
@@ -261,7 +263,9 @@ async function runConsolidateBotMemory(
       return modelCall.outcome;
     }
 
-    const plan = parseConsolidatePlan(modelCall.rawText, inputs.rawEntries.length);
+    // Upper bound is what the prompt actually displayed, not the raw entry total: entries omitted by the
+    // input budget were never shown to the model, so indices beyond that must not validate.
+    const plan = parseConsolidatePlan(modelCall.rawText, displayedEntryCount(inputs.rawEntries));
     if ('errorReason' in plan) {
       log.warn(`memory consolidation plan rejected (fail-closed) for ${botId}: ${plan.errorReason}`);
       setLastConsolidateFailureAt(deps.memoryDb, botId, failureAt());
