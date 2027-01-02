@@ -211,10 +211,16 @@ async function runConsolidateBotMemory(
     }
 
     const now = (deps.now ?? Date.now)();
+    const failureAt = (): number => (deps.now ?? Date.now)();
     const startActivity = readConsolidationActivity(deps.memoryDb, botId);
     const lastAt = readLastConsolidateAt(deps.memoryDb, botId);
     if (lastAt > 0 && now - lastAt < CONSOLIDATE_COOLDOWN_MS) {
       return { status: 'skipped', reason: 'cooldown' };
+    }
+    // Same 1h failure backoff the scheduler enforces, re-checked here for direct re-entry.
+    const lastFailureAt = readLastConsolidateFailureAt(deps.memoryDb, botId);
+    if (lastFailureAt > 0 && now - lastFailureAt < CONSOLIDATE_FAILURE_BACKOFF_MS) {
+      return { status: 'skipped', reason: 'failure_backoff' };
     }
 
     const inputs = gatherConsolidateInputs(deps.memory, deps.memoryDb, bot, lastAt, now);
@@ -233,7 +239,7 @@ async function runConsolidateBotMemory(
     const model = resolveReviewChatModel(deps.models, bot, config.reviewModel);
     if (!model) {
       log.warn(`skipping memory consolidation for bot ${botId}: no resolvable review model`);
-      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, failureAt());
       return { status: 'skipped', reason: 'no_model' };
     }
 
@@ -251,14 +257,14 @@ async function runConsolidateBotMemory(
     });
     if ('outcome' in modelCall) {
       // 被主动中止（停机/取消）不算失败：重启后不该被无谓地退避 1h。
-      if (modelCall.outcome.reason !== 'aborted') setLastConsolidateFailureAt(deps.memoryDb, botId, now);
+      if (modelCall.outcome.reason !== 'aborted') setLastConsolidateFailureAt(deps.memoryDb, botId, failureAt());
       return modelCall.outcome;
     }
 
     const plan = parseConsolidatePlan(modelCall.rawText, inputs.rawEntries.length);
     if ('errorReason' in plan) {
       log.warn(`memory consolidation plan rejected (fail-closed) for ${botId}: ${plan.errorReason}`);
-      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, failureAt());
       return { status: 'skipped', reason: plan.errorReason };
     }
 
@@ -273,7 +279,7 @@ async function runConsolidateBotMemory(
     });
     if (!applied.ok || !applied.briefing) {
       log.warn(`memory consolidation apply failed (rolled back) for ${botId}: ${applied.reason}`);
-      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, failureAt());
       return { status: 'skipped', reason: applied.reason ?? 'apply_failed' };
     }
 
@@ -292,10 +298,13 @@ async function runConsolidateBotMemory(
       ? { status: 'none', reason: 'all_ops_pinned' }
       : { status: 'none' };
   } catch (error) {
-    try {
-      setLastConsolidateFailureAt(deps.memoryDb, botId, (deps.now ?? Date.now)());
-    } catch {
-      // Never let bookkeeping mask the original failure.
+    // 被主动中止（停机/取消）导致的 AbortError 不算失败：重启后不该被无谓地退避 1h。
+    if (!signal?.aborted) {
+      try {
+        setLastConsolidateFailureAt(deps.memoryDb, botId, (deps.now ?? Date.now)());
+      } catch {
+        // Never let bookkeeping mask the original failure.
+      }
     }
     throw error;
   } finally {

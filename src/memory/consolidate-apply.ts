@@ -310,11 +310,34 @@ export function applyConsolidatePlan(input: {
 
   const pendingConflicts = [...plan.briefing.pendingConflicts];
   const safeOps: ConsolidateOp[] = [];
-  const appliedByAction: Record<ConsolidateOp['action'], number> = {
-    add: 0,
-    replace: 0,
-    remove: 0,
-    archive_to_topic: 0,
+
+  // Briefing lists correspond positionally to the model's ops in plan order: the k-th op of an action maps to
+  // item k of that action's briefing list (`added` / `merged` / `archived` / `removed`); `promoted` maps to the
+  // k-th `add` / `replace` op (facts promoted into L1). Track those ordinals so skipped or no-op ops can drop
+  // exactly their own entry instead of shifting the whole list.
+  const briefingOrdinal = new Map<ConsolidateOp, number>();
+  const promotedOrdinal = new Map<ConsolidateOp, number>();
+  const nextOrdinal: Record<ConsolidateOp['action'], number> = { add: 0, replace: 0, remove: 0, archive_to_topic: 0 };
+  let nextPromoted = 0;
+  for (const op of plan.ops) {
+    briefingOrdinal.set(op, nextOrdinal[op.action]);
+    nextOrdinal[op.action] += 1;
+    if (op.action === 'add' || op.action === 'replace') {
+      promotedOrdinal.set(op, nextPromoted);
+      nextPromoted += 1;
+    }
+  }
+  const executedOrdinals: Record<ConsolidateOp['action'], Set<number>> = {
+    add: new Set(),
+    replace: new Set(),
+    remove: new Set(),
+    archive_to_topic: new Set(),
+  };
+  const executedPromotedOrdinals = new Set<number>();
+  const recordExecuted = (op: ConsolidateOp): void => {
+    executedOrdinals[op.action].add(briefingOrdinal.get(op)!);
+    const promotedIdx = promotedOrdinal.get(op);
+    if (promotedIdx !== undefined) executedPromotedOrdinals.add(promotedIdx);
   };
   let skippedPinnedCount = 0;
 
@@ -341,8 +364,8 @@ export function applyConsolidatePlan(input: {
           }
           continue;
         }
-        appliedByAction[op.action] += 1;
         appliedCount += 1;
+        recordExecuted(op);
       }
     });
   } catch (error) {
@@ -366,19 +389,21 @@ export function applyConsolidatePlan(input: {
     .map((event) => event.id)
     .sort((a, b) => a - b);
 
+  const keepExecuted = (items: readonly string[], executed: ReadonlySet<number>): string[] =>
+    items.filter((_, ordinal) => executed.has(ordinal));
+
   const briefing: ConsolidateBriefing = {
     batchId,
     botId: bot.id,
     at: now,
     summary: plan.briefing.summary,
-    // Never claim more work than actually landed: list entries beyond the executed op count of that category
-    // (pin-skipped or no-op ops) are dropped.
-    added: plan.briefing.added.slice(0, appliedByAction.add),
-    merged: plan.briefing.merged.slice(0, appliedByAction.replace),
-    // `promoted` refers to facts promoted via `add` / `replace`; it cannot claim more than those executed ops.
-    promoted: plan.briefing.promoted.slice(0, appliedByAction.add + appliedByAction.replace),
-    archived: plan.briefing.archived.slice(0, appliedByAction.archive_to_topic),
-    removed: plan.briefing.removed.slice(0, appliedByAction.remove),
+    // Never claim work that did not land: only entries whose corresponding op actually executed survive
+    // (pin-skipped and unchanged no-op ops drop their own claim without shifting later items).
+    added: keepExecuted(plan.briefing.added, executedOrdinals.add),
+    merged: keepExecuted(plan.briefing.merged, executedOrdinals.replace),
+    promoted: keepExecuted(plan.briefing.promoted, executedPromotedOrdinals),
+    archived: keepExecuted(plan.briefing.archived, executedOrdinals.archive_to_topic),
+    removed: keepExecuted(plan.briefing.removed, executedOrdinals.remove),
     pendingConflicts,
     skillSuggestions: plan.briefing.skillSuggestions,
     eventIds,

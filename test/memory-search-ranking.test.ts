@@ -577,9 +577,16 @@ test('deleteMemoryDoc clears doc recall_signals for that path only', async () =>
     assert.equal(rows.length, 3, 'other doc/chunk signals are untouched');
     // Even when the doc row is already missing, deleting it clears any orphaned doc signal rows.
     db.deleteMemoryDoc({ scope: 'bot', owner: 'bot-1', path: L1_PATH });
-    const remaining = (db.db.prepare("SELECT COUNT(*) AS n FROM recall_signals WHERE kind = 'doc' AND key = ?").get(L1_PATH) as { n: number }).n;
+    const rowsAfterSecondDelete = db.db.prepare('SELECT scope, owner, kind, key FROM recall_signals').all() as {
+      scope: string;
+      owner: string;
+      kind: string;
+      key: string;
+    }[];
+    const remaining = rowsAfterSecondDelete.filter((row) => row.kind === 'doc' && row.key === L1_PATH).length;
     assert.equal(remaining, 0, 'orphan doc signal removed even without a memory_docs row');
-    assert.equal(rows.filter((row) => row.kind === 'chunk').length, 1);
+    assert.equal(rowsAfterSecondDelete.length, 2, 'only the user doc and chunk signals remain');
+    assert.equal(rowsAfterSecondDelete.filter((row) => row.kind === 'chunk').length, 1);
   });
 });
 

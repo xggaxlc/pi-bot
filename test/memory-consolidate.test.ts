@@ -14,12 +14,14 @@
  * 9. Fail-closed on malformed JSON / bad schema / invalid index / duplicate target index
  * 10. Full batch rollback (`rollbackConsolidationBatch`) including multi-target L1+topic undo, post-batch write guard, external-edit guard, double-rollback guard, and cross-bot guard
  * 11. Distill activity hook (`distill.ts` / `distill-dm.ts` bump activity on `applied` and invoke `onConsolidationActivity`)
- * 12. Failure backoff (`consolidate:last_failure_at` blocks scheduling for 1h; success clears it) and activity
- *     decrement (activity added during the model call survives the run)
+ * 12. Failure backoff (`consolidate:last_failure_at` blocks scheduling for 1h, re-checked on direct re-entry and
+ *     stamped at failure time; aborts never arm it; success clears it) and activity decrement (activity added
+ *     during the model call survives the run)
  * 13. Briefing outlet: `memory` tool `action: 'briefing'` (native tool + ACP bridge) shows structured `pendingConflicts`
  *     / `skillSuggestions` details, and a friendly message when never consolidated
  * 14. Rollback guards: external disk edit and broken internal event chain refuse the whole batch
  * 15. `archive_to_topic` skips no-op topic writes; briefing stats never claim ops skipped by pin or left unchanged
+ *     and drop only the skipped op's own item (later items stay aligned by op ordinal)
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -439,6 +441,9 @@ test('fail-closed on invalid output and rolls back atomically on >=80% add rejec
   assert.equal(platform.memory.read('bot', bot).text, beforeText);
   assert.equal(readLastConsolidateAt(platform.memoryDb, bot.id), 0);
 
+  // The failed run armed the 1h backoff; step past it before exercising the rollback path.
+  nowRef.value += CONSOLIDATE_FAILURE_BACKOFF_MS + 1_000;
+
   // Valid schema, but replace + add while >=80% → add rejected by MemoryStore → replace MUST roll back!
   const overCapReply = JSON.stringify({
     ops: [
@@ -769,6 +774,60 @@ test('activity added while the model call is in flight survives the run (decreme
   assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 1, 'in-flight activity must be preserved');
 });
 
+test('aborted consolidation does not arm failure backoff; failure timestamps record the time of failure', async () => {
+  const abortBot = makeBot('AbortBot', { autoReview: 'both', reviewEvery: 2 });
+  const abortNow = { value: Date.parse('2027-01-02T20:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '中止测试条目' }, abortBot, { botId: abortBot.id, source: 'tool' });
+  const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+  const abortModels = {
+    ...makeStubModels([], []),
+    models: {
+      completeSimple: async () => {
+        throw abortErr;
+      },
+    },
+  };
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    consolidateBotMemory(
+      abortBot.id,
+      createDeps(abortModels as unknown as ReturnType<typeof makeStubModels>, abortNow),
+      BACKGROUND_CONTEXT,
+      controller.signal,
+    ),
+    /aborted/,
+  );
+  assert.equal(readLastConsolidateFailureAt(platform.memoryDb, abortBot.id), 0, 'abort must not arm the 1h backoff');
+  assert.equal(readLastConsolidateAt(platform.memoryDb, abortBot.id), 0);
+
+  const failBot = makeBot('FailTimeBot', { autoReview: 'both' });
+  const failNow = { value: Date.parse('2027-01-02T20:40:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '失败时刻条目' }, failBot, { botId: failBot.id, source: 'tool' });
+  const startAt = failNow.value;
+  const failModels = makeStubModels(['not valid json'], [], () => {
+    failNow.value += 7_000;
+  });
+  const failed = await consolidateBotMemory(failBot.id, createDeps(failModels, failNow), BACKGROUND_CONTEXT);
+  assert.deepEqual(failed, { status: 'skipped', reason: 'not_json' });
+  assert.equal(
+    readLastConsolidateFailureAt(platform.memoryDb, failBot.id),
+    startAt + 7_000,
+    'failure timestamp is the time of failure, not run start',
+  );
+
+  // Direct re-entry inside the backoff window skips before calling the model or touching memory.
+  const reentryCaptured: CapturedCall[] = [];
+  const reentry = await consolidateBotMemory(
+    failBot.id,
+    createDeps(makeStubModels(['{"ops":[],"briefing":{"summary":"不应被调用"}}'], reentryCaptured), failNow),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(reentry, { status: 'skipped', reason: 'failure_backoff' });
+  assert.equal(reentryCaptured.length, 0, 'failure backoff skips before calling the model');
+  assert.equal(readLastConsolidateAt(platform.memoryDb, failBot.id), 0);
+});
+
 // ---------------------------------------------------------------- 9. briefing stats reconcile & no-op topic write
 
 test('briefing stats reconcile with executed ops: unchanged replace is a no-op (no event, claim dropped, noted)', async () => {
@@ -787,6 +846,37 @@ test('briefing stats reconcile with executed ops: unchanged replace is a no-op (
   assert.deepEqual(briefing.added, [], 'claims with no matching executed op are dropped');
   assert.match(briefing.pendingConflicts.join('\n'), /内容未变化的 replace 操作（条目 \[1\]）/);
   assert.match(platform.memory.read('bot', bot).text, /保持不变的条目/);
+});
+
+test('briefing stats reconcile with executed ops: pin-skipped replace drops only its own item, later items stay aligned', async () => {
+  const bot = makeBot('PinReconcileBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T22:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '受保护红线' }, bot, {
+    botId: bot.id,
+    source: 'tool',
+    pin: true,
+  });
+  platform.memory.apply('bot', { action: 'add', content: '第二条可整理条目' }, bot, { botId: bot.id, source: 'tool' });
+  const reply = JSON.stringify({
+    ops: [
+      { action: 'replace', index: 1, content: '被 pin 拦下的改写' },
+      { action: 'replace', index: 2, content: '第二条已整理' },
+    ],
+    briefing: {
+      summary: '两次替换',
+      merged: ['被 pin 拦下的改写说明', '第二条整理说明'],
+      promoted: ['晋升一', '晋升二'],
+    },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  const text = platform.memory.read('bot', bot).text;
+  assert.match(text, /受保护红线/);
+  assert.match(text, /第二条已整理/);
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.merged, ['第二条整理说明'], 'only the executed replace keeps its briefing item');
+  assert.deepEqual(briefing.promoted, ['晋升二'], 'promoted items follow the executed add/replace ops');
+  assert.match(briefing.pendingConflicts.join('\n'), /已跳过受保护\(pin\)条目 \[1\] 的 replace 操作/);
 });
 
 test('archive_to_topic skips the topic write when the body is already present (no before===after event)', async () => {
