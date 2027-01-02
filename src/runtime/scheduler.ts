@@ -105,6 +105,8 @@ export interface SchedulerDeps {
   now?: () => number;
   minEveryMs?: number;
   isAcpBot?: (botId: string) => boolean;
+  /** 完成 journal 的统一写入口（platform-wiring 注入 Platform.appendJournal）；缺省时 delivery 走 appendJournalLine。 */
+  appendJournal?: (input: { botId: string; text: string; src: string }) => boolean;
   deliverAcpRoutineWake?: (input: {
     conversation: Conversation;
     conversationId: string;
@@ -153,6 +155,10 @@ export class SchedulerService {
       subscribe: deps.subscribe,
       refreshBeforeDispatch: deps.refreshBeforeDispatch,
       deliverAcpRoutineWake: (input) => gateway.deps.deliverAcpRoutineWake?.(input),
+      // 晚绑定同上：读的是调用方手里那个 deps 的当前值；缺省 undefined → delivery 走 appendJournalLine 原路。
+      get appendJournal() {
+        return gateway.deps.appendJournal;
+      },
       now: () => this.now(),
       settleWorkRun: (info) => this.settleWorkRun(info),
     });

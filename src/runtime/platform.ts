@@ -16,8 +16,11 @@ import type { SkillPromoteInput } from '../domain/skill-promote.js';
 import { DomainStore } from '../domain/store.js';
 import type { TrashEntry } from '../domain/trash.js';
 import type { BoardTask, GlobalChange, ScheduledTask, ScheduledTaskRun } from '../domain/types.js';
+import { createLogger } from '../log.js';
 import { MemoryDb } from '../memory/db.js';
 import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import { maybeScheduleMemoryConsolidate } from '../memory/consolidate.js';
+import type { createMemoryConsolidateTask } from '../memory/consolidate.js';
 import type { MemoryService } from '../memory/service.js';
 import { MemoryStore } from '../memory/store.js';
 import { resolveMemoryConfig } from '../memory/config.js';
@@ -104,6 +107,7 @@ export type { ReportToUserCode, ReportToUserInput, ReportToUserResult } from './
 export type { WorkspaceShareCode, WorkspaceShareInput, WorkspaceShareResult } from './workspace-share.js';
 
 const ctx: Context = BACKGROUND_CONTEXT;
+const log = createLogger('platform');
 
 /** Everything the app needs on top of the Harness: domain model, task board, approvals, memory, and event stream. */
 export class Platform {
@@ -146,6 +150,8 @@ export class Platform {
   private readonly usagePost: UsagePost;
   private get memoryDistillTask(): ReturnType<typeof createMemoryDistillTask> { return this.refs.memoryDistillTask; }
   private set memoryDistillTask(value: ReturnType<typeof createMemoryDistillTask>) { this.refs.memoryDistillTask = value; }
+  private get memoryConsolidateTask(): ReturnType<typeof createMemoryConsolidateTask> { return this.refs.memoryConsolidateTask; }
+  private set memoryConsolidateTask(value: ReturnType<typeof createMemoryConsolidateTask>) { this.refs.memoryConsolidateTask = value; }
   private get dmDistillTask(): ReturnType<typeof createDmDistillTask> { return this.lifecycleState.dmDistillTask!; }
   private set dmDistillTask(value: ReturnType<typeof createDmDistillTask> | undefined) { this.lifecycleState.dmDistillTask = value; }
   private readonly riskClassifier: RiskClassifier;
@@ -358,6 +364,8 @@ export class Platform {
       set workTask(v) { (refs as Partial<PlatformRuntimeRefs>).workTask = v; },
       get memoryDistillTask() { return refs.memoryDistillTask; },
       set memoryDistillTask(v) { (refs as Partial<PlatformRuntimeRefs>).memoryDistillTask = v; },
+      get memoryConsolidateTask() { return refs.memoryConsolidateTask; },
+      set memoryConsolidateTask(v) { (refs as Partial<PlatformRuntimeRefs>).memoryConsolidateTask = v; },
       get dmDistillTask() { return lifecycleState.dmDistillTask; },
       set dmDistillTask(v) { lifecycleState.dmDistillTask = v; },
       get stopping() { return lifecycleState.stopping; },
@@ -419,7 +427,27 @@ export class Platform {
   }
 
   async scheduleTaskMemoryDistill(taskId: string): Promise<void> { return await this.memoryService.scheduleTaskMemoryDistill(taskId); }
-  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean { return appendJournalImpl(this.memoryDb, input); }
+  appendJournal(input: { botId: string; text: string; src: string; onceKey?: string }): boolean {
+    const written = appendJournalImpl(this.memoryDb, input);
+    // journal 写入成功即一次整合活动：bump 在 appendJournalImpl 里，这里补上需要 harness 的入队判定。
+    if (written) this.scheduleMemoryConsolidate(input.botId);
+    return written;
+  }
+  private scheduleMemoryConsolidate(botId: string): void {
+    if (this.stopping || !this.refs.harness || !this.refs.memoryConsolidateTask) return;
+    void maybeScheduleMemoryConsolidate(
+      {
+        db: this.db,
+        store: this.store,
+        memoryDb: this.memoryDb,
+        harness: () => this.harness,
+        memoryConsolidateTask: () => this.memoryConsolidateTask,
+      },
+      botId,
+    ).catch((error) => {
+      log.warn(`scheduling memory consolidation for bot ${botId} failed`, error);
+    });
+  }
   async enqueueDmDistill(conversationId: string, reason: 'compact' | 'reset'): Promise<void> {
     await enqueueDmDistillImpl(
       { harness: this.harness, store: this.store, memoryDb: this.memoryDb, dmDistillTask: this.dmDistillTask, knownPlugins: PLUGIN_META },

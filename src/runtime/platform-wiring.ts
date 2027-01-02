@@ -317,6 +317,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     deliverAcpReceipt: acpDelivery.receipt,
     subscribe: host.subscribe,
     releaseApprovals: host.releaseApprovals,
+    appendJournal: host.appendJournal,
     cancelFollowUpsForConversation: (conversationId) => followUps.cancelForConversation(conversationId),
     stopBackgroundJobsForConversation: (conversationId, reason) =>
       backgroundJobs.stopForConversation(conversationId, reason),
@@ -401,6 +402,7 @@ export function createPlatformCollaborators(host: PlatformWiringHost): PlatformC
     ensureHome: host.ensureHome,
     subscribe: host.subscribe,
     unsubscribe: host.unsubscribe,
+    appendJournal: host.appendJournal,
     archiveThread: host.archiveThread,
     refreshBeforeDispatch: (conversationId) => collab.refreshBeforeDispatch(conversationId),
     liveFailure: async (conversationId) => (await host.liveState(conversationId)).failure,

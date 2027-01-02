@@ -137,6 +137,8 @@ export interface SwarmServiceDeps {
   }) => void | Promise<void>;
   subscribe?(conversationId: string): unknown;
   releaseApprovals?(conversationId: string): void;
+  /** 收口完成时的一句话 journal（platform-wiring 注入；走 Platform.appendJournal，顺带推动记忆整合）。 */
+  appendJournal?(input: { botId: string; text: string; src: string; onceKey?: string }): boolean;
   cancelFollowUpsForConversation?(conversationId: string): Promise<number>;
   stopBackgroundJobsForConversation?(conversationId: string, reason?: string): Promise<unknown>;
   isBotDm?(botId: string, conversationId: string): Promise<boolean>;

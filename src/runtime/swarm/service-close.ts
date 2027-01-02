@@ -12,6 +12,7 @@ import {
 } from '../../db/swarms.js';
 import type { WorkDecisionClosedReason } from '../../domain/types.js';
 import { createLogger } from '../../log.js';
+import { firstSentence } from '../../memory/journal.js';
 import { neutralizeProtocolTags } from '../../security/external-content.js';
 import { SWARM_COORDINATOR_DECISION_WORK_PREFIX } from '../collab-service/report.js';
 import {
@@ -359,6 +360,22 @@ export async function closeSwarmControl(
     if (runtimePlan) await ctx.router.executeRuntimeAbortPlan(runtimePlan);
   }
   if (!finalizedRes.ok) return finalizedRes;
+  // M-d：收口完成给发起 Bot 的 journal 留一句时间线（归开 Swarm 的 Bot）。走 Platform.appendJournal，
+  // 顺带累计整合活动；onceKey 防重放。失败只丢一行历史，绝不影响收口结果。
+  if (phase1Locked.outcome === 'completed') {
+    try {
+      const safeTitle = sanitizeSwarmInlineText(phase1Locked.title, 60) || phase1Locked.swarmId;
+      const summaryLine = firstSentence(neutralizeProtocolTags((input.summary ?? '').trim()));
+      ctx.deps.appendJournal?.({
+        botId: phase1Locked.botId,
+        text: summaryLine ? `Swarm「${safeTitle}」收口完成：${summaryLine}` : `Swarm「${safeTitle}」收口完成。`,
+        src: `swarm/${phase1Locked.swarmId}`,
+        onceKey: `journaled:swarm:${phase1Locked.swarmId}`,
+      });
+    } catch (error) {
+      log.warn(`appending the journal line for swarm ${phase1Locked.swarmId} failed`, error);
+    }
+  }
   if (finalizedRes.dmNotice) {
     const { botId, dmConversationId, title, clippedCloseSummary, hasWorkSession } = finalizedRes.dmNotice;
     const safeTitle = sanitizeSwarmInlineText(title, 200) || phase1Locked.swarmId;

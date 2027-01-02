@@ -50,6 +50,7 @@ import type {
 } from '../kernel/services/channel-service.js';
 import type { MemoryDb } from '../memory/db.js';
 import type { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import type { createMemoryConsolidateTask } from '../memory/consolidate.js';
 import type { MemoryService } from '../memory/service.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { ApprovalsController } from './approvals.js';
@@ -88,6 +89,7 @@ export type PlatformStorage = Awaited<ReturnType<typeof openNodeSqliteStorage>>;
 export type PlatformRegistry = ReturnType<typeof createRegistry>;
 export type PlatformMemoryDistillTask = ReturnType<typeof createMemoryDistillTask>;
 export type PlatformDmDistillTask = ReturnType<typeof createDmDistillTask>;
+export type PlatformMemoryConsolidateTask = ReturnType<typeof createMemoryConsolidateTask>;
 
 /**
  * Mutable lifecycle state owned by `Platform` and updated during `startPlatform` / `stopPlatform`.
@@ -150,6 +152,7 @@ export interface PlatformLifecycleHost {
   workTask: WorkTask | undefined;
   memoryDistillTask: PlatformMemoryDistillTask | undefined;
   dmDistillTask: PlatformDmDistillTask | undefined;
+  memoryConsolidateTask: PlatformMemoryConsolidateTask | undefined;
   stopping: boolean;
   reindexCancel: (() => void) | undefined;
   eventsUnsub: (() => void) | undefined;
@@ -191,10 +194,12 @@ export async function startPlatform(p: PlatformLifecycleHost): Promise<void> {
     });
     p.memoryDistillTask = tasks.memoryDistillTask;
     p.dmDistillTask = tasks.dmDistillTask;
+    p.memoryConsolidateTask = tasks.memoryConsolidateTask;
     p.workTask = p.workRuntime.buildWorkTask();
     installTaskDefinitions(p.registry, [
       p.memoryDistillTask,
       p.dmDistillTask,
+      p.memoryConsolidateTask,
       p.workTask,
       p.scheduler.routineTask,
       p.cardHold.task,
