@@ -22,6 +22,27 @@ const INTERACTIVE_EXCLUDE_SELECTOR =
 /** Finger-up velocity is ignored once the last touchmove is older than this. */
 const VELOCITY_STALE_MS = 80;
 
+/**
+ * CSS custom properties read by the exit keyframes in `styles/animations.css`.
+ * A swipe-dismissed sheet/overlay writes its release offset/opacity here so the
+ * CSS exit animation continues from that point instead of restarting at 0/1.
+ * Keyframes fall back to 0px / 1 when unset, keeping all other consumers intact.
+ */
+const SHEET_OUT_FROM_Y_VAR = '--pb-sheet-out-from-y';
+const OVERLAY_OUT_FROM_OPACITY_VAR = '--pb-fade-out-from';
+
+interface StyleWithVars {
+  setProperty?: (name: string, value: string) => void;
+  removeProperty?: (name: string) => void;
+}
+
+function setStyleVar(target: HTMLElement | null, name: string, value: string | null): void {
+  const style = target?.style as unknown as StyleWithVars | undefined;
+  if (!style) return;
+  if (value === null) style.removeProperty?.(name);
+  else style.setProperty?.(name, value);
+}
+
 function getScrollableAncestor(target: EventTarget | null, boundary: HTMLElement): HTMLElement | null {
   if (typeof window === 'undefined' || !target || !(target instanceof Element)) return null;
   let el: Element | null = target;
@@ -151,6 +172,13 @@ export function useSheetSwipeDismiss({
     }
   }, []);
 
+  // Exit-start vars must survive the enabled=false reset (they feed the CSS exit animation),
+  // and are cleared when a fresh gesture/open starts or a rejected dismiss snaps back.
+  const clearExitStartVars = useCallback(() => {
+    setStyleVar(sheetRef.current, SHEET_OUT_FROM_Y_VAR, null);
+    setStyleVar(overlayRef.current, OVERLAY_OUT_FROM_OPACITY_VAR, null);
+  }, []);
+
   const cancelSnapBack = useCallback(() => {
     snapCleanupRef.current?.();
     clearSnapTimer();
@@ -168,6 +196,7 @@ export function useSheetSwipeDismiss({
   useEffect(() => {
     resetSession();
     if (!enabled) return;
+    clearExitStartVars();
     const sheet = sheetRef.current;
     if (sheet?.dataset) {
       delete sheet.dataset.sheetInteracted;
@@ -177,10 +206,11 @@ export function useSheetSwipeDismiss({
       delete overlay.dataset.sheetInteracted;
     }
     return resetSession;
-  }, [enabled, resetSession]);
+  }, [enabled, resetSession, clearExitStartVars]);
 
   const snapBack = useCallback(() => {
     cancelSnapBack();
+    clearExitStartVars();
     const sheet = sheetRef.current;
     const overlay = overlayRef.current;
     if (!sheet) {
@@ -227,7 +257,7 @@ export function useSheetSwipeDismiss({
     sheet.addEventListener?.('transitionend', onEnd);
     snapCleanupRef.current = cleanupInline;
     snapTimerRef.current = globalThis.setTimeout(cleanupInline, 350);
-  }, [cancelSnapBack, clearInlineStyles, clearSnapTimer]);
+  }, [cancelSnapBack, clearExitStartVars, clearInlineStyles, clearSnapTimer]);
 
   const finishGesture = useCallback(
     (cancelled: boolean) => {
@@ -256,13 +286,19 @@ export function useSheetSwipeDismiss({
         // drive the normal CSS exit animation once accepted.
         cancelSnapBack();
         clearDismissTimer();
+        const fromY = Math.max(0, dy);
+        const progress = Math.min(1, Math.max(0, dy / Math.max(1, sheetHeight)));
+        const overlayOpacity = 1 - progress * 0.85;
         sheet.style.transition = 'none';
-        sheet.style.translate = `0 ${Math.max(0, dy)}px`;
+        sheet.style.translate = `0 ${fromY}px`;
+        // Exit keyframes read these so the CSS exit starts where the finger let go
+        // instead of jumping back to translate 0 / opacity 1 on the first frame.
+        setStyleVar(sheet, SHEET_OUT_FROM_Y_VAR, `${fromY}px`);
         if (overlay) {
           if (overlay.dataset) overlay.dataset.sheetDragging = 'true';
           overlay.style.transition = 'none';
-          const progress = Math.min(1, Math.max(0, dy / Math.max(1, sheetHeight)));
-          overlay.style.opacity = String(1 - progress * 0.85);
+          overlay.style.opacity = String(overlayOpacity);
+          setStyleVar(overlay, OVERLAY_OUT_FROM_OPACITY_VAR, String(overlayOpacity));
         }
 
         onDismissRef.current();
@@ -309,6 +345,7 @@ export function useSheetSwipeDismiss({
       cancelSnapBack();
       clearDismissTimer();
       clearInlineStyles();
+      clearExitStartVars();
       detachMoveListener();
 
       const touch = e.touches[0]!;
@@ -408,6 +445,7 @@ export function useSheetSwipeDismiss({
       mobileOnly,
       cancelSnapBack,
       clearDismissTimer,
+      clearExitStartVars,
       clearInlineStyles,
       detachMoveListener,
       finishGesture,
