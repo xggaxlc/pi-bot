@@ -310,7 +310,7 @@ export class MemoryDb {
   }
 
   /**
-   * Candidate pool for the service-side fusion: FTS rows ranked by `bm25()` (more negative = better),
+   * Candidate pool for the service-side fusion: FTS rows ranked by `bm25()` (more negative = better; ties newest-first),
    * LIKE fallback rows newest-first; both cut at `limit × SEARCH_CANDIDATE_POOL_FACTOR`. `since` (epoch
    * ms) filters on the doc's last write. The caller (service) fuses and truncates to `limit`.
    */
@@ -331,7 +331,7 @@ export class MemoryDb {
           `SELECT d.path AS path, d.text AS text, d.updated_at AS updated_at, bm25(memory_docs_fts) AS score
              FROM memory_docs_fts f JOIN memory_docs d ON d.rowid = f.rowid
              WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? AND d.updated_at >= ?
-             ORDER BY score ASC LIMIT ?`,
+             ORDER BY score ASC, d.updated_at DESC LIMIT ?`,
         ).all(query, scope, owner, floor, pool) as DocRow[];
       } catch {
         // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE (newest first).
@@ -571,7 +571,7 @@ export class MemoryDb {
   }
 
   /**
-   * Conversation hits, same candidate-pool contract as `searchDocs`: FTS rows by `bm25()`, LIKE fallback
+   * Conversation hits, same candidate-pool contract as `searchDocs`: FTS rows by `bm25()` (ties newest-first), LIKE fallback
    * rows newest (`ts`) first, pool `limit × SEARCH_CANDIDATE_POOL_FACTOR`; the service fuses relevance +
    * recency and cuts to `limit`. `entryId` rides along so a hit can be expanded by `session_read` (M-b):
    * the `c<conversationId>#e<entryId>` locator in the hit line is exactly these two columns.
@@ -588,7 +588,7 @@ export class MemoryDb {
           `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id, bm25(chunks_fts) AS score
              FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
              WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ?
-             ORDER BY score ASC LIMIT ?`,
+             ORDER BY score ASC, c.ts DESC LIMIT ?`,
         ).all(query, scope, floor, pool) as ChunkRow[];
       } catch {
         rows = cachedPrepare(
