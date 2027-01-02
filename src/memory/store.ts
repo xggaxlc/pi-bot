@@ -7,7 +7,6 @@ import {
   decideUndo,
   extractTopicsFromText,
   runUndo,
-  stripTopicsSection,
   writeTargetKey,
   type UndoExpectation,
   type UndoHost,
@@ -16,6 +15,7 @@ import type { MemoryDb } from './db.js';
 import type { BotConfig } from '../domain/types.js';
 import type { MemoryProvider } from './provider.js';
 import { appendJournalLine, utcDay } from './journal.js';
+import { bodyLength, entryBody, entryMeta, splitEntries, stripEntryMeta } from './entry-text.js';
 import {
   CAPACITY_REPLACE_ONLY_PCT,
   CAPACITY_REPLACE_ONLY_RATIO,
@@ -34,6 +34,12 @@ import {
 } from '../contracts/memory.js';
 
 export {
+  // 文本层（M-c）搬到 entry-text.ts；store.js 仍是它们的门面，现有调用方不用改 import。
+  bodyLength,
+  entryBody,
+  entryMeta,
+  splitEntries,
+  stripEntryMeta,
   CAPACITY_REPLACE_ONLY_RATIO,
   ENTRY_META_SOURCE,
   MEMORY_LIMITS,
@@ -51,22 +57,8 @@ export {
 
 const ENTRY_SEPARATOR = '\n§\n';
 const TOPICS_MARKER = '<!-- topics -->';
-
-/** Anything with a `<!-- m:… -->` comment stripped: what the model reads and what counts against the limit. */
-export function stripEntryMeta(text: string): string {
-  return text.replace(new RegExp(ENTRY_META_SOURCE, 'g'), '');
-}
-
-export function entryMeta(entry: string): EntryMeta | undefined {
-  const match = new RegExp(ENTRY_META_SOURCE).exec(entry);
-  if (!match) return undefined;
-  return { m: match[1]!, src: match[2]!, pin: match[3] === 'pin' };
-}
-
-/** One entry's body: no metadata comment, no surrounding whitespace. `oldText` matching is done on this. */
-export function entryBody(entry: string): string {
-  return stripEntryMeta(entry).trim();
-}
+/** `memory action=view` 行尾的 pin 标记：只进渲染输出，不碰正文；调用方把那一行原样贴进 `oldText` 时 `matchEntries` 先摘掉它。 */
+const VIEW_PIN_MARK = '（pin）';
 
 /** Keys that must never reach a memory file. */
 const SECRET_PATTERNS: { name: string; pattern: RegExp }[] = [
@@ -757,18 +749,11 @@ function dedupeByBody(entries: readonly string[]): string[] {
  * Matching is on the **body**: a caller quoting the entry never has to know about the metadata comment (M-c).
  */
 function matchEntries(entries: readonly string[], oldText: string): string[] {
-  const needle = entryBody(oldText);
+  const needle = entryBody(oldText).replace(new RegExp(`${VIEW_PIN_MARK}$`), '').trim();
   if (!needle) return [];
   const exact = entries.filter((entry) => entry === oldText || entryBody(entry) === needle);
   if (exact.length === 1) return exact;
   return entries.filter((entry) => entryBody(entry).includes(needle));
-}
-
-export function splitEntries(text: string): string[] {
-  return stripTopicsSection(text)
-    .split(/\n§\n/)
-    .map((entry) => entry.trim())
-    .filter((entry) => entry.length > 0);
 }
 
 export const extractTopicsSection = extractTopicsFromText;
@@ -780,18 +765,15 @@ function composeText(entries: string[], topics: string): string {
 }
 
 /**
- * The size that counts against the limit: entries only — not the topic index, not the metadata comment (M-c).
- * Adding a comment therefore never moves a bot closer to its ceiling, and `(used/limit)` stays comparable.
+ * `memory action=view` 的条目清单。行尾的 `（pin）` 只标在用户点名要记住的条目上（M-c）—— 技能（memory-meditate）
+ * 和自动整理都靠它认出「这条不许自动删改」；正文本身保持不变，模型照常拿它当 `oldText` 引用。
  */
-export function bodyLength(text: string): number {
-  return stripEntryMeta(stripTopicsSection(text)).length;
-}
-
 export function renderUsage(view: MemoryView): string {
   const bar = `${view.used}/${view.limit} 字符`;
   const topics = view.topics.length > 0 ? `\n主题文件：${view.topics.join(', ')}` : '';
   if (view.entries.length === 0) return `${bar}（空）${topics}`;
-  return `${bar}\n${view.entries.map((entry, index) => `${index + 1}. ${entry}`).join('\n')}${topics}`;
+  const raw = splitEntries(view.text);
+  return `${bar}\n${view.entries.map((entry, index) => `${index + 1}. ${entry}${entryMeta(raw[index] ?? '')?.pin ? VIEW_PIN_MARK : ''}`).join('\n')}${topics}`;
 }
 
 function safeTopicName(name: string): string {
