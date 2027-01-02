@@ -22,7 +22,9 @@
  * 14. Rollback guards: external disk edit and broken internal event chain refuse the whole batch
  * 15. `archive_to_topic` skips no-op topic writes; briefing stats never claim ops skipped by pin or left unchanged
  *     and drop only the skipped op's own item (later items stay aligned by op ordinal)
- * 16. Stale snapshot protection: if memory was edited/pinned/added/deleted during the model wait, the whole plan is
+ * 16. A `replace` that lands on another (pinned) entry's body de-duplicates onto the pinned entry in either order
+ *     (#1289) and the batch still rolls back cleanly
+ * 17. Stale snapshot protection: if memory was edited/pinned/added/deleted during the model wait, the whole plan is
  *     skipped with zero memory_events and the conflict lands in `briefing.pendingConflicts`
  */
 import assert from 'node:assert/strict';
@@ -58,6 +60,7 @@ const {
   readLastConsolidateFailureAt,
   rollbackConsolidationBatch,
 } = await import('../src/memory/consolidate.js');
+const { entryBody, entryMeta } = await import('../src/memory/store.js');
 const { saveConsolidateBriefing } = await import('../src/memory/consolidate-state.js');
 const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
 const { applyDmDistillDecision } = await import('../src/memory/distill.js');
@@ -972,7 +975,66 @@ test('rollback guards: external disk edit and broken internal event chain refuse
   assert.match(chainText, /链断裂新增条目/);
 });
 
-// ---------------------------------------------------------------- 11. stale snapshot protection
+// ------------------------------------------- 11. replace onto a pinned body keeps the pin (#1289)
+
+test('replace 把普通条目改成另一条 pinned 条目的正文：去重后留下带 pin 的那条（两种顺序），整批回滚仍一致', async () => {
+  const plainBody = '发布前检查';
+  const pinnedBody = '发布前检查备份';
+  for (const pinnedFirst of [false, true]) {
+    const label = pinnedFirst ? '[pinned, 普通]' : '[普通, pinned]';
+    const bot = makeBot(`DedupePinBot-${pinnedFirst ? 'PinnedFirst' : 'PlainFirst'}`, { autoReview: 'both' });
+    const nowRef = { value: Date.parse('2027-01-04T09:00:00Z') };
+    const toolActor = { botId: bot.id, source: 'tool' as const };
+    const addEntry = (content: string, pin = false): void => {
+      const res = platform.memory.apply('bot', { action: 'add', content }, bot, pin ? { ...toolActor, pin: true } : toolActor);
+      assert.equal(res.ok, true, res.message);
+    };
+    if (pinnedFirst) {
+      addEntry(pinnedBody, true);
+      addEntry(plainBody);
+    } else {
+      addEntry(plainBody);
+      addEntry(pinnedBody, true);
+    }
+
+    const before = platform.memory.entriesRaw('bot', bot);
+    assert.equal(before.length, 2, label);
+    const pinnedRaw = before.find((entry) => entryBody(entry) === pinnedBody)!;
+    assert.equal(entryMeta(pinnedRaw)?.pin, true, `${label}: precondition «${pinnedBody}» is pinned`);
+    const plainIndex = before.findIndex((entry) => entryBody(entry) === plainBody) + 1;
+    const beforeText = platform.memory.read('bot', bot).text;
+
+    const reply = JSON.stringify({
+      ops: [{ action: 'replace', index: plainIndex, content: pinnedBody }],
+      briefing: { summary: '把普通条目并进受保护的备份条目', merged: ['合并到备份条目'] },
+    });
+    const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+    assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' }, label);
+
+    const after = platform.memory.entriesRaw('bot', bot);
+    assert.equal(after.length, 1, `${label}: 同正文去重成一条`);
+    assert.equal(entryBody(after[0]!), pinnedBody, `${label}: 留下的是 pinned 正文`);
+    assert.equal(after[0], pinnedRaw, `${label}: 存活的是原来那条 pinned 条目（m/src/pin 原样）`);
+    assert.deepEqual(platform.memory.read('bot', bot).entries, [pinnedBody], `${label}: 模型看到的就是这一条`);
+
+    const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+    assert.deepEqual(briefing.merged, ['合并到备份条目'], `${label}: replace 已执行，简报照记`);
+    assert.equal(briefing.eventIds.length, 1, `${label}: 一笔 L1 事件`);
+
+    // Ledger before/after stay text snapshots: the rollback pre-flight (disk after match) passes and undoes cleanly.
+    const rolled = rollbackConsolidationBatch(
+      platform.memory,
+      platform.memoryDb,
+      briefing.batchId,
+      { botId: bot.id, source: 'ui' },
+      { expect: { scope: 'bot', owner: bot.id }, bot },
+    );
+    assert.equal(rolled.ok, true, `${label}: ${rolled.message}`);
+    assert.equal(platform.memory.read('bot', bot).text, beforeText, `${label}: 回滚恢复原文`);
+  }
+});
+
+// ---------------------------------------------------------------- 12. stale snapshot protection
 
 test('stale snapshot: remove planned before the user edited+pinned the entry is skipped and reported', async () => {
   const bot = makeBot('StaleRemoveBot', { autoReview: 'both' });
