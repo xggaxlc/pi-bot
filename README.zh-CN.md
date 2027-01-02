@@ -1,102 +1,76 @@
+<div align="center">
+
 # Pi-Bot
+
+自托管的长期 AI 智能体小队平台——独立 Bot、持久化 SQLite 运行时、Swarm 多成员编排、ACP 外部编码智能体与 Cordis 内核插件。
 
 [English](README.md) · **简体中文**
 
-一个自托管的智能体平台：在你自己的机器上运行一支长期在线的 AI 小队。
+[![CI](https://github.com/xggaxlc/pi-bot/actions/workflows/ci.yml/badge.svg)](https://github.com/xggaxlc/pi-bot/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/xggaxlc/pi-bot)](https://github.com/xggaxlc/pi-bot/releases)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D24-brightgreen.svg)](https://nodejs.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Pi-Bot 不是又一个套着系统提示词的聊天窗口。每个智能体（**Bot**）都拥有独立的人设、记忆、技能、模型和工作区，你可以让多个 Bot 并行工作：把任务派给某个 Bot，把耗时工作拆进私有分身，或者在一个 Bot 思考时继续和另一个对话。所有执行都运行在持久化运行时之上，进程重启不会丢失进行中的任务、待审批的请求或执行到一半的工具调用。
+[快速开始](#快速开始) · [核心功能](#核心功能) · [内核插件](#内核插件) · [架构](#架构) · [安全模型](#安全模型) · [配置与运维](#配置与运维) · [开发与贡献](#开发与贡献) · [常见问题](#常见问题)
 
-基于 [Pi 智能体生态](https://github.com/earendil-works/pi)（`@earendil-works/pi-*`）、[Hono](https://hono.dev) 与 SQLite 构建。运行在 Node.js 上，所有状态保存在单个本地数据目录中，提供移动优先的 Web UI 与轻量的 CLI。
+</div>
 
-![Pi-Bot 对话界面：左侧 Bot 列表，中间对话](docs/images/chat.png)
+---
+
+Pi-Bot 在你自己的机器上用 Node.js 运行一支长期在线的 AI 智能体（**Bot**）小队，基于 [Pi 智能体生态](https://github.com/earendil-works/pi)（`@earendil-works/pi-*`）、[Hono](https://hono.dev)、[Cordis](https://github.com/cordiverse/cordis) 与 SQLite 构建。全部状态保存在单个本地数据目录中，提供移动优先的 React Web UI 与轻量的运维 CLI。
+
+![Pi-Bot 对话界面](docs/images/chat.png)
 
 *截图来自干净的演示工作区。*
 
----
+## 为什么选择 Pi-Bot
 
-## 为什么再造一个智能体界面
+多数 AI 聊天界面围绕一个助手和多条一次性对话展开；Pi-Bot 建模的是长期存在、各自保存上下文、并能通过结构化任务互相协作的智能体。
 
-多数「AI 聊天」项目围绕一个助手和多条对话展开；Pi-Bot 围绕的是长期存在、彼此协作的智能体团队。
-
-- **Bot 是一等公民，而不是聊天线程。** 每个 Bot 都拥有独立的人设（`SOUL.md`）、记忆、技能、主模型与可选备用模型，以及隔离的工作区目录。你可以对 Bot 分组、置顶，并各自保持独立对话。
-- **任务不卡在当前对话里。** `assign_task` 把任务派给另一个 Bot 后立刻返回；任务在独立会话中执行，在看板上生成一张卡片，完成后自动回报。执行过程中可以随时补充说明、打断，或单独停掉某个任务。`spawn_subagent` 则将当前 Bot 拆成私有分身，并可单独指定模型与思考等级。
-- **持久化内建于运行时，而非事后补丁。** 消息、轮次、工具调用、审批、定时任务与交付回执全部作为记录存放在 SQLite 中，由 `pi-durable` 运行时统一管理。进程重启后，在途工作会从数据库对账恢复，而不是凭空消失。
-- **三层记忆体系。** 全局共享与按 Bot 隔离的事实（`USER.md`、`MEMORY.md`）、跨全部历史会话的全文检索（SQLite FTS5），以及由 Bot 写入并在后台自动提炼的专题笔记与每日日志（`journal/YYYY-MM-DD.md`）。
-- **工具能力延伸到浏览器之外。** 通过 SSH 接入的共享远程机器池、MCP 服务、用于脚本编排的 QuickJS 沙箱（`codemode`）、通过 ACP 接入的外部编码智能体，以及支持自定义工具与 UI 卡片的扩展系统。
-
----
+- **Bot 是一等公民，而不是聊天线程。** 每个 Bot 拥有独立人设（`SOUL.md`）、隔离工作区（`home/`）、记忆、技能、主/备用模型与安全策略。
+- **协作从单聊扩展到 Swarm。** 日常问答用直聊，异步委派用 `assign_task` 上看板，独立并行子任务用 `spawn_subagent`，规模更大的多角色协作则用 **Swarm** 共享消息板与 `@成员` 直接交接。
+- **持久化内建于运行时。** 会话、轮次、工具调用、审批、定时任务与交付回执全部写入 WAL 模式 SQLite（`@earendil-works/pi-durable`），进程重启后会从数据库对账恢复在途工作。
+- **原生模型与外部编码智能体（ACP）统一管理。** API、OAuth 或本地 OpenAI 兼容模型可与外部 ACP 智能体（Codex、Claude Code / `cc-remote`、Google Antigravity、CodeBuddy 或自定义 ACP CLI）共用同一套界面、看板与安全模型。
+- **无需改核心即可扩展。** 进程内 Cordis 全栈内核插件支持后端服务、工具、HTTP/WebSocket 路由、外部渠道与 React UI 插槽，同时提供 Chrome/Chromium 浏览器扩展与标准 `/mcp` 服务端。
 
 ## 快速开始
 
-### 1. 前置要求
+### 前置要求
 
 | 要求 | 说明 |
-|---|---|
-| **Node.js 24（LTS）或更新** | 推荐使用（`v24.x`+）；CI 与发版均运行在 24.x（`npm run bot doctor` 校验 `>= 22.19.0`，更低版本未经测试）。 |
-| **npm** | 随 Node.js 自带（`npm -v` 可验证）。 |
-| **git** | 用于克隆仓库与 CLI 自更新（`git --version` 可验证）。 |
-| **macOS 或 Linux** | `x64` 或 `arm64`。Windows 未经测试。 |
-| **模型访问凭据** | 至少需要一个 API Key（OpenAI、Anthropic、DeepSeek、Gemini 等）、本地 OpenAI 兼容端点（Ollama、vLLM），或已支持的订阅/OAuth 账号。 |
+| --- | --- |
+| **Node.js 24（LTS）+** | 推荐使用；CI 与发版运行在 24.x（`npm run bot doctor` 校验 `>= 22.19.0`，用于 `node:sqlite`）。 |
+| **npm** | 随 Node.js 自带。 |
+| **git** | 用于克隆仓库与 CLI 自更新。 |
+| **ripgrep（`rg >= 14`）** | 推荐安装，用于带 `.gitignore` 语义的高性能 `grep`/`glob`（缺失时降级为不解析 `.gitignore` 的纯 JS 检索）；`npm run check:static` 与 CI 必须安装。 |
+| **操作系统** | macOS、Linux 或 Windows。CI 测试运行在 Ubuntu Linux；Windows 下建议安装 Git for Windows 以支持 shell 与 git 操作。 |
+| **模型或智能体接入** | API Key、本地 OpenAI 兼容端点（Ollama、vLLM）、支持的 OAuth/订阅账号，或外部 ACP 编码智能体 CLI。 |
 
-```bash
-node -v      # 建议 v24.x 或更新
-git --version
-```
+安装期间 `sharp`（图片处理）会下载预编译二进制；若当前平台没有预编译包，npm 会回退到本地源码编译，需要 C++ 编译工具链。
 
-其余依赖均通过 npm 安装。`sharp`（图片处理）会自动下载预编译二进制；若你的平台缺少对应预编译包，npm 会回退到本地源码编译，届时需要 C++ 编译工具链。
-
-### 2. 克隆仓库
+### 安装与启动
 
 ```bash
 git clone https://github.com/xggaxlc/pi-bot.git
 cd pi-bot
-```
-
-### 3. 安装依赖
-
-先安装根目录依赖，再安装前端依赖（`web/` 拥有独立的 `package-lock.json`）：
-
-```bash
 npm ci
 npm --prefix web ci
-```
-
-根目录的 `npm ci` 会执行 `postinstall` 脚本，为两个 Pi 包（`@earendil-works/pi-durable` 与 `@earendil-works/pi-env`）打补丁并校验。请勿传入 `--ignore-scripts`；若 `postinstall` 报错，说明安装未成功。
-
-### 4. 构建前端
-
-```bash
 npm run build:web
-```
-
-该命令会把前端生产产物写入 `public/`，由后端直接托管。首次启动前必须运行，之后每次拉取涉及 `web/` 的更新后也需重新构建。
-
-### 5. 启动服务
-
-```bash
-# 前台启动——日志直接输出到终端，按 Ctrl-C 停止
 npm start
 ```
 
-随后在浏览器打开 **http://localhost:3210**。首次启动时，Pi-Bot 会自动初始化 `~/.pi-bot` 并创建一个默认的 **Pi Bot**，方便你直接开始使用。
+> **请勿对根目录 `npm ci` 传入 `--ignore-scripts`。** `postinstall` 脚本会为 `@earendil-works/pi-durable` 与 `@earendil-works/pi-env` 应用并校验必需补丁；若 `postinstall` 报错，说明安装未完成。
 
-> **后台守护进程：** `npm run bot start|stop|restart|status|logs` 对接操作系统服务管理器（macOS 上为 `launchd` 服务 `com.pibot.live`，Linux 上为 `systemd --user` 服务 `pi-bot`），前提是已预先注册对应的服务单元（macOS 可运行 `bash scripts/setup-live-worktree.sh --print-plist` 输出 `launchd` plist 模板供参考配置）。首次体验或本地运行只需 `npm start`。
+在浏览器打开 **http://localhost:3210**。首次启动时会自动初始化 `~/.pi-bot` 并创建默认的 **Pi Bot**。
 
-如果 `3210` 端口被占用，请查看下方[常见问题](#常见问题)。
+### 配置模型厂商或 ACP 智能体
 
-### 6. 配置模型厂商
+- **通过 Web UI（推荐）：** 打开 **设置 → 模型厂商**（英文界面 **Settings → Providers**），选择内置预设、登录支持的 OAuth/订阅账号，或添加自定义 OpenAI 兼容 / Ollama 端点，保存后热加载生效，无需重启。若要接入外部编码智能体 CLI，打开 **设置 → ACP 智能体**。
 
-Bot 需要至少一个可用模型才能开始回复。
+<details>
+<summary>手动配置模型厂商（<code>models.json</code>）</summary>
 
-**通过界面配置（推荐）：**
-
-1. 在 Web UI 中打开 **平台设置 → 模型厂商**（英文界面为 **Settings → Providers**）。
-2. 点击 **添加厂商**，选择预设（OpenAI、Anthropic、DeepSeek、Gemini 等）或 **自定义端点 / Ollama**，填入 API Key 后保存；支持的订阅或 OAuth 账号也可以在同一页面顶部直接登录授权。
-3. 内置预设会自动带出模型目录；点击厂商卡片上的 **刷新模型**（自定义端点里为 **从接口拉取模型**）即可从服务端拉取模型列表。配置保存后热加载生效，无需重启。
-
-**手动编辑 `models.json`：**
-
-Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆盖）。OpenAI 与 Anthropic 的最小配置示例：
+Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆盖）。OpenAI 与 Anthropic 最小示例：
 
 ```json
 {
@@ -104,7 +78,7 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆�
     "openai": {
       "name": "OpenAI",
       "api": "openai-responses",
-      "apiKey": "sk-...",
+      "apiKey": "$OPENAI_API_KEY",
       "baseUrl": "https://api.openai.com/v1",
       "models": [
         { "id": "gpt-5", "name": "GPT-5", "contextWindow": 400000, "reasoning": true }
@@ -113,7 +87,7 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆�
     "anthropic": {
       "name": "Anthropic",
       "api": "anthropic-messages",
-      "apiKey": "sk-ant-...",
+      "apiKey": "$ANTHROPIC_API_KEY",
       "baseUrl": "https://api.anthropic.com",
       "models": [
         { "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5", "contextWindow": 200000, "reasoning": true }
@@ -123,238 +97,324 @@ Pi-Bot 默认读取 `~/.pi/agent/models.json`（可通过 `PI_MODELS_PATH` 覆�
 }
 ```
 
-- API Key 可在 [platform.openai.com](https://platform.openai.com/api-keys) 或 [console.anthropic.com](https://console.anthropic.com/settings/keys) 获取，也支持写成 `"apiKey": "$OPENAI_API_KEY"` 引用环境变量。
-- 如需接入 OpenAI 兼容网关或本地服务（Ollama、vLLM、OneAPI），将 `baseUrl` 指向对应地址并把 `"api"` 设为 `"openai-completions"`。
-- `thinkingLevels` 为可选项；省略时会自动使用厂商接口上报的能力。
+- 可直接填 API Key，也支持写成 `"$OPENAI_API_KEY"` 引用环境变量。
+- 接入 OpenAI 兼容网关或本地服务（Ollama、vLLM、OneAPI）时，将 `baseUrl` 指向对应地址并设 `"api": "openai-completions"`。
+- `thinkingLevels` 可选；省略时使用厂商上报的能力。
 
-### 7. 最初五分钟
+</details>
 
-1. **发送第一条消息。** 在默认 **Pi Bot** 的对话输入框选择刚配好的模型，输入内容并回车。回复会流式输出，右侧检查面板会实时展示上下文用量、活动任务与运行状态。
-2. **创建第二个 Bot 并尝试派活。** 点击侧栏底部的 `+`（**新建智能体**），可选模板或从空白开始，填写名称（如 `Ops Bot`）与人设（`SOUL.md`）后创建——每个 Bot 都会在 `~/.pi-bot/bots/<id>/` 下生成独立的 `SOUL.md`、`bot.yaml` 与工作区（`home/`）。接着让第一个 Bot 把活派出去，例如：*「让 Ops Bot 审一遍备份覆盖情况，然后回报」*。对话里会出现一张任务卡并自动推进完成，执行期间侧栏会把目标 Bot 标为忙碌。
+<details>
+<summary>作为后台守护进程运行</summary>
 
-![带回报的任务卡](docs/images/tasks.png)
+`npm run bot start|stop|restart|status|logs` 封装了操作系统服务管理器：
 
----
+- **macOS：** `launchd`（`com.pibot.live`）。可运行 `bash scripts/setup-live-worktree.sh --print-plist` 输出 plist 模板供参考配置。
+- **Linux：** `systemd --user`（`pi-bot`），需提前注册服务单元。
+- **Windows：** 通过 CLI 启动的受管后台进程。
 
-## 功能
+首次体验或本地评估直接用 `npm start` 前台运行即可，日志会直接输出到终端。
 
-### 多智能体协作
+</details>
 
-- 每个 Bot 独立的人设（`SOUL.md`）、记忆、技能、主模型、备用模型与隔离工作区。
-- 侧栏分组、置顶与未读活动提醒。
-- 任务委派与实时看板：派单、补充说明、打断、单条停止或全部停止。
-- 支持独立模型与思考等级的私有分身，进程重启后可恢复执行。
-- 决定卡与凭据卡（`report_to_user`、`request_secret`），后台任务也能向你发起交互确认。
+### 最初五分钟
 
-### 持久化运行时
+1. **发送第一条消息。** 在默认 **Pi Bot** 的输入框中选择已配置的模型，输入内容并回车。回复会流式输出，右侧面板实时展示上下文用量、活动任务与运行状态。
+2. **创建第二个 Bot 并委派任务。** 点击侧栏底部 `+`，可选 7 个内置模板之一，填入名称与人设（`SOUL.md`）后创建。接着让 **Pi Bot** 派活，例如：*「让 Ops Bot 审一遍备份覆盖情况，然后回报」*。对话中的任务卡会跟踪进度并在完成后投递回执。
 
-- 会话、轮次、工具调用、审批与定时任务全部持久化至 SQLite（WAL 模式）。
-- 基于 SSE 推送流式输出、token 用量、工具调用轨迹与活动提醒。
-- 支持 cron 风格定时任务、跟进提醒以及受管的后台 shell 作业。
-- 分层提示词体系带有 token 预算控制，并通过快照测试防止提示词漂移。
+![带回执的任务卡](docs/images/tasks.png)
 
-### 三层记忆
+## 核心功能
 
-- **L1 事实记忆：** 所有 Bot 共享 `USER.md`，每个 Bot 拥有独立的 `MEMORY.md`。
+### 多智能体协作与 Swarm
+
+| 模式 | 适用场景 | 关键行为 |
+| --- | --- | --- |
+| **直聊** | 一对一问答与迭代协作 | SSE 流式输出、会话待办（`todo_*`）、跟进提醒、文件投递（`send_file`）与工作区卡片（`share_workspace`）。 |
+| **任务委派**（`assign_task`） | Bot 之间的异步交接 | 在实时看板上生成任务卡，在目标 Bot 独立会话中运行，支持中途补话（`message_task`）、打断/停止、自动回报回执，以及决定卡/凭据卡（`report_to_user`、`request_secret`）。 |
+| **私有分身**（`spawn_subagent`） | 独立的并行子任务 | 派生带独立模型与思考等级的后台分身，进程重启后可恢复。 |
+| **Swarm** | 规模更大的多角色或并行流程 | 独立协调者会话、共享消息板、`@成员` 直接交接、评审通过/退回结论、实时协作流程图、受控分裂下级、复用待命成员、防循环熔断护栏，并支持原生与 ACP 成员混编。 |
+
+其他 Bot 管理能力：
+
+- 按 Bot 隔离 `SOUL.md`、`home/` 工作区、记忆、技能与安全策略覆写。
+- 7 个内置模板：`assistant`、`dev`、`ops`、`pm`、`researcher`、`reviewer`、`tester`。
+- 侧栏分组、置顶，以及 **全部 / 动态** 面板切换（待处理 / 运行中 / 最近活跃）。
+- 支持克隆 Bot 以及跨实例批量 ZIP 导出/导入。
+
+### 模型与外部编码智能体（ACP）
+
+- **原生模型厂商：** 内置 40+ 厂商预设（Anthropic、OpenAI、OpenAI Codex、Google Gemini、Vertex AI、Amazon Bedrock、Azure OpenAI、DeepSeek、OpenRouter、xAI、Groq、Mistral、Moonshot/Kimi、Qwen、MiniMax、GitHub Copilot 等），同时支持任意 OpenAI 兼容或 Ollama 端点。支持厂商提供的 OAuth/订阅登录、模型目录刷新、按模型配置思考等级，以及主模型持续失败时自动切换备用模型。
+- **外部 ACP 智能体：** 可将外部编码智能体直接绑定为 Bot 后端（覆盖直聊、任务、分身、定时任务与 Swarm），也可通过 `acp_run` 按需调用。内置预设包含 **Google Antigravity**（`agy`）、**OpenAI Codex**（内置 `@agentclientprotocol/codex-acp`）与 **CodeBuddy Code**（`codebuddy`）；**Claude Code** 可通过 `claude-agent-acp` 或内置 `cc-remote` 插件接入，也可在 `acp.json` 中添加自定义 ACP CLI。
+- **统一接入能力：** ACP Bot 共用四档安全模式、审批卡、订阅额度展示（若 ACP 代理上报该能力），以及覆盖后台作业、待办、浏览器工具、远程文件工具、记忆、平台管理与 MCP 的平台工具桥。
+
+### 工具、远程机器、浏览器与 MCP
+
+- **本地编码与 shell：** `read`、`write`、`edit`、`list_dir`、`glob`、`grep`（ripgrep 快路径，缺失时降级为纯 JS 检索）、`bash`（超长截断时保留首尾并将完整输出落盘到临时文件）、受管后台 shell 作业（`bg_job_*`）、`web_fetch` 与会话待办。
+- **远程 SSH 机器池：** 共享 `environments.yaml`、`remote_bash` 与远程文件工具（`remote_read`、`remote_edit`、`remote_write`、`remote_grep`、`remote_glob`），使用独立 `ssh/known_hosts` 并要求首次连接人工确认主机指纹。
+- **浏览器自动化扩展：** Chrome/Chromium MV3 扩展（[tools/browser-extension/README.md](tools/browser-extension/README.md)），经 WebSocket 配对连接。按对话隔离 `pi-bot` 标签组，支持快照、语义查找（`browser_find`）、点击/填写/选择/上传、控制台与网络抓包、HAR 导出、视口/设备模拟以及可选开启的 `browser_eval`。
+- **MCP 客户端、Codemode 与延迟加载：** 接入外部 MCP 服务（支持 OAuth 与 `2026-07-28` 无状态兼容），在 QuickJS `codemode` 沙箱中用 JS 批量编排多步工具调用，并通过 `tool_search` 按需发现低频工具。
+- **外部 MCP 服务端（`/mcp`）：** 通过 OAuth 2.1（PKCE `S256`、DCR、CIMD）与 MCP Tasks 扩展把 Pi-Bot 暴露给 Claude Code、Codex 等外部客户端（[docs/external-mcp.md](docs/external-mcp.md)），支持列出 Bot、发消息与管理委派任务。
+
+### 三层记忆与持久化运行时
+
+- **L1 事实记忆：** 所有 Bot 共享 `USER.md`，每个 Bot 拥有独立 `MEMORY.md`。
 - **L2 历史检索：** 基于 SQLite FTS5 的全量对话全文检索，支持逐条展开上下文。
-- **L3 专题与日志：** `topics/*.md` 专题文档加上只追加的 `journal/YYYY-MM-DD.md` 每日日志。
-- 任务结束、会话压缩或重置时在后台自动提炼，也支持界面手动整理与撤销。
+- **L3 专题与日志：** `topics/*.md` 专题笔记与只追加的 `journal/YYYY-MM-DD.md` 每日日志，支持任务/压缩/重置后后台自动提炼，以及界面手动编辑与撤销。
+- **持久化执行：** 通过 `pi-durable` 写入 WAL 模式 SQLite，SSE 流式推送并在刷新时完整回放状态；支持 cron 定时任务（可按任务独立指定模型与思考等级）和跟进提醒。
 
-### 模型与厂商
+### Web UI、主题与手机 PWA
 
-- 内置 Anthropic、OpenAI、Google、Bedrock、Azure、DeepSeek 等厂商预设，同时支持任意 OpenAI 兼容端点。
-- 支持同步/刷新模型目录、按模型配置上下文窗口与思考等级。
-- 支持的厂商可直接使用 OAuth/订阅登录，其余使用 API Key；密钥不落入 SQLite 数据库。
-- 主模型持续失败时，可自动切换至备用模型。
-
-### 工具与集成
-
-- 内置编码与文件工具（`read`、`write`、`edit`、`list_dir`、`glob`、`grep`）、shell 执行、后台作业与网页抓取（`web_fetch`）。
-- 远程机器池：共享 SSH 主机池、`remote_bash`、会话级远端执行、SSH 主机指纹核验与远程桌面视图（RFB/VNC）。
-- 支持 MCP 服务（含 OAuth 登录；仅支持 stateless 协议的服务端可在 `mcp.json` 或界面配置中设 `protocol: "2026-07-28"`，默认 `auto` 也会在 `-32601` 时自动尝试回退）与 QuickJS `codemode` 沙箱，用于多步工具脚本编排。
-- 通过 ACP 接入外部编码智能体，并提供支持自定义工具、UI 卡片与检查面板的扩展系统。
-- 外部接入（MCP）：把平台作为标准 MCP 服务端（`/mcp`，基于 OAuth 2.1 + PKCE / DCR / CIMD 授权）开放给 Claude Code、Codex 等外部客户端，只暴露 `list_bots`、`get_bot`、`send_message`、`assign_task`、`get_task`、`wait_task`、`cancel_task`、`message_task` 八个工具，并支持 MCP Tasks 扩展（详见 [docs/external-mcp.md](docs/external-mcp.md)）。
-- 延迟工具加载：低频工具通过 `tool_search` 按需发现，避免挤占每轮提示词上下文。
-
-### 文件与数据
-
-- 支持图片与文档上传；`send_file` 可将 Bot 工作区内的文件直接投递回对话。
-- 每日自动备份，以及面向已删除 Bot、扩展和过期上传文件的两级回收站保留策略。
-- 可选 scrypt 访问密码、按 Bot 隔离的凭据库、审计日志与定时清理任务。
-
-### 运维管理
-
-- 内置 CLI（`npm run bot ...`）：`start`、`stop`、`restart`、`status`、`logs`、`doctor`、`update`、`upgrade`。
-- 原子化自升级流水线：检查在途任务 → 拉取代码 → 构建前端 → 重启 → `/health` 探活，失败自动回滚。
-- 前端资源按内容哈希命名，更新后浏览器无需手动清缓存。
-
-### 手机端体验
-
-Web UI 采用移动优先设计，并可安装为 PWA：同一批 Bot 与任务看板在小屏设备上会自动适配，侧栏收进抽屉，输入框保持在单手可及位置。
+- 基于 React 18、Vite（Rolldown）、Tailwind CSS 与 Radix UI 构建。
+- 三语界面：**English**、**简体中文**、**繁體中文**。
+- 提供命令面板、token 用量统计与备份管理界面。
+- 移动优先响应式布局，可安装为 PWA。
 
 <img src="docs/images/mobile.png" alt="手机上的 Pi-Bot" width="360">
 
----
+## 内核插件
 
-## 配置
+Pi-Bot 采用进程内 **Cordis** 全栈内核插件架构（已取代旧版子进程扩展）。后端入口（`pi-bot/kernel`）组合平台服务、原生 + ACP 双栖工具、HTTP/WebSocket 路由与外部渠道；前端入口（`pi-bot/client`）向 React UI 插槽注册组件。
+
+### 内置内核插件
+
+| 插件 ID | 默认状态 | 功能 |
+| --- | --- | --- |
+| `app-skins` | 启用 | 主题与外观中心：8 套精选皮肤 + 浅色/深色/自动明暗切换、头像风格与微动效、首屏零闪烁。 |
+| `feishu` | 启用 | 飞书群聊接入：扫码创建/选择应用、群绑定、成员准入控制、图片收发、引用识别与 `feishu_send`。 |
+| `desktop` | 启用 | 内置远程桌面视图（Linux Xvnc/x11vnc、macOS 屏幕共享），经 WebSocket 推送 WebP 脏矩形帧并回传键鼠事件。 |
+| `perf-metrics` | 启用 | 工作台运行指标卡（缓存命中率、首字耗时 TTFT、输出速度 TPS）与可选消息底栏性能标签。 |
+| `webhooks` | 停用 | 按 Bot 创建 Webhook 收件箱，支持 GitHub HMAC 签名校验、事件过滤与通用 JSON 推送。 |
+| `external-mcp-tools` | 停用 | 向 `/mcp` 开放可配置的平台读写工具（浏览器、技能、记忆、历史对话、文件、shell），支持逐项开关与目录白名单。 |
+| `cc-remote` | 停用 | 安装、配置并自检 `cc-remote`，经 SSH/ACP 连接远端 Claude Code，同时在本机执行文件与命令。 |
+
+### 安装与开发插件
+
+- **在 设置 → 扩展 中安装：** 支持上传插件 ZIP，或填公开 **GitHub 地址** 安装（仓库首页、指定分支/tag/commit 或仓库子目录）。从 GitHub 安装的插件支持按最新 tag 检查更新，以及带自动备份/回滚的一键更新。
+- **与 Bot 一起编写（Creator Mode）：** Bot 可通过 `ext_inspect`、`ext_save`、`ext_test`、`ext_apply`、`ext_manage` 查看服务与插槽、编写草稿、静态校验、隔离试挂载、热发布与回滚内核插件。详见 [skills/plugin-author/SKILL.md](skills/plugin-author/SKILL.md)。
+
+## 架构
+
+```mermaid
+flowchart LR
+    subgraph Clients["客户端与渠道"]
+        UI["Web UI / PWA"]
+        Feishu["飞书"]
+        ExtMCP["外部 MCP 客户端"]
+        BrowserExt["浏览器扩展"]
+    end
+
+    Server["Hono 服务 (HTTP / SSE / WebSocket)"]
+
+    subgraph Core["平台核心"]
+        Runtime["持久化运行时 (pi-durable)"]
+        Kernel["Cordis 内核插件"]
+        Security["统一安全闸门"]
+    end
+
+    subgraph Backends["状态、模型与执行"]
+        SQLite["SQLite (WAL + FTS5)"]
+        Models["模型厂商与 ACP 智能体"]
+        Tools["本地 / SSH / MCP / Codemode 工具"]
+    end
+
+    UI --> Server
+    Feishu --> Server
+    ExtMCP --> Server
+    BrowserExt --> Server
+    Server --> Runtime
+    Server --> Kernel
+    Runtime --> Security
+    Kernel --> Security
+    Runtime --> SQLite
+    Security --> Models
+    Security --> Tools
+```
+
+```text
+pi-bot/
+├── bin/                      # CLI 入口（pi-bot.mjs）
+├── src/
+│   ├── cli/                  # CLI 子命令、守护进程控制、doctor、update/upgrade
+│   ├── contracts/            # 与前端共享的 DTO（不依赖 Node/Hono）
+│   ├── db/  domain/          # SQLite 仓储与领域模型
+│   ├── kernel/               # Cordis 插件宿主、清单校验、Creator Mode、内核服务
+│   ├── media/                # 图片与媒体处理辅助
+│   ├── memory/               # 记忆引擎、日志、提炼与 FTS5 检索索引
+│   ├── ops/                  # 服务控制、备份与升级流水线
+│   ├── plugins/              # 内置智能体工具与运行时扩展
+│   ├── prompts/              # 提示词清单与模板渲染
+│   ├── routes/               # 按域拆分的 Hono HTTP/SSE/WS 路由
+│   ├── runtime/              # 持久化运行时、任务、Swarm、ACP 桥接与调度器
+│   ├── security/             # SSRF 防护、外部内容包裹与路径校验
+│   ├── server/               # 应用装配、中间件与路由注册
+│   └── server.ts             # 进程入口
+├── kernel-plugins/           # 7 个内置 Cordis 全栈内核插件
+├── prompts/                  # 提示词源文件与能力清单
+├── skills/  templates/       # 内置技能与 7 个 Bot 模板
+├── tools/browser-extension/  # Chrome/Chromium MV3 浏览器自动化扩展
+├── web/                      # React 18 + Vite (Rolldown) + Tailwind CSS + Radix UI
+├── public/                   # 前端构建产物（不入库，由 npm run build:web 生成）
+├── test/  scripts/           # node:test 测试套件、构建脚本与架构守卫
+├── docs/  examples/          # 设计文档与内核插件范本
+└── .github/workflows/        # CI 工作流
+```
+
+## 安全模型
+
+> **Pi-Bot 不是操作系统沙箱。** 它跑在启动进程的用户身份下，文件、命令与网络都使用你的权限。内建检查用于减少误操作（误删、误泄密、无人值守误放行），不能隔离恶意代码。若需系统级隔离，请将其运行在容器、独立用户或虚拟机中。
+
+- **统一四档安全模式：** `只读`（`readonly`）、`严格`（`strict`）、`标准`（`standard`，默认）与 `YOLO`（`open`），输入框旁可一键切换，原生与 ACP Bot 统一对齐。
+- **后台会话审批策略（`backgroundApproval`）：** 三档取值（默认 `auto_allow`，以及 `ask`、`deny`）控制任务、分身与 Swarm 中原本需要审批（`ask`）的调用；定时任务恒拒 `ask` 档操作。
+- **审批透明与审计：** 文件写入/编辑审批卡直接展示逐行 diff；每次自动放行与拒绝都会写入 SQLite 审计日志。
+- **凭据保护：** 每个 Bot 的凭据库使用 `0700` 目录与 `0600` 文件，不落入 SQLite 或导出包。经平台检查的本地工具对 `${PI_BOT_DATA}/secrets/**` 与 `auth.password` 执行硬拒，`YOLO` 档也不豁免（外部 ACP 引擎下的边界说明见 [docs/trust-model.md](docs/trust-model.md)）。
+- **不可信输入与网络边界：** 网页、MCP 返回与远程命令输出在送入模型前会包裹不可信数据信封；平台发起的 HTTP 抓取默认启用 SSRF 防护；SSH 连接要求首次手动确认主机指纹。
+- **可选访问密码：** 可在 **设置 → 安全** 中配置（以 scrypt 哈希存于 `<数据目录>/auth.password`）或通过 `PI_BOT_PASSWORD` 传入。设置或修改密码会使所有已登录会话失效。登录请求按客户端 IP 限流，仅在回环反代下采信 `X-Forwarded-For`。
+
+完整的保护范围、不防什么及开发者红线见 [docs/trust-model.md](docs/trust-model.md)。发现安全漏洞请通过 GitHub 提交私密安全公告（Security Advisory），勿开公开 issue。
+
+## 配置与运维
 
 ### 环境变量
 
-| 变量 | 默认值 | 作用 |
-|---|---|---|
-| `PI_BOT_DATA` | `~/.pi-bot` | 数据目录：存放数据库、Bot、记忆、上传件、备份与回收站。 |
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PI_BOT_DATA` | `~/.pi-bot` | 数据目录：存放数据库、Bot、记忆、插件、上传件、备份与回收站。 |
 | `PI_BOT_PORT` | `3210` | Web UI 与 API 的 HTTP 监听端口。 |
-| `PI_BOT_HOST` | 未设置（监听全部地址） | 监听地址。在命令行运行 `pi-bot` 命令时也要设置同样的值，探活才能连到服务。 |
-| `PI_BOT_PASSWORD` | 未设置 | 保护 UI 与 `/api/*` 的访问密码；通过环境变量设置时界面侧只读。 |
+| `PI_BOT_HOST` | 未设置（全部地址） | 监听地址；`pi-bot` CLI 健康探活也会读取该值。 |
+| `PI_BOT_PASSWORD` | 未设置 | 保护 UI 与 `/api/*` 的访问密码；经环境变量设置时界面侧只读。 |
+| `PI_BOT_ALLOWED_HOSTS` | 未设置 | 反向代理场景下额外放行的 `Host` 域名列表。 |
+| `PI_BOT_ALLOWED_ORIGINS` | 未设置 | 跨站检查涉及代理域名时额外放行的 `Origin` 列表。 |
+| `PI_BOT_PUBLIC_ORIGIN` | 未设置 | 反向代理下显式覆盖 OAuth 发现与同意页使用的公网 Origin。 |
 | `PI_MODELS_PATH` | `~/.pi/agent/models.json` | 模型厂商与模型目录配置文件路径。 |
+| `PI_BOT_SAFE_MODE` | 未设置 | 设为 `1` 时跳过加载所有内核插件并禁止插件试挂载。 |
 
 ```bash
 PI_BOT_DATA=/srv/pi-bot PI_BOT_PORT=3300 npm start
 ```
 
-### 数据目录结构
+### CLI 与运维命令
 
-```
+通过 `npm run bot <command>` 调用（若全局安装则直接用 `pi-bot`）：
+
+| 命令 | 说明 |
+| --- | --- |
+| `start` / `stop` / `restart` | 管理操作系统守护进程（macOS `launchd`、Linux `systemd --user`、Windows 后台进程）。 |
+| `status` | 查看运行时锁、数据目录与 `/health` 探活状态。 |
+| `logs [-f] [-n <N>] [--work <id>]` | 查看或跟踪运行日志，可按任务/会话 ID 过滤。 |
+| `doctor` | 自检 Node.js 版本、`sharp`、数据目录权限、核心数据库与端口可用性。 |
+| `update [--target latest\|master\|vX.Y.Z]` | 检查最新稳定发版 tag（默认）或指定目标 ref 是否有更新。 |
+| `upgrade [--detach] [--target ...]` | 可回滚升级流水线：磁盘空间备份守卫 → 拉取 → 安装/构建 → 重启 → `/health` 探活，失败自动回滚。 |
+| `bot list \| create <name>` | 从命令行列出或创建 Bot。 |
+
+Web 界面 **设置 → 数据** 提供每日备份与升级备份的保留份数管理及清理；删除的 Bot、插件与过期上传件会进入两级回收站保留。
+
+<details>
+<summary>数据目录结构（<code>~/.pi-bot/</code>）</summary>
+
+```text
 ~/.pi-bot/
-├── bot.db  runtime.db  memory.db  kernel-plugins.db  entry-telemetry.db   # 看板 / 持久化运行时 / 记忆索引 / 内核插件 / 性能指标
-├── USER.md  settings.yaml  groups.yaml  plugins.json
-├── environments.yaml    # 远程机器池（0600）
-├── mcp.json  acp.json   # MCP 服务与外部 ACP 智能体
-├── security.yaml        # 全局安全预设
-├── secrets/             # 每个 Bot 独立的凭据库（0700）
-├── ssh/known_hosts      # SSH 主机指纹信任库，与个人 ~/.ssh 分离
-├── bots/<id>/           # SOUL.md、bot.yaml、memory/、skills/、uploads/、home/
-├── backups/  trash/     # 每日及升级归档、被删除的 Bot / 扩展与过期上传件
-└── skills/  templates/  # 本实例所有 Bot 共享的技能与 Bot 模板
+├── bot.db  runtime.db  memory.db  kernel-plugins.db  entry-telemetry.db
+├── USER.md  settings.yaml  groups.yaml  security.yaml
+├── environments.yaml           # 远程 SSH 机器池（0600）
+├── mcp.json  acp.json          # 外部 MCP 服务与 ACP 智能体
+├── plugins.json                # 插件注册表配置
+├── browser-ext-tokens.json     # 浏览器扩展哈希令牌
+├── external-mcp-oauth.json     # /mcp 的 OAuth 2.1 客户端、授权与令牌
+├── secrets/                    # 按 Bot 隔离的凭据库（0700）
+├── ssh/known_hosts             # 独立 SSH 主机指纹信任库
+├── bots/<id>/                  # SOUL.md、bot.yaml、memory/、skills/、uploads/、home/
+├── kernel-plugins/             # 已安装的第三方 Cordis 插件
+├── plugin-data/                # 按插件隔离的持久化数据
+├── backups/  trash/            # 每日/升级备份归档与两级回收站
+└── skills/  templates/         # 实例级共享技能与 Bot 模板
 ```
 
-### 访问密码
+</details>
 
-默认关闭。可在 **平台设置 → 安全** 中设置，或在启动时传入 `PI_BOT_PASSWORD`。
-
-通过界面设置的密码会以 scrypt 哈希保存在 `<数据目录>/auth.password` 中，从不存储明文。设置或修改密码后，**所有已登录的浏览器会话（包括当前会话）都会失效**。密码长度须为 8–200 个字符、首尾不能有空白，且不能以保留前缀 `scrypt$` 开头。界面不提供直接关闭密码的开关：需在宿主机取消 `PI_BOT_PASSWORD` 或删除 `<数据目录>/auth.password` 后重启服务。登录请求按真实连接 IP 限流，只有代理从回环地址接入时才会采信 `X-Forwarded-For`。
-
----
-
-## 架构
-
-```
-pi-bot/
-├── bin/                 # CLI 入口（pi-bot start|stop|status|logs|doctor|update|upgrade）
-├── prompts/             # 提示词源文件：kernel、thread、tools、events、security、memory、budget
-├── public/              # 前端构建产物（不入库，由 npm run build:web 生成）
-├── src/
-│   ├── cli/             # CLI 子命令、守护进程控制、升级流水线、doctor
-│   ├── contracts/       # 与前端共享的 DTO（不依赖 node/hono）
-│   ├── db/  domain/     # SQLite 仓储与领域模型：Bot、分组、设置、安全
-│   ├── memory/          # 记忆引擎、日志、提炼、FTS5 检索索引
-│   ├── plugins/         # 智能体工具：bot-comm、shell、coding、mcp、codemode、skills、remote、schedule…
-│   ├── prompts/         # 提示词清单与模板渲染
-│   ├── routes/          # 按域拆分的 Hono 路由（bots、threads、tasks、memory、providers…）
-│   ├── runtime/         # 持久化运行时：platform、threads、work、receipts、scheduler、desktop
-│   ├── security/        # 网络守卫、路径边界、风险分级
-│   └── server.ts        # HTTP API、SSE 事件流、进程入口
-├── web/                 # React 18 + Vite（rolldown）+ Tailwind + Radix UI
-├── test/                # node:test 测试套件，含真浏览器 CDP 辅助
-├── scripts/             # 构建与门禁脚本
-├── kernel-plugins/  skills/  templates/   # 内置内核插件、技能与 Bot 模板
-└── .github/workflows/   # CI 工作流
-```
-
-请求经 HTTP 进入 Hono 路由，再通过运行时层调度执行。持久化会话状态由运行时统一管理；前端为每个对话订阅一条 SSE 流并按条目重建界面，因此刷新页面本质上就是重新回放状态。
-
----
-
-## 开发与测试
+## 开发与贡献
 
 | 命令 | 作用 |
-|---|---|
+| --- | --- |
 | `npm run dev` | 后端 watch 模式（`tsx watch`）。 |
-| `npm run dev:web` | 前端的 Vite 开发服务器。 |
-| `npm run build:web` | 前端生产构建，产物输出到 `public/`。 |
-| `npm test` | 在隔离临时数据目录中运行全量 `node:test` 测试套件。 |
-| `npm run test:unit` / `test:integration` | 按单元测试或集成测试分层运行。 |
-| `npm run typecheck` | 对 `src/` 与 `test/` 执行 TypeScript 类型检查（不含 `web/`）。 |
+| `npm run dev:web` | 启动 `web/` 的 Vite 开发服务器。 |
+| `npm run build:web` | 构建前端生产产物至 `public/`。 |
+| `npm run check:fast` | 运行全部静态检查与受影响的测试子集（本地快检门禁）。 |
+| `npm run check:static` | 运行 typecheck、`check:web`、`oxlint`、`check:arch`、`check:deploy-facts`、`check:docs-links`、`check:rg`、补丁检查与扩展版本守卫。 |
 | `npm run check:web` | 前端类型检查、隔离临时目录 Vite 构建与预压缩校验（不改写 `public/`）。 |
-| `npm run lint` | `oxlint` 全仓静态扫描。 |
-| `npm run check:arch` | 架构守卫：检测值循环依赖、禁止的跨层导入与单文件行数棘轮。 |
-| `npm run check:deploy-facts` | 扫描跟踪文件，若出现真实主机名、个人家目录路径或私网地址则报错。 |
-| `npm run check` | 运行以上全部静态检查与全量测试。提 PR 前请先通过此门禁。 |
+| `npm run test:unit` / `test:integration` / `test` | 在隔离临时数据目录中运行单元、集成或全量 `node:test` 测试套件。 |
+| `npm run prompt:snapshot` | 校验提示词黄金快照与 token 预算（`-- --update` 重新生成）。 |
+| `npm run db:schema-snapshot` | 校验 `bot.db` 结构快照（`-- --update` 重新生成）。 |
 
-`.github/workflows/ci.yml` 在 GitHub Actions 中运行相同的静态检查、六分片测试矩阵（`test (1/6..6/6)`）与固定名称汇总门禁 `test-gate`（`if: always()`，任一分组失败、取消或跳过都会失败；分支保护只需 `static-checks` 与 `test-gate`）。ripgrep（>= 14，固定版本并校验 SHA-256）走 `actions/cache` 缓存，不再每次 `apt-get` 现装。测试在全新空 `HOME`、独立 `PI_BOT_DATA` 与 `PI_BOT_TEST=1` 下运行；本地等价全量门禁为 `npm run check`。`scripts/release-prepare.sh` 默认按基线 master push CI 整个 run 的 `conclusion` 复用结果，仅显式 `--full-gate` 才在本机跑三条全量门禁。
+`.github/workflows/ci.yml` 在 Ubuntu Linux 的全新空 `HOME` 与隔离 `PI_BOT_DATA` 中运行 `static-checks` 与 6 分片 `test-gate`。
 
-其他常用命令：
+### 参与贡献
 
-```bash
-npm run prompt:snapshot                 # 校验提示词黄金快照与 token 预算
-npm run prompt:snapshot -- --update     # 修改提示词后重新生成快照
-npm run bot doctor                      # 检查 Node.js 版本、sharp、数据目录权限与核心数据库
-```
+1. 每个 PR 尽量聚焦单一改动。
+2. 提交 PR 前先跑 `npm run check:fast`；改了提示词或 `bot.db` 结构时，记得运行 `npm run prompt:snapshot -- --update` 或 `npm run db:schema-snapshot -- --update`。
+3. 改动 `tools/browser-extension/` 运行代码时，必须同步 bump `tools/browser-extension/manifest.json` 的 `version`（`check:browser-ext-version` 会校验）。
+4. 涉及 UI 改动时附上截图或短录屏。
 
----
+### 文档索引
 
-## 安全设计
-
-- **运行数据与源码分离。** 运行态数据不进代码仓库；工作树存在未提交改动时，`npm run bot upgrade` 会拒绝执行。
-- **本地文件最小权限。** 凭据库目录采用 `0700`、文件采用 `0600` 权限；SSH 主机信任库与个人 `~/.ssh` 完全隔离。
-- **高风险命令先审批。** 涉及宿主机的工具调用需经过风险分级，并按全局或单 Bot 的审批策略放行。
-- **不可信内容显式隔离。** 网页、搜索结果、MCP 输出与远程命令输出在送入模型前都会包裹不可信数据信封；HTTP 客户端默认拦截内网地址（SSRF 防护）。
-- **SSH 主机指纹人工确认。** 可一键从 `~/.ssh/config` 导入主机，但首次连接必须经人核对并确认指纹后才会写入信任库。
-- **文件访问边界校验。** 文件工具严格校验路径不越出指定工作区，`send_file` 在将文件投递回对话前还会复核扩展名与文件头。
-
-完整的信任模型——保护什么、不防什么、审批策略在后台会话与定时任务里怎么生效——见 [docs/trust-model.md](docs/trust-model.md)。
-
-发现安全问题？请在 GitHub 上提交私密安全公告（Security Advisory），勿开公开 issue。
-
----
+| 文档 | 内容 |
+| --- | --- |
+| [docs/trust-model.md](docs/trust-model.md) | 信任边界、防什么与不防什么、审批链与开发者红线 |
+| [docs/external-mcp.md](docs/external-mcp.md) | `/mcp` 外部接入（OAuth 2.1、MCP Tasks）与出站 MCP 边界 |
+| [docs/primitives.md](docs/primitives.md) | 扩展原语清单以及新能力如何映射到已有 hook / tool / task |
+| [tools/browser-extension/README.md](tools/browser-extension/README.md) | Chrome/Chromium MV3 扩展安装、配对、隔离与工具约束 |
+| [skills/plugin-author/SKILL.md](skills/plugin-author/SKILL.md) | Cordis 全栈内核插件开发、测试与部署指南 |
+| [CHANGELOG.md](CHANGELOG.md) | 发版说明及各版本的升级迁移指引 |
 
 ## 常见问题
 
-**端口被占用了（`EADDRINUSE`）。**
-换一个端口启动：`PI_BOT_PORT=3300 npm start`。若以守护进程运行，请在服务环境（`launchd` plist 或 `systemd` unit）中配置 `PI_BOT_PORT` 后执行 `npm run bot restart`。
+<details>
+<summary>端口已被占用（<code>EADDRINUSE</code>）。</summary>
 
-**`npm ci` 在 `postinstall` 或编译 `sharp` 时失败。**
-确认 `node -v` 为 `v24.x`（或 `>= 22.19.0`），且不要使用 `--ignore-scripts`。`postinstall` 负责为 `@earendil-works/pi-durable` 和 `@earendil-works/pi-env` 打补丁并校验。若当前平台缺少 `sharp` 预编译包，请先安装 C++ 编译工具链（macOS 运行 `xcode-select --install`，Linux 安装 `build-essential` 与 Python）后重试 `npm ci`。
+换一个端口启动：`PI_BOT_PORT=3300 npm start`。若以守护进程运行，在服务配置（`launchd` plist 或 `systemd` unit）中设置 `PI_BOT_PORT` 后执行 `npm run bot restart`。
 
-**`git pull` 之后或首次打开界面白屏。**
-前端静态资源由 `public/` 提供：执行一次 `npm run build:web` 后刷新页面即可（`npm run bot upgrade` 会自动完成构建）。
+</details>
 
-**模型厂商连不通或界面里没有可用模型。**
-打开 **平台设置 → 模型厂商** 点击对应厂商上的 **测试**，或检查 `~/.pi/agent/models.json`（及 `PI_MODELS_PATH`）。注意 Anthropic 的 `baseUrl` 应为 `https://api.anthropic.com`（不带 `/v1`）；OpenAI 兼容端点（Ollama、vLLM、OneAPI）请将 `"api"` 设为 `"openai-completions"`。
+<details>
+<summary><code>npm ci</code> 在 <code>postinstall</code> 或编译 <code>sharp</code> 时失败。</summary>
 
-**从 v0.48.x 升级后找不到旧 Webhook 端点怎么办？**
-自 v0.49.0 起，Webhook 收件箱已迁为默认停用的内置内核插件 `webhooks`（独立存储于 `plugin-data/webhooks/webhooks.db` 与 `secrets/plugins/webhooks.json`）。在界面启用插件（若升级前已启用则在首次启动时自动触发）：当 `webhooks.db` 内尚无端点且核心 `bot.db` 仍存在非空旧 `webhook_endpoints` 表时，插件会执行一次幂等迁移：
-- 将旧端点逐条迁入 `webhooks.db`（保留 ID、所属 Bot、名称、来源、启用状态、时间戳、`last_event_at`、`secret_hash` 与 `secret_prefix`，并将事件过滤 `events` 置为 `[]` 表示接收全部事件）。
-- 在校验 `sha256` 与 `secret_hash` 一致后，将 `<PI_BOT_DATA>/webhook-secrets.json` 中匹配的 HMAC 密钥迁入 `secrets/plugins/webhooks.json`（`0600`）。若旧文件缺失、不可读、为符号链接、损坏或某条密钥缺失/不匹配，端点记录仍会迁入（令牌鉴权不受影响，如需 HMAC 验签可在界面轮换密钥）。
-- 将旧 `bot.db` `webhook_events` 表中状态为 `pending` 的待处理事件一并迁入 `webhooks.db` 并在启动后自动投递（插件未对其启用的 Bot，事件保持 `pending`，启用后随该 Bot 的下一个事件或插件下次启动投递）；`processing`（在途）以及 `processed` / `failed`（历史）事件**不会**迁入，以避免重复投递或混入历史记录。
-- 旧 `bot.db` 表与 `<PI_BOT_DATA>/webhook-secrets.json` 不会被修改或删除。
-- 若 `webhooks.db` 已有端点或 `webhook_meta` 已标记迁移完成则自动跳过；失败只记告警日志不阻塞启动，临时性读写失败会在下次启动重试。
+确认 `node -v` 为 `v24.x`（或 `>= 22.19.0`），且不要传 `--ignore-scripts`。`postinstall` 负责为 `@earendil-works/pi-durable` 与 `@earendil-works/pi-env` 打补丁并校验。若当前平台缺少 `sharp` 预编译包，请先安装 C++ 编译工具链（macOS 运行 `xcode-select --install`，Linux 安装 `build-essential` 与 Python）后重试 `npm ci`。
 
-旧版核心入口 `/api/webhooks/in/<id>` 已随插件化移除；请将外部发送方的回调地址改为 `/api/webhooks/p/webhooks/in/<id>`（沿用原端点 ID 与密钥）。
+</details>
 
-**数据存在哪里？**
-默认在 `~/.pi-bot`（可通过 `PI_BOT_DATA` 修改）。数据库、所有 Bot、记忆文件、上传附件、备份与回收站均位于该目录，完整复制它即可完成实例备份。
+<details>
+<summary><code>git pull</code> 之后或首次打开界面白屏。</summary>
 
-**访问密码忘了怎么办？**
-没有找回重置链接。在宿主机删除 `<数据目录>/auth.password`（或取消 `PI_BOT_PASSWORD`）并重启服务，即可重新开放界面。密码文件保存的是 scrypt 哈希，无法手动编辑恢复。
+前端静态资源由 `public/` 提供，执行一次 `npm run build:web` 后刷新页面即可（`npm run bot upgrade` 会自动构建）。
 
-**要求哪个 Node.js 版本？**
-建议使用 Node.js 24（LTS），这也是 CI 与发版使用的版本。`npm run bot doctor` 校验下限为 `>= 22.19.0`（用于内置 `node:sqlite`）。`package.json` 暂未设置 `engines` 字段，更老版本未经测试。
+</details>
 
-**可以部署在反向代理后面吗？**
-可以。在反向代理层终止 TLS 并转发到 `PI_BOT_PORT`。若通过自定义域名（而非 `localhost` 或 IP）访问，请将该域名加入 `PI_BOT_ALLOWED_HOSTS`（若请求 `Origin` 与代理后的 `Host` 不一致，同时配置 `PI_BOT_ALLOWED_ORIGINS`），以免被 Host/Origin 守卫拦截。只有代理通过回环地址连接时才会采信 `X-Forwarded-For`，因此请将代理部署在同一台宿主机上。客户端地址取最右侧的非回环地址；若前面还有一层代理或 CDN，请让本机代理还原真实客户端 IP。
+<details>
+<summary>模型厂商连不通或没有可用模型。</summary>
 
----
+打开 **设置 → 模型厂商** 点击对应厂商卡片上的 **测试**，或检查 `~/.pi/agent/models.json`（及 `PI_MODELS_PATH`）。Anthropic 的 `baseUrl` 应为 `https://api.anthropic.com`（不带 `/v1`）；OpenAI 兼容端点（Ollama、vLLM、OneAPI）需设 `"api": "openai-completions"`。
 
-## 参与贡献
+</details>
 
-欢迎提交 issue 与 PR。发起 PR 之前：
+<details>
+<summary>忘记了访问密码。</summary>
 
-1. 运行 `npm run check`——涵盖类型检查、lint、架构守卫、前端构建与全量测试。
-2. 每个 PR 尽量聚焦单一改动。修改 `prompts/` 下的文件后，需执行 `npm run prompt:snapshot -- --update` 并附带生成的快照变更。
-3. 涉及 UI 改动时，附上截图或短录屏会更便于评审。
+没有自助重置链接。在宿主机删除 `<数据目录>/auth.password`（或取消 `PI_BOT_PASSWORD`）并重启服务。界面设置的密码保存为 scrypt 哈希，无法通过编辑文件恢复。
 
----
+</details>
+
+<details>
+<summary>可以部署在反向代理后面吗？</summary>
+
+可以。在同机反向代理终止 TLS 并转发至 `PI_BOT_PORT`。若使用自定义域名，请加入 `PI_BOT_ALLOWED_HOSTS`（若请求 `Origin` 或对外 OAuth URL 与代理后 `Host` 不同，同时配置 `PI_BOT_ALLOWED_ORIGINS` / `PI_BOT_PUBLIC_ORIGIN`）。只有代理从回环地址接入时才会采信 `X-Forwarded-For`，并取最右侧非回环地址；若前端还有一层代理或 CDN，请由本机代理还原真实客户端 IP。
+
+</details>
+
+<details>
+<summary>从旧版本升级时的迁移说明在哪里看？</summary>
+
+请查阅 [CHANGELOG.md](CHANGELOG.md) 中对应版本的升级说明——例如旧版 Webhook 收件箱迁为默认停用内置插件 `webhooks` 时的端点、密钥与待处理事件自动迁移规则及新回调路径 `/api/webhooks/p/webhooks/in/<id>`。
+
+</details>
 
 ## 许可证
 
