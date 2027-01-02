@@ -414,6 +414,12 @@ test('motion 组件 SSR 渲染：open=false 不输出弹层内容，open=true �
     assert.ok(sheetOpen.includes(`aria-label="抽屉-${side}"`));
     assert.ok(sheetOpen.includes(`内容-${side}`));
     assert.ok(sheetOpen.includes(`animate-sheet-${side}`));
+    // 遮罩与抽屉本体都带 data-sheet-open，回弹后静态 CSS 才能持续抑制遮罩淡入重播
+    assert.equal(
+      sheetOpen.match(/data-sheet-open="true"/g)?.length,
+      2,
+      `抽屉(${side})遮罩必须与本体同步 data-sheet-open`,
+    );
   }
 
   // 3. RightTaskPanel
@@ -636,6 +642,13 @@ test('animations.css 定义满幅抽屉位移动效、二级页面推拉动效�
   assert.match(css, /\[data-sheet-dragging='true'\],[\s\S]*?\[data-swipe-dismissing='true'\][\s\S]*?animation:\s*none\s*!important/);
   assert.match(css, /\[data-sheet-interacted='true'\]\[data-state='open'\],[\s\S]*?\[data-sheet-interacted='true'\]\[data-sheet-open='true'\][\s\S]*?animation:\s*none\s*!important/);
   assert.ok(css.includes('[data-state="closed"][class*="animate-sheet-"]'));
+  // Sheet 遮罩与 DialogShell/Radix 遮罩都必须能命中 [data-sheet-interacted='true'] 抑制规则
+  const sheetSource = readWebSource('ui/Sheet.tsx');
+  assert.match(
+    sheetSource,
+    /ref=\{isBottom \? swipe\.overlayRef : undefined\}\s+data-sheet-open=\{visible \? 'true' : 'false'\}/,
+    'Sheet 遮罩必须带 data-sheet-open 才能命中静态抑制规则',
+  );
 
   const formsCss = readWebSource('styles/forms.css');
   assert.ok(formsCss.includes('touch-action: manipulation;'));
@@ -837,6 +850,7 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.sheet.dataset.sheetDragging, 'true');
     assert.equal(hctl.sheet.dataset.sheetInteracted, 'true');
     assert.equal(hctl.overlay.dataset.sheetDragging, 'true', '拖动期遮罩必须同步 sheetDragging 以关闭入场动画');
+    assert.equal(hctl.overlay.dataset.sheetInteracted, 'true', '拖动期遮罩必须同步 sheetInteracted');
     assert.equal(hctl.sheet.style.translate, '0 160px');
     hctl.end();
     assert.equal(hctl.dismissed, 1);
@@ -851,11 +865,12 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
     assert.equal(hctl.overlay.dataset.sheetDragging, undefined);
 
-    // 重新打开后再次拖拽
+    // 重新打开后再次拖拽（interacted 在打开重置时清掉，让下次入场正常播放）
     hctl.setEnabled(true);
     assert.equal(hctl.sheet.dataset.sheetInteracted, undefined);
+    assert.equal(hctl.overlay.dataset.sheetInteracted, undefined);
 
-    // 2. 浅拉且低速 -> 回弹并保留 data-sheet-interacted="true"
+    // 2. 浅拉且低速 -> 回弹并保留 data-sheet-interacted="true"（遮罩同样保留，且收起 sheetDragging 后不再重播淡入）
     hctl.start(hctl.body, 100, 2000);
     hctl.move(130, 2800);
     hctl.end();
@@ -863,8 +878,16 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.sheet.style.translate, '0 0');
     assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
     assert.equal(hctl.sheet.dataset.sheetInteracted, 'true');
+    assert.equal(hctl.overlay.dataset.sheetInteracted, 'true', '回弹期间遮罩保留 sheetInteracted');
     hctl.flushSnapBack();
     assert.equal(hctl.sheet.style.translate, '');
+    assert.equal(hctl.overlay.style.opacity, '');
+    assert.equal(hctl.overlay.dataset.sheetDragging, undefined, '回弹收尾清掉遮罩 sheetDragging');
+    assert.equal(
+      hctl.overlay.dataset.sheetInteracted,
+      'true',
+      '回弹收尾后遮罩仍保留 sheetInteracted，避免 animate-in fade-in 重播闪屏',
+    );
 
     // 3. 内部可滚动容器已下滚（scrollTop > 1）-> 拦截下拉关闭
     hctl.scroller.scrollTop = 24;
@@ -920,6 +943,8 @@ test('useSheetSwipeDismiss：父组件拒绝关闭（enabled 仍为 true）时�
     assert.equal(hctl.overlay.style.transition, '');
     assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
     assert.equal(hctl.overlay.dataset.sheetDragging, undefined);
+    assert.equal(hctl.sheet.dataset.sheetInteracted, 'true');
+    assert.equal(hctl.overlay.dataset.sheetInteracted, 'true');
     assert.equal(hctl.sheet.listenerCount('transitionend'), 0);
     assert.equal(hctl.timers.pending().length, 0);
 
