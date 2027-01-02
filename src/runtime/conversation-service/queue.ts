@@ -192,8 +192,6 @@ export async function reinsertQueueItem(state: ConversationServiceState, input: 
       reply,
       input.stagedUploads ?? [],
       {
-        skipModelExpansion: isAcpDirect,
-        skipAcpSlashExpansion: isAcpDirect,
         existingAttachments: input.existingAttachments,
         ...(activeSwarmNote ? { extraPrefix: activeSwarmNote } : {}),
       },

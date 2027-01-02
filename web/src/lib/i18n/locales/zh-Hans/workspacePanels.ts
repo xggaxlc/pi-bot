@@ -1,7 +1,7 @@
 export const zhHansWorkspacePanels = {
   'ws.bg.stopFailed': "终止后台任务失败",
   'ws.bg.title': "后台任务",
-  'ws.bg.subtitle': "长耗时命令与外部智能体任务由平台托管 · 结束后自动通知",
+  'ws.bg.subtitle': "长耗时命令由平台托管 · 结束后自动通知",
   'ws.bg.runningCount': "{count} 个运行中",
   'ws.bg.recentCount': "最近 {count} 条记录",
   'ws.bg.runningBadge': "{count} 运行中",

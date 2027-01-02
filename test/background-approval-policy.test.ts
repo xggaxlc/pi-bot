@@ -62,10 +62,9 @@ test('approvalSessionKindOf 准确区分 dm / subagent / assignment / routine', 
   assert.equal(approvalSessionKindOf({ taskId: 'sched:cron1' }), 'routine');
 });
 
-test('applyBackgroundApprovalPolicy 矩阵：YOLO 放行所有 ask（含 acp.delegate/skill.promote）、永不绕过 deny、定时任务快速失败', () => {
+test('applyBackgroundApprovalPolicy 矩阵：YOLO 放行所有 ask（含 skill.promote）、永不绕过 deny、定时任务快速失败', () => {
   const askBash = { capability: 'shell.dangerous', decision: 'ask' as const, reason: 'dangerous cmd' };
   const denyOutside = { capability: 'fs.write.outside', decision: 'deny' as const, reason: 'explicit deny' };
-  const askDelegate = { capability: 'acp.delegate', decision: 'ask' as const, reason: '[acp:codex] delegate' };
   const askPromote = { capability: 'skill.promote', decision: 'ask' as const, reason: 'promote skill' };
 
   // DM 不受后台策略影响
@@ -80,7 +79,7 @@ test('applyBackgroundApprovalPolicy 矩阵：YOLO 放行所有 ask（含 acp.del
     'ask',
   );
 
-  // auto_allow (YOLO 默认): 分身/任务放行所有 ask（含 acp.delegate / skill.promote），保留显式 deny
+  // auto_allow (YOLO 默认): 分身/任务放行所有 ask（含 skill.promote），保留显式 deny
   for (const kind of ['subagent', 'assignment'] as const) {
     const allowed = applyBackgroundApprovalPolicy({
       decision: askBash,
@@ -95,13 +94,6 @@ test('applyBackgroundApprovalPolicy 矩阵：YOLO 放行所有 ask（含 acp.del
         .decision.decision,
       'deny',
     );
-    const allowedDelegate = applyBackgroundApprovalPolicy({
-      decision: askDelegate,
-      sessionKind: kind,
-      backgroundApproval: 'auto_allow',
-    });
-    assert.equal(allowedDelegate.decision.decision, 'allow');
-    assert.equal(allowedDelegate.autoAllowed, true);
     const allowedPromote = applyBackgroundApprovalPolicy({
       decision: askPromote,
       sessionKind: kind,
@@ -125,15 +117,10 @@ test('applyBackgroundApprovalPolicy 矩阵：YOLO 放行所有 ask（含 acp.del
     );
   }
 
-  // routine (定时任务): 即使在 auto_allow/ask 下，所有 ask（含 acp.delegate / skill.promote）都快速失败为 deny
+  // routine (定时任务): 即使在 auto_allow/ask 下，所有 ask（含 skill.promote）都快速失败为 deny
   for (const mode of ['auto_allow', 'ask', 'deny'] as const) {
     assert.equal(
       applyBackgroundApprovalPolicy({ decision: askBash, sessionKind: 'routine', backgroundApproval: mode })
-        .decision.decision,
-      'deny',
-    );
-    assert.equal(
-      applyBackgroundApprovalPolicy({ decision: askDelegate, sessionKind: 'routine', backgroundApproval: mode })
         .decision.decision,
       'deny',
     );
@@ -249,14 +236,6 @@ test('端到端 evaluateCall / deferApproval 与 ApprovalRequest.source 来源�
   });
   assert.equal(subSecrets.decision, 'deny');
 
-  const subDelegate = await platform.evaluateCall({
-    conversationId: subConv,
-    taskId: 't-sub-delegate',
-    tool: 'acp_run',
-    args: { agent: 'codex', prompt: 'run' },
-  });
-  assert.equal(subDelegate.decision, 'allow', 'auto_allow 放行 acp.delegate');
-
   const subPromote = await platform.evaluateCall({
     conversationId: subConv,
     taskId: 't-sub-promote',
@@ -264,14 +243,6 @@ test('端到端 evaluateCall / deferApproval 与 ApprovalRequest.source 来源�
     args: { name: 'demo-skill' },
   });
   assert.equal(subPromote.decision, 'allow', 'auto_allow 放行 skill.promote');
-
-  const routineDelegate = await platform.evaluateCall({
-    conversationId: routineConv,
-    taskId: 't-routine-delegate',
-    tool: 'acp_run',
-    args: { agent: 'codex', prompt: 'run' },
-  });
-  assert.equal(routineDelegate.decision, 'deny', '定时任务在 auto_allow 下对 acp.delegate 的 ask 快速拒绝');
 
   const routinePromote = await platform.evaluateCall({
     conversationId: routineConv,

@@ -80,7 +80,6 @@ export const enChatTools = {
   'chat.tool.extApply': "Enable Extension",
   'chat.tool.extManage': "Manage Extension",
   'chat.tool.acpList': "List ACP Agents",
-  'chat.tool.acpRun': "Delegate to ACP Agent",
   'chat.tool.acpStep': "Agent Step",
   'chat.tool.acpPlan': "Update Plan",
   'chat.tool.acpCompact': "Compact Context",

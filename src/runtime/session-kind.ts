@@ -155,7 +155,6 @@ export const SWARM_COORDINATOR_BLOCKED_TOOLS: ReadonlySet<string> = new Set([
   'ext_test',
   'ext_apply',
   'ext_manage',
-  'acp_run',
   'skill_promote',
   'followup_set',
   'followup_cancel',
@@ -182,6 +181,4 @@ export const SWARM_PLATFORM_REFUSAL = `Swarm 成员会话里不能调用平台�
 export const SWARM_COORDINATOR_PLATFORM_REFUSAL = `Swarm 协调者工作会话里不能调用平台管理接口。${SWARM_COORDINATOR_TOOL_HINT}`;
 export const SWARM_EXT_REFUSAL = `Swarm 成员会话里不能检查或修改功能扩展。${SWARM_BOARD_HINT}`;
 export const SWARM_COORDINATOR_EXT_REFUSAL = `Swarm 协调者工作会话里不能检查或修改功能扩展。${SWARM_COORDINATOR_TOOL_HINT}`;
-export const SWARM_ACP_REFUSAL = `Swarm 成员会话里不能调用外部 ACP 智能体做黑盒委派。${SWARM_BOARD_HINT}`;
-export const SWARM_COORDINATOR_ACP_REFUSAL = `Swarm 协调者工作会话里不能调用 acp_run 做黑盒委派，请用 swarm({ action: "add", acpAgentId })。${SWARM_COORDINATOR_TOOL_HINT}`;
 export const SWARM_SKILL_PROMOTE_REFUSAL = `Swarm 成员或协调者工作会话里不能提升技能到实例共享目录（skill_promote）。请在用户主对话执行。`;

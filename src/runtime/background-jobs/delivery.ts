@@ -133,75 +133,49 @@ export async function deliverBackgroundJobCompletion(
   if (!latestBot) return;
 
   const isRemote = !isLocalEnvId(fresh.envId);
-  const isAcp = fresh.kind === 'acp';
   const rawTail = (fresh.tailPreview || readJobLogSlice(fresh.logPath, { tail: true, maxBytes: 2048, ...(deps.bgJobsDir ? { rootDir: deps.bgJobsDir } : {}) }).content).trim();
-  // Delegated-agent output is third-party text exactly like a remote command's: wrap it, never inline it raw.
   const formattedTail = !rawTail
     ? ''
-    : isAcp
-      ? wrapExternal(rawTail, { source: 'acp_run', attrs: { agent: fresh.acpAgent } })
-      : isRemote
-        ? wrapExternal(rawTail, {
-            source: 'remote_bash',
-            attrs: { machine: fresh.envId, command: fresh.command },
-          })
-        : neutralizeIdentityPrefixes(rawTail);
+    : isRemote
+      ? wrapExternal(rawTail, {
+          source: 'remote_bash',
+          attrs: { machine: fresh.envId, command: fresh.command },
+        })
+      : neutralizeIdentityPrefixes(rawTail);
 
   const durationMs = Math.max(0, (fresh.finishedAt ?? deps.now()) - fresh.startedAt);
   const durationText = formatDurationText(durationMs);
   const statusLabel = statusLabelOf(fresh.status);
-  const summary = isAcp
-    ? `外部智能体任务「${fresh.label}」（${fresh.acpAgent}）${statusLabel}（耗时 ${durationText}）`
-    : `后台命令「${fresh.label}」${statusLabel}${
-        fresh.exitCode !== null ? `（退出码 ${fresh.exitCode}，耗时 ${durationText}）` : `（耗时 ${durationText}）`
-      }`;
+  const summary = `后台命令「${fresh.label}」${statusLabel}${
+    fresh.exitCode !== null ? `（退出码 ${fresh.exitCode}，耗时 ${durationText}）` : `（耗时 ${durationText}）`
+  }`;
 
-  const content = isAcp
-    ? renderPrompt('events/bg-acp-job-done', {
-        job: {
-          id: sanitizeXmlAttr(fresh.id),
-          status: sanitizeXmlAttr(fresh.status),
-          agent: sanitizeXmlAttr(fresh.acpAgent) || '(未知)',
-          statusLabel,
-          durationText: sanitizeXmlAttr(durationText),
-          label: neutralizeIdentityPrefixes(fresh.label),
-          command: neutralizeIdentityPrefixes(fresh.command),
-          error: fresh.error ? neutralizeIdentityPrefixes(fresh.error) : '',
-          sessionId: neutralizeIdentityPrefixes(fresh.acpSessionId),
-          sessionIdText: neutralizeIdentityPrefixes(fresh.acpSessionId) || '未知（智能体未回报）',
-          logPath: fresh.logPath,
-          tail: formattedTail,
-        },
-      })
-    : renderPrompt('events/bg-job-done', {
-        job: {
-          id: sanitizeXmlAttr(fresh.id),
-          status: sanitizeXmlAttr(fresh.status),
-          envId: sanitizeXmlAttr(fresh.envId),
-          envLabel: isRemote ? `远程 (${fresh.envId})` : '本机',
-          statusLabel,
-          exitCodeText: sanitizeXmlAttr(fresh.exitCode === null ? '无' : String(fresh.exitCode)),
-          durationText: sanitizeXmlAttr(durationText),
-          label: neutralizeIdentityPrefixes(fresh.label),
-          command: neutralizeIdentityPrefixes(fresh.command),
-          error: fresh.error ? neutralizeIdentityPrefixes(fresh.error) : '',
-          logPath: fresh.logPath,
-          tail: formattedTail,
-        },
-      });
+  const content = renderPrompt('events/bg-job-done', {
+    job: {
+      id: sanitizeXmlAttr(fresh.id),
+      status: sanitizeXmlAttr(fresh.status),
+      envId: sanitizeXmlAttr(fresh.envId),
+      envLabel: isRemote ? `远程 (${fresh.envId})` : '本机',
+      statusLabel,
+      exitCodeText: sanitizeXmlAttr(fresh.exitCode === null ? '无' : String(fresh.exitCode)),
+      durationText: sanitizeXmlAttr(durationText),
+      label: neutralizeIdentityPrefixes(fresh.label),
+      command: neutralizeIdentityPrefixes(fresh.command),
+      error: fresh.error ? neutralizeIdentityPrefixes(fresh.error) : '',
+      logPath: fresh.logPath,
+      tail: formattedTail,
+    },
+  });
 
   const requestId = bgJobDoneRequestId(fresh.id);
   const entryData = {
     jobId: fresh.id,
-    kind: fresh.kind,
     label: fresh.label,
     command: fresh.command,
     status: fresh.status,
     exitCode: fresh.exitCode,
     durationMs,
     envId: fresh.envId,
-    acpAgent: fresh.acpAgent,
-    acpSessionId: fresh.acpSessionId,
     summary,
     wake: true,
     at: deps.now(),

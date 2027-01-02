@@ -5,7 +5,6 @@ import type {
   BackgroundJobStatus,
 } from '../contracts/background-jobs.js';
 import type {
-  StartAcpJobInput,
   StartBackgroundJobInput,
   StartBackgroundJobResult,
 } from './background-jobs.js';
@@ -435,8 +434,6 @@ export interface RuntimeInfraPort {
 
   // ------------------------------------------------------- background jobs
   startBackgroundJob?(input: StartBackgroundJobInput): Promise<StartBackgroundJobResult>;
-  /** Delegated external-agent job (`acp_run` in background mode); optional like the rest of this block. */
-  startAcpJob?(input: StartAcpJobInput): Promise<StartBackgroundJobResult>;
   listBackgroundJobs?(input: {
     conversationId?: string;
     botId?: string;

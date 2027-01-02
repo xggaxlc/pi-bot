@@ -18,19 +18,11 @@ const {
   formatBgJobElapsed,
   formatBgJobBytes,
   formatBgJobClock,
-  bgJobKind,
-  bgJobPrimaryLabel,
-  bgJobLogTitle,
-  bgJobAcpSessionId,
 } = await importWeb<{
   BackgroundJobsPanel: any;
   formatBgJobElapsed: (ms: number, options?: { minuteGranularity?: boolean }) => string;
   formatBgJobBytes: (bytes: number) => string;
   formatBgJobClock: (at: number, nowMs?: number) => string;
-  bgJobKind: (job: BackgroundJobView) => string;
-  bgJobPrimaryLabel: (job: BackgroundJobView) => string;
-  bgJobLogTitle: (job: BackgroundJobView) => string;
-  bgJobAcpSessionId: (job: BackgroundJobView) => string;
 }>('features/chat/area/BackgroundJobsPanel');
 
 const { BackgroundJobLogModal } = await importWeb<{ BackgroundJobLogModal: any }>(
@@ -67,9 +59,6 @@ const RUNNING_JOB: BackgroundJobView = {
   id: 'bg_1111aaaa',
   botId: 'bot-1',
   conversationId: '101',
-  kind: 'shell',
-  acpAgent: '',
-  acpSessionId: '',
   label: '全量回归测试',
   command: 'npm test',
   envId: 'local',
@@ -88,9 +77,6 @@ const FINISHED_JOB: BackgroundJobView = {
   id: 'bg_2222bbbb',
   botId: 'bot-1',
   conversationId: '101',
-  kind: 'shell',
-  acpAgent: '',
-  acpSessionId: '',
   label: '远端构建',
   command: 'cargo build --release',
   envId: 'dev-vps',
@@ -103,28 +89,6 @@ const FINISHED_JOB: BackgroundJobView = {
   createdAt: NOW - 300_000,
   startedAt: NOW - 300_000,
   finishedAt: NOW - 240_000,
-};
-
-/** 外部智能体（ACP）后台任务：`command` 是 `acp:<agent> <prompt 首行>` 的展示摘要。 */
-const ACP_JOB: BackgroundJobView = {
-  id: 'bg_3333cccc',
-  botId: 'bot-1',
-  conversationId: '101',
-  kind: 'acp',
-  acpAgent: 'mcode',
-  acpSessionId: 'sess_9f8e7d6c',
-  label: 'mcode · 建模',
-  command: 'acp:mcode 把门板加厚到 3mm',
-  envId: 'local',
-  daemon: false,
-  status: 'running',
-  exitCode: null,
-  outputBytes: 2048,
-  tailPreview: '[acp] agent=mcode cwd=/mnt/www',
-  error: '',
-  createdAt: NOW - 65_000,
-  startedAt: NOW - 65_000,
-  finishedAt: null,
 };
 
 /** 取 SSR HTML 中带某个完整属性字面量（如 `data-bg-jobs-clock=""`）的节点文本。 */
@@ -145,22 +109,6 @@ test('formatBgJobElapsed 与 formatBgJobBytes 格式化', () => {
   assert.equal(formatBgJobBytes(512), '512 B');
   assert.equal(formatBgJobBytes(4096), '4.0 KB');
   assert.equal(formatBgJobBytes(2 * 1024 * 1024), '2.0 MB');
-});
-
-test('种类判定与主文案同源：shell 用 label，ACP 用「外部智能体 · <agent>」', () => {
-  assert.equal(bgJobKind(RUNNING_JOB), 'shell');
-  assert.equal(bgJobKind(ACP_JOB), 'acp');
-  assert.equal(bgJobAcpSessionId(RUNNING_JOB), '', 'shell 任务不暴露 sessionId');
-  assert.equal(bgJobAcpSessionId(ACP_JOB), 'sess_9f8e7d6c');
-
-  assert.equal(bgJobPrimaryLabel(RUNNING_JOB), '全量回归测试');
-  assert.equal(bgJobPrimaryLabel(ACP_JOB), '外部智能体 · mcode');
-  assert.equal(bgJobLogTitle(ACP_JOB), '外部智能体日志 · mcode');
-
-  // agent 缺失（例如后端只落了 kind）时不能渲染出「 · 」这类空拼配
-  const noAgent: BackgroundJobView = { ...ACP_JOB, acpAgent: '' };
-  assert.equal(bgJobPrimaryLabel(noAgent), '外部智能体');
-  assert.equal(bgJobLogTitle(noAgent), '外部智能体日志');
 });
 
 test('formatBgJobClock 当天只给时分，跨天带上日期', () => {
@@ -203,39 +151,6 @@ test('BackgroundJobsPanel：无运行中命令时不渲染 DOM；仅运行中时
   assert.equal(html.includes('远端构建'), false, '顶部栏只展示运行中命令');
 });
 
-test('BackgroundJobsPanel：外部智能体任务展示 ACP 徽标、agent 主文案与命令摘要', async () => {
-  const html = await renderUi(
-    h(BackgroundJobsPanel, {
-      jobs: [ACP_JOB],
-      nowMs: NOW,
-      defaultExpanded: true,
-      onStopJob: async () => {},
-      onOpenLogs: () => {},
-    }),
-  );
-
-  assert.ok(html.includes('data-bg-job-acp-badge'), 'ACP 行必须有类型徽标');
-  assert.ok(html.includes('外部智能体 · mcode'), '主文案用「外部智能体 · agent」');
-  assert.ok(html.includes('acp:mcode 把门板加厚到 3mm'), '次行展示 command 摘要');
-  assert.equal(html.includes('mcode · 建模'), false, '主文案不再露出底层 label');
-  assert.ok(html.includes('data-bg-jobs-quick-stop'), '停止按钮与 shell 任务复用');
-  assert.ok(html.includes('终止后台任务：外部智能体 · mcode'), '停止按钮 aria 用主文案');
-});
-
-test('BackgroundJobsPanel：shell 任务不出现 ACP 徽标', async () => {
-  const html = await renderUi(
-    h(BackgroundJobsPanel, {
-      jobs: [RUNNING_JOB],
-      nowMs: NOW,
-      defaultExpanded: true,
-      onStopJob: async () => {},
-    }),
-  );
-  assert.ok(html.includes('全量回归测试'));
-  assert.equal(html.includes('data-bg-job-acp-badge'), false);
-  assert.equal(html.includes('外部智能体'), false);
-});
-
 test('BackgroundJobsPanel 展开态：展示输出尾部与操作按钮', async () => {
   const html = await renderUi(
     h(BackgroundJobsPanel, {
@@ -267,7 +182,7 @@ test('BackgroundJobsSection：工作台同时展示运行中与近期已结束�
     }),
   );
 
-  assert.ok(html.includes('后台任务'), '命令与外部智能体任务共用同一个「后台任务」区块标题');
+  assert.ok(html.includes('后台任务'));
   assert.ok(html.includes('1 运行中'));
   assert.ok(html.includes('全量回归测试'));
   assert.ok(html.includes('远端构建'));
@@ -286,23 +201,6 @@ test('BackgroundJobsSection：工作台同时展示运行中与近期已结束�
     `结束 ${formatBgJobClock(FINISHED_JOB.finishedAt!, NOW)}`,
     '已结束记录必须用 finishedAt，标签为「结束」',
   );
-});
-
-test('BackgroundJobsSection：命令与外部智能体任务混排时各自区分类型', async () => {
-  const html = await renderUi(
-    h(BackgroundJobsSection, {
-      jobs: [RUNNING_JOB, ACP_JOB],
-      nowMs: NOW,
-      onStopJob: async () => {},
-      onOpenLogs: () => {},
-    }),
-  );
-
-  assert.ok(html.includes('data-bg-job-acp-badge'), 'ACP 行带类型徽标');
-  assert.ok(html.includes('外部智能体 · mcode'));
-  assert.ok(html.includes('acp:mcode 把门板加厚到 3mm'));
-  assert.ok(html.includes('全量回归测试'), 'shell 行照旧展示任务标签');
-  assert.ok(html.includes('2 运行中'));
 });
 
 test('BackgroundJobsSection：已结束记录跨本地午夜后补上日期（订阅 timestamp 刻度）', async () => {
@@ -504,43 +402,6 @@ test('mergeLiveState 与 handleLive 在 live 缺少 backgroundJobs 时保留当�
   );
   assert.equal(store.get().threads.live?.backgroundJobs, undefined);
   setLiveState(null);
-});
-
-test('BackgroundJobLogModal：ACP 任务标题写明外部智能体，并给出可复制的 sessionId', async () => {
-  const html = await renderUi(
-    h(BackgroundJobLogModal, {
-      open: true,
-      onOpenChange: () => {},
-      conversationId: '101',
-      job: ACP_JOB,
-      onStopJob: async () => {},
-    }),
-  );
-
-  assert.ok(html.includes('外部智能体日志 · mcode'), 'ACP 标题');
-  assert.equal(html.includes('mcode · 建模'), false, '标题不再显示底层 label');
-  assert.ok(html.includes('acp:mcode 把门板加厚到 3mm'), '副标题保留 command 摘要');
-  assert.ok(html.includes('data-bg-job-session-row'), 'ACP 有 sessionId 行');
-  assert.ok(html.includes('会话 ID'));
-  assert.ok(html.includes('sess_9f8e7d6c'));
-  assert.ok(html.includes('data-bg-job-copy-session'), '有复制按钮');
-  assert.ok(html.includes('复制会话 ID'), '复制按钮有 aria-label');
-  assert.ok(html.includes('终止'), '停止按钮与 shell 任务复用');
-});
-
-test('BackgroundJobLogModal：sessionId 尚未回填时不渲染空复制控件', async () => {
-  const html = await renderUi(
-    h(BackgroundJobLogModal, {
-      open: true,
-      onOpenChange: () => {},
-      conversationId: '101',
-      job: { ...ACP_JOB, acpSessionId: '' },
-      onStopJob: async () => {},
-    }),
-  );
-  assert.ok(html.includes('外部智能体日志 · mcode'));
-  assert.equal(html.includes('data-bg-job-session-row'), false);
-  assert.equal(html.includes('data-bg-job-copy-session'), false);
 });
 
 test('BackgroundJobLogModal 在 ChatArea 顶部接线与 BackgroundJobsSection 中按项目惯例懒加载', async () => {

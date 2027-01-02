@@ -1,7 +1,7 @@
 export const zhHantWorkspacePanels = {
   'ws.bg.stopFailed': "終止背景任務失敗",
   'ws.bg.title': "背景任務",
-  'ws.bg.subtitle': "長耗時命令與外部智能體任務由平台託管 · 結束後自動通知",
+  'ws.bg.subtitle': "長耗時命令由平台託管 · 結束後自動通知",
   'ws.bg.runningCount': "{count} 個執行中",
   'ws.bg.recentCount': "最近 {count} 筆紀錄",
   'ws.bg.runningBadge': "{count} 執行中",

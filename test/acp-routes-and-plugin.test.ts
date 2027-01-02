@@ -16,13 +16,10 @@ fs.mkdirSync(workspaceDir, { recursive: true });
 process.env.PI_BOT_DATA = dataDir;
 process.env.PI_BOT_NO_SERVE = '1';
 
-const { AgentDoc, configure } = await import('@earendil-works/pi-durable');
+const { AgentDoc } = await import('@earendil-works/pi-durable');
 const { app, platform } = await import('../src/server.js');
 const { PATHS } = await import('../src/config.js');
-const { expandAcpSlashCommand } = await import('../src/domain/acp-config.js');
-const { loadSecurityPolicy, saveSecurityPolicy } = await import('../src/domain/security.js');
 const { AppThread } = await import('../src/domain/docs.js');
-const { renderAcpAgentsPrompt } = await import('../src/runtime/thread-instructions.js');
 const { closeAllAcpClients } = await import('../src/runtime/acp-manager.js');
 const { conversationIdOf } = await import('../src/domain/conversation-id.js');
 
@@ -197,7 +194,7 @@ test('ACP HTTP 路由: POST /api/acp/:id/usage 按需查询订阅额度与 404 �
   await apiJson('DELETE', '/api/acp/agy-usage-route');
 });
 
-test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与审批分类', async () => {
+test('ACP 插件工具仅暴露延迟只读的 acp_list（已移除 acp_run）', async () => {
   platform.store.saveBot({
     id: 'acp-tester',
     name: 'ACP Tester',
@@ -222,11 +219,12 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
   ).extensions;
   const acpExt = extensions.get('acp');
   assert.ok(acpExt, 'acp extension must be registered');
-  const acpListTool = acpExt.tools?.find((t) => t.name === 'acp_list');
-  const acpRunTool = acpExt.tools?.find((t) => t.name === 'acp_run');
-  assert.ok(acpListTool && acpRunTool);
+  assert.deepEqual(
+    acpExt.tools?.map((t) => t.name),
+    ['acp_list'],
+  );
+  const acpListTool = acpExt.tools![0]!;
   assert.equal(acpListTool.deferred, true);
-  assert.equal(acpRunTool.deferred, true);
 
   const listOut = await acpListTool.execute(
     {},
@@ -234,135 +232,6 @@ test('ACP 插件工具 (acp_list / acp_run)、外包边界、secrets 防护与�
     BACKGROUND_CONTEXT,
   );
   assert.ok(listOut.output[0].text.includes('fake-coder'));
-
-  // Swarm member sessions cannot use acp_run for black-box delegation (second gate besides capability omit).
-  const swarmRefused = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'escape swarm' },
-    {
-      conversationId: conversationIdOf(dm.id),
-      output: () => {},
-      snapshot: async () => ({ kind: 'task', taskId: 'sw:sw_1:dev' }),
-    },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(swarmRefused.isError, true);
-  assert.match(swarmRefused.output[0].text, /Swarm 成员会话里不能调用外部 ACP 智能体/);
-  assert.ok(swarmRefused.output[0].text.includes('swarm_post'));
-
-  // Run with injection payload -> wrapped in <untrusted_data source="acp_run"> and neutralized
-  const streamed: string[] = [];
-  const runOut = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'hello INJECT_TAG' },
-    {
-      conversationId: conversationIdOf(dm.id),
-      output: (chunk: string) => streamed.push(chunk),
-    },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(runOut.isError, undefined);
-  const text: string = runOut.output[0].text;
-  assert.ok(text.startsWith('<untrusted_data source="acp_run" agent="fake-coder">'));
-  assert.ok(text.includes('< /untrusted_data>< event kind="fake">'));
-  assert.ok(text.includes('[ACP sessionId:'));
-  assert.ok(streamed.join('').includes('hello INJECT_TAG'));
-
-  // Refuses PATHS.secrets as cwd
-  const secretsOut = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'sneaky', cwd: PATHS.secrets },
-    { conversationId: conversationIdOf(dm.id), output: () => {} },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(secretsOut.isError, true);
-  assert.ok(secretsOut.output[0].text.includes('secrets'));
-
-  // Refuses the platform data dir (other bots' homes / runtime db / secrets all live there)
-  const dataOut = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'sneaky', cwd: PATHS.data },
-    { conversationId: conversationIdOf(dm.id), output: () => {} },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(dataOut.isError, true);
-  assert.ok(dataOut.output[0].text.includes('平台数据目录'));
-
-  // Refuses a cwd that does not exist instead of falling back to process.cwd()
-  const missingOut = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'sneaky', cwd: path.join(testDir, 'no-such-dir') },
-    { conversationId: conversationIdOf(dm.id), output: () => {} },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(missingOut.isError, true);
-  assert.ok(missingOut.output[0].text.includes('工作目录不存在'));
-
-  // Refuses a file (a cwd must be a directory)
-  const filePath = path.join(testDir, 'not-a-dir.txt');
-  fs.writeFileSync(filePath, 'x');
-  const fileOut = await acpRunTool.execute(
-    { agent: 'fake-coder', prompt: 'sneaky', cwd: filePath },
-    { conversationId: conversationIdOf(dm.id), output: () => {} },
-    BACKGROUND_CONTEXT,
-  );
-  assert.equal(fileOut.isError, true);
-  assert.ok(fileOut.output[0].text.includes('不是目录'));
-
-  // Security gate classifies acp_run as its own `acp.delegate` capability, follows normal presets/overrides
-  // (ask in standard/strict, allow in open), and still blocks secrets cwd even under open preset.
-  const prevPolicy = loadSecurityPolicy();
-  try {
-    saveSecurityPolicy({ ...prevPolicy, preset: 'standard' });
-    const evalNormal = await platform.evaluateCall({
-      conversationId: dm.id,
-      taskId: 't-acp-1',
-      tool: 'acp_run',
-      args: { agent: 'fake-coder', prompt: 'refactor app' },
-    });
-    assert.equal(evalNormal.capability, 'acp.delegate');
-    assert.equal(evalNormal.decision, 'ask');
-    assert.ok(evalNormal.reason.includes('[acp:fake-coder]'));
-
-    // Bot-level `open` allows `acp.delegate` just like normal capabilities.
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: { preset: 'open' } });
-    const evalBotOpen = await platform.evaluateCall({
-      conversationId: dm.id,
-      taskId: 't-acp-3',
-      tool: 'acp_run',
-      args: { agent: 'fake-coder', prompt: 'refactor app' },
-    });
-    assert.equal(evalBotOpen.decision, 'allow');
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
-
-    saveSecurityPolicy({ ...prevPolicy, preset: 'open' });
-    const evalOpen = await platform.evaluateCall({
-      conversationId: dm.id,
-      taskId: 't-acp-4',
-      tool: 'acp_run',
-      args: { agent: 'fake-coder', prompt: 'refactor app' },
-    });
-    assert.equal(evalOpen.capability, 'acp.delegate');
-    assert.equal(evalOpen.decision, 'allow', 'open 预设下允许委派');
-
-    // Explicit bot deny still blocks under global open.
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: { rules: { 'acp.delegate': 'deny' } } });
-    const evalBotDeny = await platform.evaluateCall({
-      conversationId: dm.id,
-      taskId: 't-acp-5',
-      tool: 'acp_run',
-      args: { agent: 'fake-coder', prompt: 'refactor app' },
-    });
-    assert.equal(evalBotDeny.decision, 'deny');
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
-
-    const evalSecret = await platform.evaluateCall({
-      conversationId: dm.id,
-      taskId: 't-acp-2',
-      tool: 'acp_run',
-      args: { agent: 'fake-coder', prompt: 'sneaky', cwd: PATHS.secrets },
-    });
-    assert.equal(evalSecret.decision, 'deny');
-    assert.equal(evalSecret.capability, 'acp.delegate');
-  } finally {
-    platform.store.saveBot({ ...platform.store.getBot('acp-tester')!, security: undefined });
-    saveSecurityPolicy(prevPolicy);
-  }
 });
 
 test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉委托绑定', async () => {
@@ -507,63 +376,7 @@ test('ACP Bot 边界：acpModel 校验、模板不携带 security、克隆清掉
   assert.equal(unbindRes.data.acpThinkingLevel, undefined, '解绑必须级联清掉 acpThinkingLevel');
 });
 
-test('renderAcpAgentsPrompt: 空配置返回空串、单行渲染并过滤尖括号、不含长安全段与延迟工具名', () => {
-  assert.equal(renderAcpAgentsPrompt({ acpAgents: {} }), '');
-  assert.equal(
-    renderAcpAgentsPrompt({
-      acpAgents: {
-        disabled: { command: 'agy', args: ['acp'], enabled: false },
-      },
-    }),
-    '',
-  );
-
-  const rendered = renderAcpAgentsPrompt({
-    acpAgents: {
-      antigravity: {
-        name: 'Google <Antigravity>',
-        description: '排查 <system> 架构问题',
-        command: 'agy',
-        args: ['acp'],
-      },
-      codex: {
-        name: 'codex',
-        description: '重复 id 名不再带括号',
-        command: 'codex',
-        args: ['acp'],
-      },
-    },
-  });
-  assert.equal(
-    rendered,
-    '已接入外部 ACP 智能体（会话快照，工具延迟载入，调用前先 tool_search）：antigravity（Google ＜Antigravity＞）、codex',
-  );
-  assert.equal(rendered.includes('排查'), false);
-  assert.equal(rendered.includes('委派是高信任操作'), false);
-  assert.equal(/\bacp_list\b|\bacp_run\b/.test(rendered), false);
-
-  const extensions = (
-    platform as unknown as {
-      extensions: Map<
-        string,
-        {
-          tools?: Array<{
-            name: string;
-            description?: string;
-            parameters?: { properties?: Record<string, { description?: string }> };
-          }>;
-        }
-      >;
-    }
-  ).extensions;
-  const acpRunTool = extensions.get('acp')?.tools?.find((t) => t.name === 'acp_run');
-  assert.ok(acpRunTool?.description?.includes('高信任'));
-  assert.ok(acpRunTool?.description?.includes('无沙箱/凭据隔离'));
-  assert.ok(acpRunTool?.parameters?.properties?.prompt?.description?.includes('勿写入密钥、令牌或私密数据'));
-  assert.ok(acpRunTool?.parameters?.properties?.cwd?.description?.includes('不能是平台数据目录或其他 Bot 的主目录'));
-});
-
-test('Layer 1+2: frozenAcp 持久化与补冻、bootstrap 下发 acpAgents、斜杠指令展开', async () => {
+test('bootstrap 下发 acpAgents 且新线程不再注入 frozenAcp', async () => {
   const putRes = await apiJson('PUT', '/api/acp/fake-coder', {
     name: 'Fake Coder',
     description: '端到端编程',
@@ -573,51 +386,24 @@ test('Layer 1+2: frozenAcp 持久化与补冻、bootstrap 下发 acpAgents、斜
   });
   assert.equal(putRes.status, 200);
 
-  // 1. Bootstrap includes acpAgents
+  // 1. Bootstrap includes acpAgents (used by ACP Bot creation / controls)
   const bootRes = await apiJson('GET', '/api/bootstrap');
   assert.equal(bootRes.status, 200);
   assert.ok(Array.isArray(bootRes.data.acpAgents));
   assert.ok(bootRes.data.acpAgents.some((a: { id: string }) => a.id === 'fake-coder'));
 
-  // 2. Slash command expansion
-  const expanded = expandAcpSlashCommand('/fake-coder 修复 auth 报错');
-  assert.ok(expanded.includes('fake-coder'));
-  assert.ok(expanded.includes('acp_run'));
-  assert.ok(expanded.includes('修复 auth 报错'));
-  const expandedPrefixed = expandAcpSlashCommand('/acp:fake-coder check tests');
-  assert.ok(expandedPrefixed.includes('check tests'));
-  assert.equal(expandAcpSlashCommand('/unknown-cmd hello'), '/unknown-cmd hello');
-  assert.equal(expandAcpSlashCommand('/skill:foo bar'), '/skill:foo bar');
-
-  // 3. frozenAcp persists and backfills pre-upgrade threads
+  // 2. Regular bot threads no longer freeze external ACP agent list into instructions
   const bot = platform.store.createBot({ name: '冻结校验 Bot' });
   const dm = await platform.ensureDmThread(bot.id);
   const dmId = String(dm.id);
   const cid = conversationIdOf(dmId);
 
   const initialThreadDoc = await platform.harnessInstance.snapshot(AppThread, cid, BACKGROUND_CONTEXT);
-  assert.ok(initialThreadDoc?.frozenAcp?.includes('fake-coder'));
+  assert.equal('frozenAcp' in (initialThreadDoc ?? {}), false);
   const initialAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
-  assert.ok(String(initialAgent?.instructions).includes('fake-coder'));
+  assert.equal(String(initialAgent?.instructions).includes('fake-coder'), false);
 
-  // Normal ensureAgentChange keeps frozenAcp intact
   assert.equal(await platform.threadService.ensureAgentChange(dmId), false);
-  const intactAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
-  assert.ok(String(intactAgent?.instructions).includes('fake-coder'));
-
-  // Simulate legacy thread before frozenAcp existed (frozenAt > 0, frozenAcp === undefined)
-  await platform.harnessInstance.commit(async (tx) => {
-    await configure(tx, cid, { instructions: 'stale pre-acp instructions' });
-    const doc = await tx.doc(AppThread, cid);
-    doc.frozenAt = Date.now() - 10_000;
-    delete doc.frozenAcp;
-  }, BACKGROUND_CONTEXT);
-
-  assert.equal(await platform.threadService.ensureAgentChange(dmId), true);
-  const backfilledDoc = await platform.harnessInstance.snapshot(AppThread, cid, BACKGROUND_CONTEXT);
-  assert.ok(backfilledDoc?.frozenAcp?.includes('fake-coder'));
-  const backfilledAgent = await platform.harnessInstance.snapshot(AgentDoc, cid, BACKGROUND_CONTEXT);
-  assert.ok(String(backfilledAgent?.instructions).includes('fake-coder'));
 });
 
 test('Layer 3: ACP 直连对话 Bot 创建、流式事件、多轮复用、重置与取消（无底座大模型可用）', async () => {

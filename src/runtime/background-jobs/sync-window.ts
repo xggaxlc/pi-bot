@@ -21,13 +21,11 @@ export interface SyncWindowHost {
 }
 
 /**
- * The `waitSec` window (`bash` / `remote_bash` / `acp_run`): wait up to `waitMs` for the job to settle.
+ * The `waitSec` window (`bash` / `remote_bash`): wait up to `waitMs` for the job to settle.
  *
  * - Settled inside the window → `completed_sync`, carrying the log tail as the tool output.
  * - Caller aborted → the job is stopped silently (nobody is left to report to) and the call reports `aborted`.
  * - Still running → the job keeps going as a background job and is woken on exit; the call reports `backgrounded`.
- *
- * Shared by the shell and delegated-agent paths so `waitSec` never means two different things.
  */
 export async function awaitSyncWindow(
   host: SyncWindowHost,

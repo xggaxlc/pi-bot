@@ -10,7 +10,7 @@
 
 | 槽位 | 一句话 | 仓库里现成的例子 |
 | --- | --- | --- |
-| `tools` | 一个可调用的动作。`deferred: true` 的工具不进当轮工具表，只能先 `tool_search` 载入 | `src/plugins/todo.ts`（三个工具；同一个扩展还挂了一个钩子）；延迟工具如 `src/plugins/acp.ts` 的 `acp_run` |
+| `tools` | 一个可调用的动作。`deferred: true` 的工具不进当轮工具表，只能先 `tool_search` 载入 | `src/plugins/todo.ts`（三个工具；同一个扩展还挂了一个钩子）；延迟工具如 `src/plugins/acp.ts` 的 `acp_list` |
 | `sections` | 每轮请求都渲染进系统提示词的一段，可以按会话读快照动态生成；`undefined` 表示这轮不出现 | `src/plugins/identity.ts` 的 `section('soul')`、`section('workspace-rules')`；`src/plugins/memory.ts` 的 `section('memory-guide')`；`src/plugins/skills.ts` 的 `section('skills')` |
 | `hooks` | 挂到某个已有 task 的生命周期上，不改它的实现就插入判断：可以拦、可以让这次调用停在原地等、可以改写结果 | `src/plugins/security.ts` 的 `hook(ToolTask, { beforeTool })`（审批闸门）；`src/plugins/memory.ts` 的 `hook(CompactionTask, { beforeCompact })` |
 | `wraps` | 就地包一层已有工具或已有提示词段（`wrapTool` / `wrapSection`），只在选中它的会话里生效 | **仓库目前 0 处使用**，见 §2 ③ |

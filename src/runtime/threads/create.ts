@@ -42,7 +42,6 @@ export async function applyThread(
   doc.frozenPeers = facts.peers;
   doc.frozenRemote = facts.remote;
   doc.frozenMcp = facts.mcp ?? '';
-  doc.frozenAcp = facts.acp ?? '';
   doc.frozenExtensions = facts.extensions ?? '';
   doc.frozenAt = Date.now();
   if (init.model) {

@@ -641,15 +641,6 @@ export function createApprovals(deps: ApprovalsDeps) {
         return { capability: 'shell', reason: `${tag}执行命令：${command.slice(0, 160)}` };
       }
 
-      if (tool === 'acp_run') {
-        const agent = typeof args.agent === 'string' ? args.agent : 'unknown';
-        const prompt = typeof args.prompt === 'string' ? args.prompt : '';
-        return {
-          capability: 'acp.delegate',
-          reason: `[acp:${agent}] 委派外部智能体（以当前用户身份运行，不经过平台沙箱）：${prompt.slice(0, 120)}`,
-        };
-      }
-
       if (NETWORK_TOOLS.has(tool) || tool === 'platform_mcp_call' || tool.startsWith('mcp_') || tool.startsWith('pi.codemode.models.')) {
         const modelTarget =
           typeof args.model === 'string'

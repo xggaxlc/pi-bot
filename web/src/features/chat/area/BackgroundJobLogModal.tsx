@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, Copy, Loader2, RefreshCw, Square } from 'lucide-react';
+import { Check, Copy, Loader2, RefreshCw, Square, Terminal } from 'lucide-react';
 import { fetchThreadBackgroundJobLogs } from '../../../lib/api';
 import { cn } from '../../../lib/utils';
 import type { BackgroundJobView } from '../../../types';
 import { DialogShell } from '../../../ui/DialogShell';
-import { bgJobAcpSessionId, bgJobIsAcp, bgJobKind, bgJobLogTitle, bgJobStatusMeta, BgJobKindIcon, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
+import { bgJobStatusMeta, formatBgJobBytes, formatBgJobElapsed } from './BackgroundJobsPanel';
 import { ToolInputSection, copyFeedbackState, useCopyFeedback } from '../ToolInvocationPanel';
 import { useI18n } from '../../../lib/i18n';
 
@@ -39,7 +39,6 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const { t } = useI18n();
   const { copiedKey, failedKey, copyText } = useCopyFeedback();
   const commandCopyState = copyFeedbackState(copiedKey, failedKey, 'command');
-  const sessionCopyState = copyFeedbackState(copiedKey, failedKey, 'session');
   const outputCopyState = copyFeedbackState(copiedKey, failedKey, 'output');
   const [nowMs, setNowMs] = useState(() => Date.now());
   const logBoxRef = useRef<HTMLPreElement | null>(null);
@@ -144,15 +143,8 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
   const envLabel = !effectiveJob || effectiveJob.envId === 'local' || !effectiveJob.envId
     ? t('chat.workspace.local')
     : `ssh:${effectiveJob.envId}`;
-  const jobIsAcp = effectiveJob ? bgJobIsAcp(effectiveJob) : false;
-  const jobKind = effectiveJob ? bgJobKind(effectiveJob) : 'shell';
-  const acpSessionId = effectiveJob ? bgJobAcpSessionId(effectiveJob) : '';
   /** 显示与复制用同一份文本：content 未到时退回 tailPreview，避免「看得到却复制不了」。 */
   const logText = content || effectiveJob?.tailPreview || '';
-
-  const handleCopySession = () => {
-    copyText(acpSessionId, 'session');
-  };
 
   return (
     <DialogShell
@@ -163,14 +155,8 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       title={
         effectiveJob ? (
           <div className="flex flex-wrap items-center gap-2">
-            <BgJobKindIcon
-              kind={jobKind}
-              className={cn(
-                'w-4 h-4 shrink-0',
-                jobIsAcp ? 'text-violet-600 dark:text-violet-400' : 'text-[var(--text-secondary)]',
-              )}
-            />
-            <span className="truncate">{bgJobLogTitle(effectiveJob)}</span>
+            <Terminal className="w-4 h-4 shrink-0 text-[var(--text-secondary)]" />
+            <span className="truncate">{effectiveJob.label}</span>
             {statusMeta ? (
               <span
                 className={cn(
@@ -213,46 +199,15 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
       subheader={
         effectiveJob ? (
           <div className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] pb-2 flex flex-col">
-            {jobIsAcp ? (
-              // ACP 的 command 是「acp:<agent> <prompt 首行>」摘要，不是 shell 命令，别套 `$` 提示符。
-              <div data-bg-job-command="" className="px-5 py-2 space-y-1.5">
-                <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)] select-none">
-                  <span className="font-medium text-[var(--text-secondary)]">{t('chat.toolPanel.callInput')}</span>
-                  <button
-                    type="button"
-                    onClick={() => copyText(effectiveJob.command, 'command')}
-                    title={commandCopyState === 'failed' ? t('common.copyFailedHint') : undefined}
-                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-[var(--radius-xs)] text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
-                  >
-                    {commandCopyState === 'copied' ? (
-                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
-                    ) : commandCopyState === 'failed' ? null : (
-                      <Copy className="w-3 h-3" />
-                    )}
-                    <span>
-                      {commandCopyState === 'copied'
-                        ? t('chat.copy.copied')
-                        : commandCopyState === 'failed'
-                          ? t('common.copyFailed')
-                          : t('chat.toolPanel.copyCmd')}
-                    </span>
-                  </button>
-                </div>
-                <pre className="m-0 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 font-mono text-[11px] leading-[1.55] text-[var(--text-primary)] whitespace-pre-wrap [overflow-wrap:anywhere] select-text detail-scrollbar max-h-36 overflow-auto">
-                  {effectiveJob.command}
-                </pre>
-              </div>
-            ) : (
-              <div data-bg-job-command="" className="px-2 pt-0.5">
-                <ToolInputSection
-                  toolName="bash"
-                  toolArgs={{ command: effectiveJob.command }}
-                  onCopyInput={(val) => copyText(val, 'command')}
-                  copied={commandCopyState === 'copied'}
-                  failed={commandCopyState === 'failed'}
-                />
-              </div>
-            )}
+            <div data-bg-job-command="" className="px-2 pt-0.5">
+              <ToolInputSection
+                toolName="bash"
+                toolArgs={{ command: effectiveJob.command }}
+                onCopyInput={(val) => copyText(val, 'command')}
+                copied={commandCopyState === 'copied'}
+                failed={commandCopyState === 'failed'}
+              />
+            </div>
             <div className="flex flex-wrap items-center gap-1 px-5">
               <label className="mr-auto inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
                 <input
@@ -284,42 +239,6 @@ export const BackgroundJobLogModal: React.FC<BackgroundJobLogModalProps> = ({
                 </button>
               ) : null}
             </div>
-            {jobIsAcp && acpSessionId ? (
-              <div
-                data-bg-job-session-row=""
-                className="mx-5 mt-1 flex items-center gap-1.5 min-w-0 border-t border-[var(--border-subtle)] pt-1.5"
-              >
-                <span className="text-[11px] text-[var(--text-muted)] shrink-0">{t('chat.bg.sessionIdLabel')}</span>
-                <code
-                  data-bg-job-session-id=""
-                  className="text-[11px] font-mono text-[var(--text-secondary)] truncate min-w-0 flex-1"
-                  title={acpSessionId}
-                >
-                  {acpSessionId}
-                </code>
-                <button
-                  type="button"
-                  onClick={handleCopySession}
-                  data-bg-job-copy-session=""
-                  aria-label={t('chat.bg.copySessionAria')}
-                  title={sessionCopyState === 'failed' ? t('common.copyFailedHint') : t('chat.bg.copySessionAria')}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-xs)] text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-                >
-                  {sessionCopyState === 'copied' ? (
-                    <Check className="w-3 h-3 text-emerald-600" />
-                  ) : sessionCopyState === 'failed' ? null : (
-                    <Copy className="w-3 h-3" />
-                  )}
-                  <span>
-                    {sessionCopyState === 'copied'
-                      ? t('chat.copy.copied')
-                      : sessionCopyState === 'failed'
-                        ? t('common.copyFailed')
-                        : t('chat.bg.copySession')}
-                  </span>
-                </button>
-              </div>
-            ) : null}
           </div>
         ) : undefined
       }

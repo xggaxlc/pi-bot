@@ -1,5 +1,4 @@
 export {
-  renderAcpAgentsPrompt,
   renderMcpServersPrompt,
   renderRemoteEnvironmentsPrompt,
   type PromptFacts,

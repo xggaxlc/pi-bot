@@ -100,10 +100,10 @@ test('analyzeToolCallRisk flags sensitive credential targets and SSRF metadata U
   );
 });
 
-test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-depth (including skill.promote & acp.delegate)', async () => {
+test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-depth (including skill.promote)', async () => {
   const basePresetsSnapshot = JSON.stringify(SECURITY_PRESETS);
 
-  // 1. Open preset never elevates (including skill.promote and acp.delegate).
+  // 1. Open preset never elevates (including skill.promote).
   const openClassifier = new RiskClassifier();
   const openRes = await openClassifier.classify({
     botId: 'b1',
@@ -115,7 +115,7 @@ test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-d
   });
   assert.equal(openRes.decision.decision, 'allow');
 
-  // 2. skill.promote and acp.delegate participate in normal autoMode evaluation under standard preset.
+  // 2. skill.promote participates in normal autoMode evaluation under standard preset.
   const seenCaps: string[] = [];
   const normalClassifier = new RiskClassifier({
     autoClassifier: async (ctx) => {
@@ -123,22 +123,17 @@ test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-d
       return { verdict: 'allow', reason: 'safe normal capability' };
     },
   });
-  for (const [tool, cap, args] of [
-    ['skill_promote', 'skill.promote', { name: 'my-skill' }],
-    ['acp_run', 'acp.delegate', { agent: 'codex', prompt: 'run tests' }],
-  ] as const) {
-    const res = await normalClassifier.classify({
-      botId: 'b1',
-      preset: 'standard',
-      autoMode: true,
-      tool,
-      args,
-      base: { decision: 'ask', capability: cap, reason: 'policy ask' },
-    });
-    assert.equal(res.decision.decision, 'allow');
-    assert.equal(res.source, 'auto-classifier');
-  }
-  assert.deepEqual(seenCaps, ['skill.promote', 'acp.delegate']);
+  const res = await normalClassifier.classify({
+    botId: 'b1',
+    preset: 'standard',
+    autoMode: true,
+    tool: 'skill_promote',
+    args: { name: 'my-skill' },
+    base: { decision: 'ask', capability: 'skill.promote', reason: 'policy ask' },
+  });
+  assert.equal(res.decision.decision, 'allow');
+  assert.equal(res.source, 'auto-classifier');
+  assert.deepEqual(seenCaps, ['skill.promote']);
 
   // Explicit deny is still respected without invoking autoClassifier.
   let calledOnDeny = false;
@@ -152,9 +147,9 @@ test('RiskClassifier enforces presets, rule elevation, and autoMode defense-in-d
     botId: 'b1',
     preset: 'standard',
     autoMode: true,
-    tool: 'acp_run',
-    args: { agent: 'codex', prompt: 'run' },
-    base: { decision: 'deny', capability: 'acp.delegate', reason: 'explicit deny' },
+    tool: 'skill_promote',
+    args: { name: 'my-skill' },
+    base: { decision: 'deny', capability: 'skill.promote', reason: 'explicit deny' },
   });
   assert.equal(denyRes.decision.decision, 'deny');
   assert.equal(calledOnDeny, false);

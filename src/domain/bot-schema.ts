@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import { pinnedAcpModelName, type AcpModelPin } from '../contracts/acp-model-identity.js';
+import { sanitizeSecurityOverride } from './security.js';
 import type { BotConfig, BotShape } from './types.js';
 
 export interface BotNormalizeContext {
@@ -102,7 +103,8 @@ const BOT_FIELD_SPECS = {
   },
   security: {
     // Bot-level security override (preset / rules), layered over global security policy.
-    read: ({ raw }) => raw.security,
+    read: ({ raw }) => sanitizeSecurityOverride(raw.security),
+    prepareWrite: (bot) => sanitizeSecurityOverride(bot.security),
   },
   overrides: {
     read: ({ raw }) => raw.overrides,

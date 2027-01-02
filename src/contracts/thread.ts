@@ -68,9 +68,9 @@ export interface MessageReply {
   preview: string;
 }
 
-/** 结构化的用户斜杠指令元信息（技能调用 `/skill:<name>` 或外部 ACP `/acp:<id>` / `/<id>`）。 */
+/** 结构化的用户斜杠指令元信息（技能调用 `/skill:<name>`）。 */
 export interface UserSlashCommand {
-  kind: 'skill' | 'acp';
+  kind: 'skill';
   name: string;
   label?: string;
   raw: string;
@@ -629,13 +629,12 @@ export function entryMaxSeq(entry: Pick<ThreadEntry, 'seq' | 'processSummary'>):
 }
 
 const EXPLICIT_SKILL_SLASH_RE = /^(\/skill:([^\s/\\]+))(?:\s+([\s\S]*))?$/i;
-const EXPLICIT_ACP_SLASH_RE = /^(\/acp:([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/i;
 
 /** 校验并规范化存储层传入的 `UserSlashCommand`。 */
 export function normalizeStoredUserSlashCommand(raw: unknown): UserSlashCommand | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const obj = raw as { kind?: unknown; name?: unknown; label?: unknown; raw?: unknown };
-  if (obj.kind !== 'skill' && obj.kind !== 'acp') return undefined;
+  if (obj.kind !== 'skill') return undefined;
   if (typeof obj.name !== 'string' || !obj.name.trim()) return undefined;
   if (typeof obj.raw !== 'string' || !obj.raw.startsWith('/') || /\s/.test(obj.raw)) return undefined;
   const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined;
@@ -663,7 +662,7 @@ export function stripStoredUserSlashCommand(
 }
 
 /**
- * 解析显式带命名空间的斜杠指令（`/skill:<name>` 或 `/acp:<id>`），与普通文本（如 `/etc/hosts`、未知裸 `/foo`）隔离。
+ * 解析显式带命名空间的斜杠指令（`/skill:<name>`），与普通文本（如 `/etc/hosts`、未知裸 `/foo`）隔离。
  */
 export function parseExplicitUserSlashCommand(
   text: string,
@@ -677,17 +676,6 @@ export function parseExplicitUserSlashCommand(
     return {
       command: { kind: 'skill', name, raw },
       body: (skillMatch[3] ?? '').trim(),
-    };
-  }
-  const acpMatch = EXPLICIT_ACP_SLASH_RE.exec(trimmed);
-  if (acpMatch) {
-    const raw = acpMatch[1]!;
-    const name = acpMatch[2]!;
-    const body = (acpMatch[3] ?? '').trim();
-    if (!name || !body) return null;
-    return {
-      command: { kind: 'acp', name, raw },
-      body,
     };
   }
   return null;

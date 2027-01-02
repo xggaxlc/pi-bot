@@ -86,7 +86,7 @@ test('effectiveRules derives correct rules for each preset and respects bot over
   assert.equal(res3.rules['fs.write.outside'], 'allow');
   assert.equal(res3.rules['fs.read.outside'], 'allow');
   assert.equal(res3.rules['network'], 'allow');
-  // All capabilities in open mode are allow (including `skill.promote` and `acp.delegate`).
+  // All capabilities in open mode are allow (including `skill.promote`).
   for (const cap of Object.keys(res3.rules)) {
     assert.equal(res3.rules[cap as keyof typeof res3.rules], 'allow');
   }
@@ -295,75 +295,18 @@ test('global open allows unconfigured bots while per-bot security can tighten un
   saveSecurityPolicy({ preset: 'standard', backgroundApproval: 'auto_allow' });
 });
 
-test('acp_run 按普通能力 acp.delegate 走安全策略：strict/standard 为 ask，open/覆盖 allow/始终允许放行，deny 与 secrets cwd 拒绝', async () => {
-  const bot = platform.store.createBot({ name: 'AcpDelegateBot' });
+test('open 预设放行 skill.promote，遗留 acp.delegate 规则被忽略且在 normalizeBotSecurityPatch 中剥离', async () => {
+  const { effectiveRules, hasTightenedSecurityRules, normalizeBotSecurityPatch } = await import(
+    '../src/domain/security.js'
+  );
+  const bot = platform.store.createBot({ name: 'LegacyCapBot' });
   const conversation = await platform.ensureDmThread(bot.id);
   const conversationId = conversation.id;
 
   const prevPolicy = loadSecurityPolicy();
   const originalBot = platform.store.getBot(bot.id)!;
   try {
-    saveSecurityPolicy({ preset: 'strict' });
-    const strict = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-strict',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(strict.capability, 'acp.delegate');
-    assert.equal(strict.decision, 'ask');
-
-    saveSecurityPolicy({ preset: 'standard' });
-    const standard = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-standard',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(standard.capability, 'acp.delegate');
-    assert.equal(standard.decision, 'ask');
-    assert.ok(standard.reason.includes('[acp:antigravity]'));
-
-    // Bot 级 open 预设生效
-    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { preset: 'open' } });
-    const botOpen = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-bot-open',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(botOpen.decision, 'allow');
-
-    // Bot 级显式 allow 规则在 standard 下生效
-    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'allow' } } });
-    const botAllow = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-bot-allow',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(botAllow.decision, 'allow');
-    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
-
-    // 全局 open 预设直接放行（evaluateCall 与 deferApproval）
     saveSecurityPolicy({ preset: 'open' });
-    const open = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-open',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(open.capability, 'acp.delegate');
-    assert.equal(open.decision, 'allow');
-    const openDefer = await platform.approvals.deferApproval({
-      conversationId,
-      taskId: 't-acp-delegate-open-defer',
-      tool: 'acp_run',
-      capability: 'acp.delegate',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-      reason: 'open defer check',
-    });
-    assert.equal(openDefer.status, 'approved');
     const openPromoteDefer = await platform.approvals.deferApproval({
       conversationId,
       taskId: 't-skill-promote-open-defer',
@@ -374,61 +317,62 @@ test('acp_run 按普通能力 acp.delegate 走安全策略：strict/standard 为
     });
     assert.equal(openPromoteDefer.status, 'approved');
 
-    // 显式 deny 在全局 open 下仍拒绝
-    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: { rules: { 'acp.delegate': 'deny' } } });
-    const explicitDeny = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-deny',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '重构这个仓库' },
-    });
-    assert.equal(explicitDeny.decision, 'deny');
-    assert.equal(explicitDeny.capability, 'acp.delegate');
-    platform.store.saveBot({ ...platform.store.getBot(bot.id)!, security: undefined });
+    // Legacy bot.yaml containing removed `acp.delegate` rule must not pollute effectiveRules
+    // or falsely trigger hasTightenedSecurityRules under `open`.
+    const legacyOverride = {
+      preset: 'open' as const,
+      rules: { 'acp.delegate': 'ask' } as Record<string, any>,
+    };
+    const resolved = effectiveRules({ preset: 'standard' }, legacyOverride);
+    assert.equal('acp.delegate' in resolved.rules, false);
+    assert.equal(hasTightenedSecurityRules(resolved.rules), false);
 
-    // cwd 指向隔离凭据目录：open 下仍直接拒绝，不弹卡
-    const secretsCwd = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-secrets',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '看看密钥', cwd: PATHS.secrets },
+    // normalizeBotSecurityPatch strips unknown legacy rules carried over from existing config,
+    // while still rejecting unknown rules supplied explicitly in a new patch.
+    assert.deepEqual(normalizeBotSecurityPatch({ preset: 'readonly' }, legacyOverride), {
+      ok: true,
+      value: { preset: 'readonly' },
     });
-    assert.equal(secretsCwd.decision, 'deny');
-    assert.equal(secretsCwd.capability, 'acp.delegate');
+    assert.equal(
+      normalizeBotSecurityPatch({ rules: { 'acp.delegate': 'allow' } } as any).ok,
+      false,
+    );
 
-    // 「始终允许」对 acp.delegate 会持久化进 bot.yaml，下次不再弹审批
-    saveSecurityPolicy({ preset: 'standard' });
-    const deferred = await platform.approvals.deferApproval({
-      conversationId,
-      taskId: 't-acp-delegate-always',
-      tool: 'acp_run',
-      capability: 'acp.delegate',
-      args: { agent: 'antigravity', prompt: '首次审批' },
-      reason: 'first delegate',
+    // End-to-end bot.yaml read/PATCH round-trip: legacy `acp.delegate` is stripped on load
+    // so Bot Editor saves (echoing `detail.security`) do not fail with 400.
+    const botYamlPath = path.join(PATHS.bots, bot.id, 'bot.yaml');
+    const baseYaml = fs.readFileSync(botYamlPath, 'utf8');
+    fs.writeFileSync(
+      botYamlPath,
+      `${baseYaml.trimEnd()}\nsecurity:\n  preset: open\n  rules:\n    acp.delegate: allow\n    skill.promote: deny\n`,
+    );
+    platform.store.invalidateBotCache(bot.id);
+    const getRes = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`);
+    assert.equal(getRes.status, 200);
+    const detail = (await getRes.json()) as { security?: { preset?: string; rules?: Record<string, string> } };
+    assert.deepEqual(detail.security, { preset: 'open', rules: { 'skill.promote': 'deny' } });
+
+    const roundTripRes = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'LegacyCapBotRenamed', security: detail.security }),
     });
-    assert.equal(deferred.status, 'deferred');
-    const outcome = await platform.approvals.decideApprovalWithStatus(deferred.approval!.id, 'always');
-    assert.equal(outcome.status, 200);
-    assert.equal(outcome.approval?.remember, true);
-    assert.equal(platform.store.getBot(bot.id)!.security?.rules?.['acp.delegate'], 'allow');
-    const afterAlways = await platform.evaluateCall({
-      conversationId,
-      taskId: 't-acp-delegate-after-always',
-      tool: 'acp_run',
-      args: { agent: 'antigravity', prompt: '第二次调用' },
-    });
-    assert.equal(afterAlways.decision, 'allow');
-    const afterAlwaysDefer = await platform.approvals.deferApproval({
-      conversationId,
-      taskId: 't-acp-delegate-after-always-defer',
-      tool: 'acp_run',
-      capability: 'acp.delegate',
-      args: { agent: 'antigravity', prompt: '第二次调用' },
-      reason: 'second delegate',
-    });
-    assert.equal(afterAlwaysDefer.status, 'approved');
+    assert.equal(roundTripRes.status, 200);
+    const roundTripBody = (await roundTripRes.json()) as {
+      name: string;
+      security?: { preset?: string; rules?: Record<string, string> };
+    };
+    assert.equal(roundTripBody.name, 'LegacyCapBotRenamed');
+    assert.deepEqual(roundTripBody.security, { preset: 'open', rules: { 'skill.promote': 'deny' } });
+
+    // A bot.yaml whose only security entry is removed `acp.delegate` reads back as undefined.
+    fs.writeFileSync(
+      botYamlPath,
+      `${baseYaml.trimEnd()}\nsecurity:\n  rules:\n    acp.delegate: allow\n`,
+    );
+    platform.store.invalidateBotCache(bot.id);
+    assert.equal(platform.store.getBot(bot.id)?.security, undefined);
   } finally {
-    platform.approvals.alwaysAllow.delete(`${bot.id}:acp.delegate`);
     platform.store.saveBot({ ...originalBot });
     saveSecurityPolicy(prevPolicy);
   }
@@ -462,19 +406,19 @@ test('readonly preset is monotonically stricter than strict/standard/open and en
   const { normalizeBotSecurityPatch } = await import('../src/domain/security.js');
   const setReadonly = normalizeBotSecurityPatch(
     { preset: 'readonly' },
-    { preset: 'standard', rules: { 'acp.delegate': 'allow' } },
+    { preset: 'standard', rules: { 'skill.promote': 'allow' } },
   );
   assert.deepEqual(setReadonly, {
     ok: true,
-    value: { preset: 'readonly', rules: { 'acp.delegate': 'allow' } },
+    value: { preset: 'readonly', rules: { 'skill.promote': 'allow' } },
   });
   const clearPreset = normalizeBotSecurityPatch(
     { preset: null },
-    { preset: 'readonly', rules: { 'acp.delegate': 'allow' } },
+    { preset: 'readonly', rules: { 'skill.promote': 'allow' } },
   );
   assert.deepEqual(clearPreset, {
     ok: true,
-    value: { rules: { 'acp.delegate': 'allow' } },
+    value: { rules: { 'skill.promote': 'allow' } },
   });
   const clearAll = normalizeBotSecurityPatch({ preset: null }, { preset: 'readonly' });
   assert.deepEqual(clearAll, { ok: true, value: undefined });
@@ -535,7 +479,7 @@ test('readonly preset is monotonically stricter than strict/standard/open and en
     const patchRes1 = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ security: { preset: 'readonly', rules: { 'acp.delegate': 'allow' } } }),
+      body: JSON.stringify({ security: { preset: 'readonly', rules: { 'skill.promote': 'allow' } } }),
     });
     assert.equal(patchRes1.status, 200);
     const patchRes2 = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
@@ -546,7 +490,7 @@ test('readonly preset is monotonically stricter than strict/standard/open and en
     assert.equal(patchRes2.status, 200);
     const patchBody2 = (await patchRes2.json()) as { security?: { preset?: string; rules?: Record<string, string> } };
     assert.equal(patchBody2.security?.preset, undefined);
-    assert.deepEqual(patchBody2.security?.rules, { 'acp.delegate': 'allow' });
+    assert.deepEqual(patchBody2.security?.rules, { 'skill.promote': 'allow' });
 
     const { hasTightenedSecurityRules } = await import('../src/domain/security.js');
     assert.equal(hasTightenedSecurityRules(SECURITY_PRESETS.open), false);

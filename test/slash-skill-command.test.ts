@@ -663,43 +663,43 @@ test('contracts/thread 斜杠指令解析与剥离：支持显式命令并拒绝
     command: { kind: 'skill', name: 'secret-skill', raw: '/skill:secret-skill' },
     body: '',
   });
-  assert.deepEqual(parseExplicitUserSlashCommand('/acp:claude-code 修复报错'), {
-    command: { kind: 'acp', name: 'claude-code', raw: '/acp:claude-code' },
-    body: '修复报错',
-  });
-
-  // 负对照：不完整前缀、路径穿越、普通目录或裸命令不误认
+  // 负对照：不完整前缀、路径穿越、普通目录、已移除的 /acp: 前缀或裸命令不误认
   assert.equal(parseExplicitUserSlashCommand('/skill:'), null);
   assert.equal(parseExplicitUserSlashCommand('/skill:../etc/passwd'), null);
   assert.equal(parseExplicitUserSlashCommand('/etc/hosts 看看'), null);
   assert.equal(parseExplicitUserSlashCommand('/foo bar'), null);
   assert.equal(parseExplicitUserSlashCommand('/acp:claude-code'), null);
+  assert.equal(parseExplicitUserSlashCommand('/acp:claude-code 修复报错'), null);
 
   const normalized = normalizeStoredUserSlashCommand({
-    kind: 'acp',
-    name: 'claude-code',
-    label: 'Claude Code',
-    raw: '/claude-code',
+    kind: 'skill',
+    name: 'code-review',
+    label: 'Code Review',
+    raw: '/skill:code-review',
   });
   assert.deepEqual(normalized, {
-    kind: 'acp',
-    name: 'claude-code',
-    label: 'Claude Code',
-    raw: '/claude-code',
+    kind: 'skill',
+    name: 'code-review',
+    label: 'Code Review',
+    raw: '/skill:code-review',
   });
+  assert.equal(
+    normalizeStoredUserSlashCommand({ kind: 'acp', name: 'claude-code', label: 'Claude Code', raw: '/claude-code' }),
+    undefined,
+  );
   assert.equal(normalizeStoredUserSlashCommand({ kind: 'other', name: 'x', raw: '/x' }), undefined);
   assert.equal(normalizeStoredUserSlashCommand({ kind: 'skill', name: 'x', raw: 'skill:x' }), undefined);
 
   assert.deepEqual(
-    stripStoredUserSlashCommand('/claude-code 修一下 test', normalized!),
+    stripStoredUserSlashCommand('/skill:code-review 修一下 test', normalized!),
     { command: normalized!, body: '修一下 test' },
   );
   // 编辑后已移除指令或黏连其他前缀字符时拒绝剥离
   assert.equal(stripStoredUserSlashCommand('普通消息', normalized!), null);
-  assert.equal(stripStoredUserSlashCommand('/claude-coder 修一下', normalized!), null);
+  assert.equal(stripStoredUserSlashCommand('/skill:code-reviewer 修一下', normalized!), null);
 });
 
-test('toThreadEntry：剥离斜杠指令并投影 slashCommand（覆盖新格式、历史技能/裸 ACP 展开、未知指令与直连会话）', () => {
+test('toThreadEntry：剥离斜杠指令并投影 slashCommand（覆盖新格式、历史技能展开、未知/已移除指令与直连会话）', () => {
   const makeRecord = (over: { id: string; kind?: string; data?: Record<string, unknown>; model?: unknown[] }) =>
     ({
       id: over.id,
@@ -775,7 +775,7 @@ test('toThreadEntry：剥离斜杠指令并投影 slashCommand（覆盖新格式
   assert.equal(unknownLegacy?.text, '/skill:not-exists foo');
   assert.equal(unknownLegacy?.slashCommand, undefined);
 
-  // 4. 历史裸 /<acpAgentId> 展开（无 data.slashCommand，model 中带委派头）
+  // 4. 已移除的历史裸 /<acpAgentId> 展开：不再识别为斜杠指令，保持纯文本
   const legacyBareAcp = platform.toThreadEntry(
     makeRecord({
       id: '104',
@@ -793,13 +793,8 @@ test('toThreadEntry：剥离斜杠指令并投影 slashCommand（覆盖新格式
       ],
     }),
   );
-  assert.equal(legacyBareAcp?.text, '检查测试');
-  assert.deepEqual(legacyBareAcp?.slashCommand, {
-    kind: 'acp',
-    name: 'claude-code',
-    label: 'Claude Code',
-    raw: '/claude-code',
-  });
+  assert.equal(legacyBareAcp?.text, '/claude-code 检查测试');
+  assert.equal(legacyBareAcp?.slashCommand, undefined);
 
   // 5. ACP 直连纯文本 entry（无 model）：显式 /skill: 仍剥离
   const acpDirect = platform.toThreadEntry(
@@ -904,24 +899,24 @@ test('MessageBubbleRow / QueuedMessageRow：将 slashCommand 渲染为结构化�
       h(QueuedMessageRow, {
         item: {
           id: 'q1',
-          text: '/claude-code 修复报错',
+          text: '/skill:code-review 修复报错',
           mode: 'followUp',
           origin: 'user',
           slashCommand: {
-            kind: 'acp',
-            name: 'claude-code',
-            label: 'Claude Code',
-            raw: '/claude-code',
+            kind: 'skill',
+            name: 'code-review',
+            label: 'Code Review',
+            raw: '/skill:code-review',
           },
         },
         allBots: [bot],
       }),
     ),
   );
-  assert.ok(queueHtml.includes('data-queued-slash-command="acp"'));
-  assert.ok(queueHtml.includes('>Claude Code<'));
+  assert.ok(queueHtml.includes('data-queued-slash-command="skill"'));
+  assert.ok(queueHtml.includes('>Code Review<'));
   assert.ok(queueHtml.includes('>修复报错<'));
-  assert.equal(queueHtml.includes('/claude-code'), false);
+  assert.equal(queueHtml.includes('/skill:code-review'), false);
 });
 
 test('extractSlashQuery / applySlashInsert / composeSlashSubmit：支持在已有正文前补输斜杠并保留正文', () => {

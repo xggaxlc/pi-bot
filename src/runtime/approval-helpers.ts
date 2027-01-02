@@ -353,18 +353,15 @@ export function protectedSecretsRefusal(
   const covered =
     FS_READ_TOOLS.has(tool) ||
     FS_WRITE_TOOLS.has(tool) ||
-    tool === 'send_file' ||
-    (tool === 'acp_run' && typeof args.cwd === 'string' && args.cwd.trim() !== '');
+    tool === 'send_file';
   if (covered) {
-    const rawPath = tool === 'acp_run' ? String(args.cwd) : typeof args.path === 'string' ? args.path : '.';
+    const rawPath = typeof args.path === 'string' ? args.path : '.';
     if (isProtectedSecretsTarget(root, rawPath)) {
       const capability: Capability = FS_WRITE_TOOLS.has(tool)
         ? 'fs.write.outside'
         : tool === 'send_file'
           ? 'bot.message'
-          : tool === 'acp_run'
-            ? 'acp.delegate'
-            : 'fs.read.outside';
+          : 'fs.read.outside';
       return { capability, refused: '策略禁止访问隔离凭据存储目录（secrets）。' };
     }
   }

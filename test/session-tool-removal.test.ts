@@ -109,14 +109,14 @@ test('hideOnly 与移除名单来自 omit 减去 hideOnly；所有会话 omit �
   assert.deepEqual(
     [...(cap.SWARM_MEMBER_CAPABILITY_VIEW.omit ?? [])].sort(),
     [...EXPECTED_REMOVE.sw].sort(),
-    'sw omit 28 项内容原样不变',
+    'sw omit 27 项（已移除 acp_run）',
   );
   assert.equal(cap.SWARM_MEMBER_CAPABILITY_VIEW.hideOnly, undefined, 'sw 无 hideOnly');
   assert.deepEqual(
     [...(cap.SWARM_COORDINATOR_CAPABILITY_VIEW.omit ?? [])].sort(),
     [...SWARM_COORDINATOR_BLOCKED_TOOLS].sort(),
   );
-  assert.equal(cap.SWARM_COORDINATOR_CAPABILITY_VIEW.omit?.size, 27, 'swc omit 27 项不变');
+  assert.equal(cap.SWARM_COORDINATOR_CAPABILITY_VIEW.omit?.size, 26, 'swc omit 26 项（已移除 acp_run）');
   assert.deepEqual(cap.DM_SESSION_CAPABILITY_VIEW.omit, undefined, 'DM 无 omit');
 
   for (const kind of ALL_KINDS) {

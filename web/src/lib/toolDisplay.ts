@@ -182,13 +182,6 @@ export function getToolInputSummary(
     return singleLineClip(lines[0]!, 64);
   }
 
-  if (toolName === 'acp_run' && typeof toolArgs.agent === 'string' && typeof toolArgs.prompt === 'string') {
-    const agent = singleLineClip(toolArgs.agent, 24);
-    const model = typeof toolArgs.model === 'string' && toolArgs.model.trim() ? ` (${singleLineClip(toolArgs.model, 24)})` : '';
-    const prompt = singleLineClip(toolArgs.prompt, 56);
-    if (agent && prompt) return `${agent}${model} · ${prompt}`;
-  }
-
   if (typeof toolArgs.continueId === 'string' && toolArgs.continueId.trim()) {
     const ref = singleLineClip(toolArgs.continueId, 16);
     const detail =

@@ -100,7 +100,7 @@ test('ComposerSecurityPicker reflects inherited global preset, YOLO warning tone
   saved.length = 0;
   await mountPicker(
     {
-      activeBot: { ...BASE_BOT, security: { preset: 'open', rules: { 'acp.delegate': 'allow' } } },
+      activeBot: { ...BASE_BOT, security: { preset: 'open', rules: { 'skill.promote': 'allow' } } },
       globalPreset: 'standard',
       onSaveSecurity: async (botId: string, preset: string | null) => {
         saved.push({ botId, preset });
