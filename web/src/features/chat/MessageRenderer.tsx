@@ -15,6 +15,7 @@ import { patchEntryThinking } from '../../app/appStore';
 import { useCopyFeedback } from './ToolInvocationPanel';
 import { copyText as writeClipboard } from '../../lib/clipboard';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
+import { DIALOG_HOST_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { t as translate, useI18n } from '../../lib/i18n';
 import { createBotMentionRemarkPlugin } from './botMentions';
 import { botsContentKey } from './entry/rowModel';
@@ -193,6 +194,7 @@ function MessageRendererImpl({
 
   const [thinkOpen, setThinkOpen] = useState(false);
   const [thinkZoomOpen, setThinkZoomOpen] = useState(false);
+  const thinkZoomPresence = usePresence(thinkZoomOpen, DIALOG_HOST_EXIT_MS);
   const [thinkingLoading, setThinkingLoading] = useState(false);
   const [thinkingError, setThinkingError] = useState<string | null>(null);
   const [fetchedThinking, setFetchedThinking] = useState<string | null>(null);
@@ -363,9 +365,9 @@ function MessageRendererImpl({
               </div>
             </div>
           )}
-          {thinkZoomOpen && (
+          {thinkZoomPresence.present && (
             <ProcessStepDetailDialog
-              open={thinkZoomOpen}
+              open={thinkZoomPresence.visible}
               onOpenChange={setThinkZoomOpen}
               items={[
                 {

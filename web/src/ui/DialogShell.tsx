@@ -2,7 +2,8 @@ import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
-import { usePresence } from '../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../lib/usePresence';
+import { useSheetSwipeDismiss } from '../lib/useSheetSwipeDismiss';
 import { cn } from '../lib/utils';
 
 export interface DialogShellProps {
@@ -20,6 +21,8 @@ export interface DialogShellProps {
   footerClassName?: string;
   hideCloseButton?: boolean;
   ariaLabel?: string;
+  /** Explicitly opt into mobile bottom-sheet presentation (auto-inferred when `contentClassName` includes `max-sm:animate-sheet-bottom`). */
+  mobileSheet?: boolean;
 }
 
 export const DialogShell: React.FC<DialogShellProps> = ({
@@ -37,30 +40,41 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   footerClassName,
   hideCloseButton = false,
   ariaLabel,
+  mobileSheet,
 }) => {
   const { t } = useI18n();
-  const { present, visible } = usePresence(open, 150);
-  if (!present) return null;
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const hasMobileSheet = mobileSheet ?? Boolean(contentClassName?.includes('max-sm:animate-sheet-bottom'));
+  const swipe = useSheetSwipeDismiss({
+    enabled: hasMobileSheet && visible,
+    onDismiss: () => onOpenChange(false),
+  });
 
-  const hasMobileSheet = Boolean(contentClassName?.includes('max-sm:animate-sheet-bottom'));
+  if (!present) return null;
 
   return (
     <Dialog.Root open={visible} onOpenChange={onOpenChange}>
       <Dialog.Portal forceMount>
         <Dialog.Overlay
+          ref={swipe.overlayRef}
           forceMount
           className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
+          ref={swipe.sheetRef}
           forceMount
           aria-label={title === undefined ? ariaLabel : undefined}
+          data-mobile-sheet={hasMobileSheet ? 'true' : undefined}
+          onTouchStart={hasMobileSheet ? swipe.handleTouchStart : undefined}
+          onTouchEnd={hasMobileSheet ? swipe.handleTouchEnd : undefined}
+          onTouchCancel={hasMobileSheet ? swipe.handleTouchCancel : undefined}
           {...(description === undefined ? { 'aria-describedby': undefined } : {})}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2',
             'flex max-h-[88dvh] flex-col rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[var(--shadow-lg)] outline-none',
             'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
             hasMobileSheet &&
-              'max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
+              'max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:border-b-0 max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
             // 移动端底部 sheet 没有 footer 时，由内容区自己让出底部安全区（有 footer 时由调用方的 footerClassName 处理）。
             hasMobileSheet &&
               footer === undefined &&
@@ -69,10 +83,21 @@ export const DialogShell: React.FC<DialogShellProps> = ({
             contentClassName,
           )}
         >
+          {hasMobileSheet && (
+            <div
+              data-sheet-handle=""
+              aria-hidden="true"
+              className="sm:hidden flex justify-center pt-2 pb-1 flex-shrink-0 touch-none"
+            >
+              <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+            </div>
+          )}
           {(title !== undefined || !hideCloseButton) && (
             <div
+              data-sheet-handle={hasMobileSheet ? '' : undefined}
               className={cn(
                 'flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-4 flex-shrink-0',
+                hasMobileSheet && 'max-sm:pt-2.5',
                 headerClassName,
               )}
             >

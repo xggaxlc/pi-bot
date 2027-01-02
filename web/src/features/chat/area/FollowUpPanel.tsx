@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlarmClock, ChevronDown, Clock, Loader2, X } from 'lucide-react';
 import { cn } from '../../../lib/utils';
+import { SmoothCollapse } from '../../../ui/SmoothCollapse';
 import type { FollowUpView } from '../../../types';
 import { getIntlLocale, t as translate, useI18n } from '../../../lib/i18n';
 
@@ -210,7 +211,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
         </div>
       ) : null}
 
-      {expanded ? (
+      <SmoothCollapse open={expanded}>
         <ul
           data-followup-list=""
           className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-1.5 max-h-48 overflow-y-auto pr-0.5"
@@ -255,7 +256,7 @@ export const FollowUpPanel: React.FC<FollowUpPanelProps> = ({
             );
           })}
         </ul>
-      ) : null}
+      </SmoothCollapse>
     </div>
   );
 };

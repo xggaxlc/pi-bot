@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, Pencil, Plus, X } from 'lucide-react';
 import type { ProviderSummary } from '../../types';
 import { useI18n, resolveLocalizedText } from '../../lib/i18n';
-import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence, usePresenceValue } from '../../lib/usePresence';
 import { isPresetProvider } from './presetProviders';
 import { CustomEndpointSection } from './provider/CustomEndpointSection';
 import { ModelListEditor } from './provider/ModelListEditor';
@@ -28,8 +28,8 @@ export const EditProviderModal: React.FC<EditProviderModalProps> = ({
   onSaved,
 }) => {
   const { t } = useI18n();
-  const { present, visible } = usePresence(open, 150);
-  const retainedProvider = usePresenceValue(open ? (provider ?? null) : null, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const retainedProvider = usePresenceValue(open ? (provider ?? null) : null, DIALOG_EXIT_MS);
   const activeProvider = open ? provider : retainedProvider.value;
   const form = useProviderForm({ open, onOpenChange, provider: activeProvider, onSaved });
   const { isCreate } = form;

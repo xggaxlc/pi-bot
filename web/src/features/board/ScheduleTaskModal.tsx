@@ -269,6 +269,7 @@ export const ScheduleTaskModal: React.FC<ScheduleTaskModalProps> = ({
     <DialogShell
       open={open}
       onOpenChange={onOpenChange}
+      mobileSheet
       maxWidthClassName="max-w-lg"
       title={
         <div className="flex items-center gap-2.5 min-w-0">

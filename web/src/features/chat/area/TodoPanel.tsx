@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Circle, ListTodo, Loader2, Trash2, X } from 'lucide-react';
 import { cn } from '../../../lib/utils';
+import { SmoothCollapse } from '../../../ui/SmoothCollapse';
 import type { TodoMutationAction } from '../../../lib/api';
 import type { TodoItemStatus, TodoItemView } from '../../../types';
 import { useI18n } from '../../../lib/i18n';
@@ -175,7 +176,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
         </div>
       ) : null}
 
-      {expanded ? (
+      <SmoothCollapse open={expanded}>
         <div
           data-todo-list=""
           className="mt-2 pt-2 border-t border-[var(--border-subtle)] max-h-56 overflow-y-auto space-y-1.5 px-0.5"
@@ -274,7 +275,7 @@ export const TodoPanel: React.FC<TodoPanelProps> = ({
             </div>
           ) : null}
         </div>
-      ) : null}
+      </SmoothCollapse>
     </div>
   );
 };

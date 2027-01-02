@@ -1,7 +1,7 @@
 import React from 'react';
 import { Bot, Sparkles } from 'lucide-react';
 import type { SkillEntry } from '../../../types';
-import { usePresenceValue } from '../../../lib/usePresence';
+import { POPOVER_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import {
   skillSourceLabel,
   type SlashActionSpec,
@@ -61,7 +61,7 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
     : null;
   const { t } = useI18n();
   const isTouch = isTouchDevice();
-  const { present, visible, value } = usePresenceValue(snapshot, 120);
+  const { present, visible, value } = usePresenceValue(snapshot, POPOVER_EXIT_MS);
 
   if (!present || !value) return null;
 

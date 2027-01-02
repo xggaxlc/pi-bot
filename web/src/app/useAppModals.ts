@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { getBotThreadId } from '../lib/api';
-import { usePresence, usePresenceValue } from '../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresence, usePresenceValue } from '../lib/usePresence';
 import type { BotConfig } from '../types';
 import { setSettingsTab } from './appStore';
 
@@ -15,17 +15,17 @@ export function useAppModals(params: {
   const { activeBotId, activeConversationId, conversationId } = params;
 
   const [editingBotState, setEditingBot] = useState<BotConfig | null>(null);
-  const editingBotPresence = usePresenceValue(editingBotState, 160);
+  const editingBotPresence = usePresenceValue(editingBotState, DIALOG_HOST_EXIT_MS);
   const [memoryModalTargetState, setMemoryModalTarget] = useState<{ bot: BotConfig; conversationId: string } | null>(null);
-  const memoryModalPresence = usePresenceValue(memoryModalTargetState, 160);
+  const memoryModalPresence = usePresenceValue(memoryModalTargetState, DIALOG_HOST_EXIT_MS);
   const [memoryRefreshSeq, setMemoryRefreshSeq] = useState(0);
   const [createBotRequested, setCreateBotOpen] = useState(false);
-  const createBotPresence = usePresence(createBotRequested, 160);
+  const createBotPresence = usePresence(createBotRequested, DIALOG_HOST_EXIT_MS);
   const [createBotTemplateId, setCreateBotTemplateId] = useState<string | null>(null);
   const [createGroupRequested, setCreateGroupOpen] = useState(false);
-  const createGroupPresence = usePresence(createGroupRequested, 160);
+  const createGroupPresence = usePresence(createGroupRequested, DIALOG_HOST_EXIT_MS);
   const [cloningBotState, setCloningBot] = useState<BotConfig | null>(null);
-  const cloningBotPresence = usePresenceValue(cloningBotState, 160);
+  const cloningBotPresence = usePresenceValue(cloningBotState, DIALOG_HOST_EXIT_MS);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [newTopicSeq, setNewTopicSeq] = useState(0);
   const [stopAllSeq, setStopAllSeq] = useState(0);

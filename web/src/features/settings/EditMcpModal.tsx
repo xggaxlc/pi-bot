@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { upsertMcpServer } from '../../lib/api';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type {
   McpOAuthClientRegistration,
   McpOAuthConfig,
@@ -291,7 +291,7 @@ export const EditMcpModal: React.FC<EditMcpModalProps> = ({
     }
   };
 
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
 
   const showPlaintextWarning = hasPlaintextSecretWarning({
     type,

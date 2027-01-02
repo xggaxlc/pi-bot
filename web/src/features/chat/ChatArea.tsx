@@ -12,7 +12,7 @@ import { totalUnread } from '../../lib/unread';
 import { useSlice } from '../../store/useStore';
 import { InspectorSkeleton } from '../../ui/InspectorSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
-import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { SHEET_HOST_EXIT_MS, usePresence, usePresenceValue } from '../../lib/usePresence';
 import { ChatActionsProvider } from './area/ChatActionsContext';
 import { useChatScrollFollow } from './area/useChatScrollFollow';
 import { useLoadEarlierMessages } from './area/useLoadEarlierMessages';
@@ -110,7 +110,7 @@ export const ChatArea: React.FC<ChatAreaProps> = ({
     openSchedulesInspector,
   } = useInspectorPanel(focusSchedulesSeq);
 
-  const rightPanelPresence = usePresence(rightPanelOpenRaw, 170);
+  const rightPanelPresence = usePresence(rightPanelOpenRaw, SHEET_HOST_EXIT_MS);
   const rightPanelOpen = rightPanelPresence.present;
 
   const currentHandoffTask = useSlice((state) => state.ui.work);

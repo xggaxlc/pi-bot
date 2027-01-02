@@ -23,6 +23,7 @@ import {
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
 import { subscribeElapsedMinuteTick } from '../../lib/liveClock';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { getServerNow, subscribeSwarmIdleTick } from './swarmIdleClock';
 import { SwarmMessageBadge } from './SwarmMessageBadge';
 import {
@@ -105,6 +106,7 @@ export const SwarmProgressTab: React.FC<{
   const viewingMember: SwarmMemberView | undefined = viewingMemberName
     ? swarm.members.find((m) => m.name === viewingMemberName)
     : undefined;
+  const viewingMemberPresence = usePresenceValue(viewingMember ?? null, DIALOG_HOST_EXIT_MS);
 
   const groupStatusLabel = (status: string): string => {
     switch (status) {
@@ -674,9 +676,10 @@ export const SwarmProgressTab: React.FC<{
       {/* 5. Collapsible Run Details (default collapsed; alerts stay outside when near limit / expired) */}
       <SwarmRunDetails swarm={swarm} messages={messages} nowTick={nowTick} />
 
-      {viewingMember && (
+      {viewingMemberPresence.present && viewingMemberPresence.value && (
         <SwarmMemberTranscriptDialog
-          member={viewingMember}
+          open={viewingMemberPresence.visible}
+          member={viewingMemberPresence.value}
           onClose={() => setViewingMemberName(null)}
         />
       )}

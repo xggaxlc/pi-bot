@@ -180,10 +180,14 @@ test('chat-motion.css 三档契约与 usePresence 退场卸载时长严格对齐
   assert.ok(cssRules.includes("[class*='animate-sheet-']") && cssRules.includes("[class*='animate-dialog-']"), 'off 档仍需覆盖带 variant 前缀的弹窗/抽屉类');
   assert.ok(css.includes('prefers-reduced-motion: reduce'));
 
-  // 退场时长必须严格小于对应 usePresence 窗口：DialogShell 150ms / Sheet 170ms / CollapsibleContent 200ms
-  assert.match(css, /\.animate-dialog-out\s*\{[^}]*animation-duration:\s*120ms/);
-  assert.match(css, /\.animate-sheet-bottom-out\s*\{[^}]*animation-duration:\s*120ms/);
-  assert.match(css, /\.animate-sheet-right-out,[\s\S]*?\.animate-sheet-left-out\s*\{[^}]*animation-duration:\s*140ms/);
+  // 退场时长必须严格小于对应 usePresence 窗口：DialogShell 260ms / Sheet 260ms / 宿主层 280ms
+  assert.match(css, /--pb-dur-dialog-out:\s*180ms/);
+  assert.match(css, /--pb-dur-sheet-bottom-out:\s*240ms/);
+  assert.match(css, /--pb-dur-sheet-side-out:\s*240ms/);
+  assert.ok(css.includes("html:not([data-skin-motion='off']):not([data-skin-motion='calm'])"));
+  assert.ok(css.includes('--pb-anim-dialog-in: pb-fade-only'));
+  assert.ok(css.includes('--pb-anim-sheet-bottom-in: pb-fade-only'));
+  assert.ok(css.includes("html:not([data-skin-motion='off']) {"));
 
   const mainTs = readWebSource('main.tsx');
   assert.ok(mainTs.includes("import './styles/chat-motion.css'"), 'main.tsx 应在 index.css 之后加载 chat-motion.css');

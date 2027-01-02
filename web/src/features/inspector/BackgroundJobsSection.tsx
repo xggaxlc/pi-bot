@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, Loader2, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick, subscribeTimestampTick } from '../../lib/liveClock';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import type { BackgroundJobView } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
@@ -52,6 +53,10 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
   const effectiveStopJob = controlledStopJob ?? (conversationId ? stopJob : undefined);
   const effectiveOpenLogs =
     controlledOpenLogs ?? (conversationId ? (job: BackgroundJobView) => setOpenLogJobId(job.id) : undefined);
+  const logModalPresence = usePresenceValue(
+    !controlledOpenLogs && conversationId && openLogJobId && openLogJob ? openLogJob : null,
+    DIALOG_HOST_EXIT_MS,
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -271,16 +276,16 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
         </div>
       </InspectorSection>
 
-      {!controlledOpenLogs && conversationId && openLogJobId && openLogJob ? (
+      {logModalPresence.present && logModalPresence.value && conversationId ? (
         <ErrorBoundary title="dialogs.eb.bgLog">
-          <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} variant="sheet" />}>
             <BackgroundJobLogModal
-              open={Boolean(openLogJobId && openLogJob)}
+              open={logModalPresence.visible}
               onOpenChange={(open) => {
                 if (!open) setOpenLogJobId(null);
               }}
               conversationId={conversationId}
-              job={openLogJob}
+              job={logModalPresence.value}
               onStopJob={effectiveStopJob}
             />
           </Suspense>

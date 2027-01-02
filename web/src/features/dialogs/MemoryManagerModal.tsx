@@ -1,7 +1,8 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle } from 'lucide-react';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
+import { useSheetSwipeDismiss } from '../../lib/useSheetSwipeDismiss';
 import { cn } from '../../lib/utils';
 import type { BotConfig } from '../../types';
 import { useI18n } from '../../lib/i18n';
@@ -29,7 +30,11 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
   onChanged,
 }) => {
   const { t } = useI18n();
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const swipe = useSheetSwipeDismiss({
+    enabled: visible,
+    onDismiss: () => onOpenChange(false),
+  });
   const m = useMemoryManager({ open: visible, conversationId, onChanged });
 
   if (!present) return null;
@@ -39,19 +44,32 @@ export const MemoryManagerModal: React.FC<MemoryManagerModalProps> = ({
       <Dialog.Root open={visible} onOpenChange={onOpenChange}>
         <Dialog.Portal forceMount>
           <Dialog.Overlay
+            ref={swipe.overlayRef}
             forceMount
             className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 overscroll-contain data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
           />
           <Dialog.Content
+            ref={swipe.sheetRef}
             forceMount
+            data-mobile-sheet="true"
+            onTouchStart={swipe.handleTouchStart}
+            onTouchEnd={swipe.handleTouchEnd}
+            onTouchCancel={swipe.handleTouchCancel}
             className={cn(
               'fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[96vw] sm:w-[95vw] max-w-3xl h-[90dvh] sm:h-[84dvh]',
-              'max-sm:top-auto max-sm:bottom-0 max-sm:translate-y-0 max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)]',
+              'max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:border-b-0',
               'bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-lg border border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain focus:outline-none',
               'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
               'max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
             )}
           >
+            <div
+              data-sheet-handle=""
+              aria-hidden="true"
+              className="sm:hidden flex justify-center pt-2 pb-1 bg-[var(--bg-surface)] flex-shrink-0 touch-none"
+            >
+              <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+            </div>
             <MemoryModalHeader
               botName={activeBot.name}
               scope={m.scope}

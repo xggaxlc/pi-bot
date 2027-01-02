@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { getSshConfig, upsertEnvironment } from '../../lib/api';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type {
   RemoteEnvironment,
   RemoteEnvironmentInput,
@@ -77,7 +77,7 @@ export const EditEnvironmentModal: React.FC<EditEnvironmentModalProps> = ({
   const [error, setError] = useState<LocalizedText | null>(null);
   const [saving, setSaving] = useState(false);
 
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
 
   // 打开弹窗重置与加载逻辑
   useEffect(() => {

@@ -192,12 +192,14 @@ function buildSummaryContent(
 }
 
 export interface SwarmTranscriptMemberProps {
+  open?: boolean;
   member: SwarmMemberView;
   onClose: () => void;
   onJumpToBoardSeq?: (seq: number) => void;
 }
 
 export interface SwarmTranscriptCustomProps {
+  open?: boolean;
   member?: undefined;
   conversationId: string;
   title: string;
@@ -213,7 +215,7 @@ export interface SwarmTranscriptCustomProps {
 export type SwarmMemberTranscriptDialogProps = SwarmTranscriptMemberProps | SwarmTranscriptCustomProps;
 
 export const SwarmMemberTranscriptDialog: React.FC<SwarmMemberTranscriptDialogProps> = (props) => {
-  const { onClose, onJumpToBoardSeq } = props;
+  const { open = true, onClose, onJumpToBoardSeq } = props;
   const member = props.member;
   const isCoordinator = !member && props.variant === 'coordinator';
   const conversationId = member ? member.conversationId : props.conversationId;
@@ -408,7 +410,7 @@ export const SwarmMemberTranscriptDialog: React.FC<SwarmMemberTranscriptDialogPr
 
   return (
     <DialogShell
-      open
+      open={open}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}

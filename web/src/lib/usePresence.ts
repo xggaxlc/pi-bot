@@ -12,6 +12,18 @@ function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Centralized exit animation unmount windows (ms).
+ * Each value stays strictly above its paired CSS exit animation duration so
+ * closing animations always finish before React unmounts the DOM node.
+ */
+export const DIALOG_EXIT_MS = 260;
+export const DIALOG_HOST_EXIT_MS = 280;
+export const SHEET_EXIT_MS = 260;
+export const SHEET_HOST_EXIT_MS = 280;
+export const POPOVER_EXIT_MS = 140;
+export const COLLAPSE_EXIT_MS = 240;
+
+/**
  * Delays unmount for `exitMs` when `open` transitions from true to false so CSS
  * exit animations can finish, while staying SSR-safe (initial `open=false` mounts
  * nothing; initial `open=true` renders immediately).

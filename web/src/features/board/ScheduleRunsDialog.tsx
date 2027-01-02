@@ -29,7 +29,7 @@ import {
   type ScheduleRunsMobilePane,
 } from './lib/scheduleRunsView';
 import { cn } from '../../lib/utils';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
 import { Button } from '../../ui/Button';
 import { MessageRenderer } from '../chat/MessageRenderer';
@@ -119,6 +119,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
   const [mobilePane, setMobilePane] = useState<ScheduleRunsMobilePane>(
     () => initialMobilePane ?? resolveInitialMobilePane(initialRunId),
   );
+  const [mobileNavDir, setMobileNavDir] = useState<'none' | 'push' | 'pop'>('none');
   const [workerEntries, setWorkerEntries] = useState<ThreadEntry[]>([]);
   const [loadingEntries, setLoadingEntries] = useState(false);
   const [entriesError, setEntriesError] = useState('');
@@ -126,7 +127,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
   const loadedRunKeyRef = useRef<string | null>(null);
   const loadedScheduleKeyRef = useRef<string | null>(null);
   const entriesReqSeqRef = useRef(0);
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
 
   const scheduleId = schedule?.id ?? null;
   const timezone = schedule?.timezone;
@@ -165,6 +166,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
       setRuns([]);
       setSelectedRunId(initialRunId ?? null);
       setMobilePane(resolveInitialMobilePane(initialRunId));
+      setMobileNavDir('none');
       setWorkerEntries([]);
       setEntriesError('');
       loadedRunKeyRef.current = null;
@@ -238,6 +240,7 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
 
   const handleSelectRun = (runId: string) => {
     setSelectedRunId(runId);
+    setMobileNavDir('push');
     setMobilePane('detail');
   };
 
@@ -257,7 +260,8 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
         />
         <Dialog.Content
           forceMount
-          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[95vw] sm:max-w-4xl sm:h-[86dvh] sm:max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] sm:border sm:border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none focus:outline-none"
+          data-mobile-fullscreen="true"
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[95vw] sm:max-w-4xl sm:h-[86dvh] sm:max-h-[820px] bg-[var(--bg-elevated)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] sm:border sm:border-[var(--border-subtle)] z-50 flex flex-col overflow-hidden overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out data-[state=closed]:pointer-events-none focus:outline-none"
         >
           {/* Header */}
           <div className="flex items-center justify-between gap-2 sm:gap-3 px-3.5 sm:px-5 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] sm:pt-3.5 pb-3 sm:pb-3.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] flex-shrink-0">
@@ -328,7 +332,9 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               data-schedule-runs-list=""
               className={cn(
                 'w-full sm:w-64 sm:flex-none sm:border-r border-[var(--border-subtle)] overflow-y-auto overscroll-contain p-3 sm:p-2.5 pb-[calc(1rem_+_env(safe-area-inset-bottom,0px))] sm:pb-2.5 space-y-2 sm:space-y-1.5 bg-[var(--bg-surface)]',
-                mobilePane === 'list' ? 'flex-1 block' : 'hidden sm:block',
+                mobilePane === 'list'
+                  ? cn('flex-1 block', mobileNavDir === 'pop' && 'max-sm:animate-view-pop')
+                  : 'hidden sm:block',
               )}
             >
               {runsError && !loadingRuns ? (
@@ -412,7 +418,9 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
               data-schedule-runs-detail=""
               className={cn(
                 'flex-1 min-w-0 min-h-0 flex-col bg-[color-mix(in_srgb,var(--bg-canvas)_55%,transparent)]',
-                mobilePane === 'detail' ? 'flex' : 'hidden sm:flex',
+                mobilePane === 'detail'
+                  ? cn('flex', mobileNavDir === 'push' && 'max-sm:animate-view-push')
+                  : 'hidden sm:flex',
               )}
             >
               {/* Mobile-only navigation bar pinned above detail scroll area */}
@@ -423,7 +431,10 @@ export const ScheduleRunsDialog: React.FC<ScheduleRunsDialogProps> = ({
                 <button
                   type="button"
                   data-schedule-runs-back=""
-                  onClick={() => setMobilePane('list')}
+                  onClick={() => {
+                    setMobileNavDir('pop');
+                    setMobilePane('list');
+                  }}
                   className="inline-flex items-center gap-1 px-2 py-1 -ml-1 rounded-[var(--radius-md)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4 shrink-0" />

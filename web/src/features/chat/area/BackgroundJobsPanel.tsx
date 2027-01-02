@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, FileText, Loader2, Sparkles, Square, Terminal } from 'lucide-react';
 import { subscribeElapsedMinuteTick } from '../../../lib/liveClock';
 import { cn } from '../../../lib/utils';
+import { SmoothCollapse } from '../../../ui/SmoothCollapse';
 import { formatShortDateTime } from '../../../lib/i18n/format';
 import type { BackgroundJobStatus, BackgroundJobView } from '../../../types';
 import { t as translate, useI18n } from '../../../lib/i18n';
@@ -345,7 +346,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
         </div>
       ) : null}
 
-      {expanded ? (
+      <SmoothCollapse open={expanded}>
         <ul
           data-bg-jobs-list=""
           className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-1.5 max-h-52 overflow-y-auto pr-0.5"
@@ -428,7 +429,7 @@ export const BackgroundJobsPanel: React.FC<BackgroundJobsPanelProps> = ({
             );
           })}
         </ul>
-      ) : null}
+      </SmoothCollapse>
     </div>
   );
 };

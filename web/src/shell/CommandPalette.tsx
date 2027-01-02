@@ -31,7 +31,7 @@ import {
   useNotificationSettings,
 } from '../lib/notifications';
 import { cn } from '../lib/utils';
-import { usePresence } from '../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../lib/usePresence';
 import type { SidebarViewMode } from '../features/sidebar/sidebarActivity';
 import type { SettingsTab } from '../store/route';
 import type { BotConfig } from '../types';
@@ -110,7 +110,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   nextAttentionBot,
   onJumpToNextAttention,
 }) => {
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   const [query, setQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);

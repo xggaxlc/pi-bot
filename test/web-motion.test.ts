@@ -22,11 +22,16 @@ const { act, create } = requireFromWeb('react-test-renderer');
 const { renderToStaticMarkup } = requireFromWeb('react-dom/server');
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { usePresence, usePresenceValue } = await importWeb<
+const { COLLAPSE_EXIT_MS, usePresence, usePresenceValue } = await importWeb<
   typeof import('../web/src/lib/usePresence.js')
 >('lib/usePresence');
+const { useSheetSwipeDismiss } = await importWeb<
+  typeof import('../web/src/lib/useSheetSwipeDismiss.js')
+>('lib/useSheetSwipeDismiss');
 const { DialogShell } = await importWeb<typeof import('../web/src/ui/DialogShell.js')>('ui/DialogShell');
 const { Sheet } = await importWeb<typeof import('../web/src/ui/Sheet.js')>('ui/Sheet');
+const { SmoothCollapse } = await importWeb<typeof import('../web/src/ui/SmoothCollapse.js')>('ui/SmoothCollapse');
+const { ModalSkeleton } = await importWeb<typeof import('../web/src/ui/ModalSkeleton.js')>('ui/ModalSkeleton');
 const { RightTaskPanel } = await importWeb<
   typeof import('../web/src/features/board/RightTaskPanel.js')
 >('features/board/RightTaskPanel');
@@ -482,7 +487,7 @@ test('motion 组件 SSR 渲染：open=false 不输出弹层内容，open=true �
   assert.ok(!pickerHtml.includes('role="dialog"'));
   assert.ok(!pickerHtml.includes('搜索模型或厂商'));
   const pickerSource = readWebSource('components/SettingsModelPicker.tsx');
-  assert.ok(pickerSource.includes('usePresence(open, 150)'));
+  assert.ok(pickerSource.includes('usePresence(open, DIALOG_EXIT_MS)'));
   assert.ok(pickerSource.includes('data-[state=open]:animate-dialog-in'));
   assert.ok(pickerSource.includes('data-[state=closed]:animate-dialog-out'));
 
@@ -607,3 +612,264 @@ test('usePresenceValue keeps an external-store subscription live across open/clo
     timers.restore();
   }
 });
+
+test('animations.css 定义满幅抽屉位移动效、二级页面推拉动效与手势接管规则', () => {
+  const css = readWebSource('styles/animations.css');
+
+  for (const [name, expected] of [
+    ['pibot-slide-in-up', 'translate: 0 100%;'],
+    ['pibot-slide-out-down', 'translate: 0 100%;'],
+    ['pibot-slide-in-right', 'translate: 100% 0;'],
+    ['pibot-slide-out-right', 'translate: 100% 0;'],
+    ['pibot-slide-in-left', 'translate: -100% 0;'],
+    ['pibot-slide-out-left', 'translate: -100% 0;'],
+  ] as const) {
+    const match = css.match(new RegExp(`@keyframes\\s+${name}\\s*\\{[\\s\\S]*?\\n\\}`));
+    assert.ok(match, `缺少 @keyframes ${name}`);
+    assert.ok(match[0].includes(expected), `${name} 应包含满幅位移 ${expected}`);
+  }
+
+  assert.ok(css.includes('@keyframes pibot-view-push'));
+  assert.ok(css.includes('@keyframes pibot-view-pop'));
+  assert.ok(css.includes('.animate-view-push'));
+  assert.ok(css.includes('.animate-view-pop'));
+  assert.match(css, /\[data-sheet-dragging='true'\],[\s\S]*?\[data-swipe-dismissing='true'\][\s\S]*?animation:\s*none\s*!important/);
+  assert.match(css, /\[data-sheet-interacted='true'\]\[data-state='open'\],[\s\S]*?\[data-sheet-interacted='true'\]\[data-sheet-open='true'\][\s\S]*?animation:\s*none\s*!important/);
+  assert.ok(css.includes('[data-state="closed"][class*="animate-sheet-"]'));
+
+  const formsCss = readWebSource('styles/forms.css');
+  assert.ok(formsCss.includes('touch-action: manipulation;'));
+
+  const skinsSurfaces = fs.readFileSync(
+    path.join(webRoot, '..', 'kernel-plugins/app-skins/skins/structure/surfaces.ts'),
+    'utf8',
+  );
+  assert.ok(skinsSurfaces.includes("[role='dialog'][data-mobile-sheet='true']"));
+  assert.ok(skinsSurfaces.includes("[role='dialog'][data-mobile-fullscreen='true']"));
+});
+
+test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、滚动/横滑拦截与手柄橡皮筋', () => {
+  const timers = installExitTimers();
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevElement = globals.Element;
+  const prevHTMLElement = globals.HTMLElement;
+  const prevDateNow = Date.now;
+
+  class FakeElement {
+    parentElement: FakeElement | null = null;
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    scrollHeight = 100;
+    clientHeight = 100;
+    scrollTop = 0;
+    listeners = new Map<string, Set<(ev: any) => void>>();
+    constructor(
+      private opts: { handle?: boolean; excluded?: boolean; overflowY?: string } = {},
+    ) {}
+    closest(selector: string) {
+      if (selector.includes('data-sheet-handle') && this.opts.handle) return this;
+      if (selector.includes('data-no-sheet-drag') && this.opts.excluded) return this;
+      return this.parentElement ? this.parentElement.closest(selector) : null;
+    }
+    getBoundingClientRect() {
+      return { height: 480 };
+    }
+    addEventListener(type: string, fn: (ev: any) => void) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type)!.add(fn);
+    }
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    emit(type: string, ev: any) {
+      const fns = this.listeners.get(type);
+      if (!fns) return;
+      for (const fn of Array.from(fns)) fn(ev);
+    }
+    getOverflowY() {
+      return this.opts.overflowY ?? 'visible';
+    }
+  }
+  class FakeHTMLElement extends FakeElement {}
+
+  globals.Element = FakeElement;
+  globals.HTMLElement = FakeHTMLElement;
+  globals.window = {
+    innerWidth: 390,
+    getComputedStyle: (el: FakeElement) => ({ overflowY: el.getOverflowY() }),
+  };
+
+  let fakeNow = 1000;
+  Date.now = () => fakeNow;
+
+  let dismissed = 0;
+  let hook!: ReturnType<typeof useSheetSwipeDismiss>;
+  const sheet = new FakeHTMLElement();
+  const overlay = new FakeHTMLElement();
+  const handle = new FakeHTMLElement({ handle: true });
+  handle.parentElement = sheet;
+  const scroller = new FakeHTMLElement({ overflowY: 'auto' });
+  scroller.scrollHeight = 500;
+  scroller.clientHeight = 200;
+  scroller.parentElement = sheet;
+  const body = new FakeHTMLElement();
+  body.parentElement = sheet;
+
+  function Probe() {
+    hook = useSheetSwipeDismiss({
+      enabled: true,
+      onDismiss: () => {
+        dismissed += 1;
+      },
+    });
+    (hook.sheetRef as { current: unknown }).current = sheet;
+    (hook.overlayRef as { current: unknown }).current = overlay;
+    return h('div');
+  }
+
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    act(() => {
+      tree = create(h(Probe));
+    });
+
+    // 1. 超过阈值下拉关闭
+    fakeNow = 1000;
+    hook.handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], target: body } as any);
+    fakeNow = 1300;
+    sheet.emit('touchmove', { touches: [{ clientX: 50, clientY: 260 }], cancelable: true, preventDefault() {} });
+    assert.equal(sheet.dataset.sheetDragging, 'true');
+    assert.equal(sheet.dataset.sheetInteracted, 'true');
+    assert.equal(sheet.style.translate, '0 160px');
+    hook.handleTouchEnd({} as any);
+    assert.equal(dismissed, 1);
+    assert.equal(sheet.dataset.swipeDismissing, 'true');
+    assert.equal(sheet.style.translate, '0 100%');
+    assert.equal(overlay.style.opacity, '0');
+
+    // 重置状态模拟再次拖拽
+    delete sheet.dataset.swipeDismissing;
+    sheet.style.translate = '';
+    overlay.style.opacity = '';
+
+    // 2. 浅拉且低速 -> 回弹并保留 data-sheet-interacted="true"
+    fakeNow = 2000;
+    hook.handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], target: body } as any);
+    fakeNow = 2800;
+    sheet.emit('touchmove', { touches: [{ clientX: 50, clientY: 130 }], cancelable: true, preventDefault() {} });
+    hook.handleTouchEnd({} as any);
+    assert.equal(dismissed, 1);
+    assert.equal(sheet.style.translate, '0 0');
+    assert.equal(sheet.dataset.sheetDragging, undefined);
+    assert.equal(sheet.dataset.sheetInteracted, 'true');
+    timers.flushAll();
+
+    // 3. 内部可滚动容器已下滚（scrollTop > 1）-> 拦截下拉关闭
+    scroller.scrollTop = 24;
+    hook.handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], target: scroller } as any);
+    sheet.emit('touchmove', { touches: [{ clientX: 50, clientY: 260 }], cancelable: true, preventDefault() {} });
+    hook.handleTouchEnd({} as any);
+    assert.equal(dismissed, 1);
+    assert.equal(sheet.style.translate, '');
+
+    // 4. 横向手势 -> 拒绝接管
+    fakeNow = 3000;
+    hook.handleTouchStart({ touches: [{ clientX: 50, clientY: 100 }], target: body } as any);
+    fakeNow = 3200;
+    sheet.emit('touchmove', { touches: [{ clientX: 110, clientY: 112 }], cancelable: true, preventDefault() {} });
+    hook.handleTouchEnd({} as any);
+    assert.equal(dismissed, 1);
+    assert.equal(sheet.style.translate, '');
+
+    // 5. 手柄向上拖拽 -> 橡皮筋阻尼且不超过 -18px
+    fakeNow = 4000;
+    hook.handleTouchStart({ touches: [{ clientX: 50, clientY: 200 }], target: handle } as any);
+    fakeNow = 4200;
+    sheet.emit('touchmove', { touches: [{ clientX: 50, clientY: 10 }], cancelable: true, preventDefault() {} });
+    const match = sheet.style.translate.match(/^0 (-?\d+(?:\.\d+)?)px$/);
+    assert.ok(match, `手柄上拉应设置负向位移，实际：${sheet.style.translate}`);
+    const translateY = Number(match[1]);
+    assert.ok(translateY < 0 && translateY >= -18, `橡皮筋位移应在 [-18, 0) 内，实际：${translateY}`);
+    hook.handleTouchEnd({} as any);
+    assert.equal(dismissed, 1);
+  } finally {
+    act(() => {
+      tree?.unmount();
+    });
+    Date.now = prevDateNow;
+    globals.window = prevWindow;
+    globals.Element = prevElement;
+    globals.HTMLElement = prevHTMLElement;
+    timers.restore();
+  }
+});
+
+test('SmoothCollapse：SSR 渲染与关闭延迟卸载对齐 COLLAPSE_EXIT_MS', async () => {
+  assert.equal(await renderUi(h(SmoothCollapse, { open: false }, h('span', null, '隐藏'))), '');
+  const openHtml = await renderUi(h(SmoothCollapse, { open: true }, h('span', null, '展开')));
+  assert.ok(openHtml.includes('pibot-collapse'));
+  assert.ok(openHtml.includes('data-open="true"'));
+  assert.ok(openHtml.includes('展开'));
+
+  const timers = installExitTimers();
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    act(() => {
+      tree = create(h(SmoothCollapse, { open: true }, h('span', null, '折叠体')));
+    });
+    assert.equal(tree!.root.findAllByType('span').length, 1);
+
+    act(() => {
+      tree!.update(h(SmoothCollapse, { open: false }, h('span', null, '折叠体')));
+    });
+    assert.equal(tree!.root.findAllByType('span').length, 1, '关闭期间应保持挂载以播放收起动画');
+    assert.ok(timers.pending().map((item) => item.delay).includes(COLLAPSE_EXIT_MS));
+
+    act(() => {
+      timers.flushAll();
+    });
+    assert.equal(tree!.root.findAllByType('span').length, 0);
+  } finally {
+    act(() => {
+      tree?.unmount();
+    });
+    timers.restore();
+  }
+});
+
+test('ModalSkeleton 支持 dialog / sheet / fullscreen 三种移动端形态', async () => {
+  const dialogHtml = await renderUi(h(ModalSkeleton, { label: '加载弹窗' }));
+  assert.ok(dialogHtml.includes('animate-dialog-in'));
+  assert.ok(!dialogHtml.includes('max-sm:items-end'));
+  assert.ok(!dialogHtml.includes('max-sm:h-[100dvh]'));
+
+  const sheetHtml = await renderUi(h(ModalSkeleton, { label: '加载抽屉', variant: 'sheet' }));
+  assert.ok(sheetHtml.includes('max-sm:items-end'));
+  assert.ok(sheetHtml.includes('max-sm:animate-sheet-bottom'));
+
+  const fullHtml = await renderUi(h(ModalSkeleton, { label: '加载全屏', variant: 'fullscreen' }));
+  assert.ok(fullHtml.includes('max-sm:h-[100dvh]'));
+  assert.ok(fullHtml.includes('max-sm:animate-sheet-bottom'));
+});
+
+test('后台任务、Swarm、能力与预览弹窗均接入退场 presence 窗口', () => {
+  for (const [rel, needle] of [
+    ['features/chat/area/useChatBackgroundJobs.tsx', 'usePresenceValue'],
+    ['features/inspector/BackgroundJobsSection.tsx', 'usePresenceValue'],
+    ['features/swarm/SwarmDrawer.tsx', 'SHEET_EXIT_MS'],
+    ['features/swarm/SwarmDrawer.tsx', 'data-mobile-fullscreen="true"'],
+    ['features/swarm/SwarmMemberTranscriptDialog.tsx', 'open = true'],
+    ['features/swarm/SwarmCoordinatorTranscriptHost.tsx', 'DIALOG_HOST_EXIT_MS'],
+    ['features/swarm/SwarmProgressTab.tsx', 'DIALOG_HOST_EXIT_MS'],
+    ['features/swarm/SwarmMembersTab.tsx', 'DIALOG_HOST_EXIT_MS'],
+    ['features/inspector/CapabilitiesSection.tsx', 'DIALOG_HOST_EXIT_MS'],
+    ['features/chat/MessageRenderer.tsx', 'thinkZoomPresence'],
+    ['features/chat/ToolExecutionCard.tsx', 'zoomPresence'],
+    ['features/chat/process-step-group/group.tsx', 'zoomPresence'],
+    ['features/chat/FilePreviewDialog.tsx', 'attachmentPresence'],
+  ] as const) {
+    assert.ok(readWebSource(rel).includes(needle), `${rel} 缺少退场/形态契约：${needle}`);
+  }
+});
+

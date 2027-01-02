@@ -3,7 +3,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { Download, Lock, LockOpen, Trash2 } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { UpdateBadgeDot, useUpdateBadge } from '../../components/UpdateBadge';
-import { usePresenceValue } from '../../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import {
   disableNotifications,
@@ -133,11 +133,11 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     collapseKey,
   } = useSidebarDialogs(groups, activeBot);
 
-  const botToDeletePresence = usePresenceValue(rawBotToDelete, 150);
+  const botToDeletePresence = usePresenceValue(rawBotToDelete, DIALOG_HOST_EXIT_MS);
   const botToDelete = botToDeletePresence.value;
-  const botToExportPresence = usePresenceValue(rawBotToExport, 150);
+  const botToExportPresence = usePresenceValue(rawBotToExport, DIALOG_HOST_EXIT_MS);
   const botToExport = botToExportPresence.value;
-  const groupToRenamePresence = usePresenceValue(rawGroupToRename, 150);
+  const groupToRenamePresence = usePresenceValue(rawGroupToRename, DIALOG_HOST_EXIT_MS);
   const groupToRename = groupToRenamePresence.value;
 
   const [internalDesktopCollapsed, setInternalDesktopCollapsed] = useState(false);
@@ -330,7 +330,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
     <>
       <div
         className={cn(
-          'fixed inset-0 bg-black/45 backdrop-blur-xs z-40 md:hidden transition-opacity duration-200',
+          'fixed inset-0 bg-black/45 backdrop-blur-xs z-40 md:hidden transition-opacity duration-[260ms] motion-reduce:transition-none',
           mobileOpen ? 'opacity-100' : 'opacity-0 pointer-events-none',
         )}
         onClick={onCloseMobile}
@@ -341,7 +341,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
       <aside
         data-sidebar-root=""
         className={cn(
-          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-[transform,width] duration-200 ease-out md:static md:h-full md:my-0 md:mx-0 md:rounded-none md:border-y-0 md:border-l-0 md:border-r md:border-[var(--border-subtle)] md:bg-[var(--bg-sidebar,var(--bg-surface))] md:shadow-none md:translate-x-0 overflow-hidden select-none',
+          'fixed inset-y-0 left-0 z-50 w-[272px] max-w-[85vw] h-full h-[100dvh] bg-[var(--bg-sidebar,var(--bg-surface))] text-[var(--text-primary)] flex flex-col border-r border-[var(--border-subtle)] shadow-lg transition-[transform,width] duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] motion-reduce:transition-none md:static md:h-full md:my-0 md:mx-0 md:rounded-none md:border-y-0 md:border-l-0 md:border-r md:border-[var(--border-subtle)] md:bg-[var(--bg-sidebar,var(--bg-surface))] md:shadow-none md:translate-x-0 overflow-hidden select-none',
           desktopCollapsed ? 'md:w-[68px]' : 'md:w-[258px]',
           mobileOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0',
         )}
@@ -464,7 +464,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         />
 
         {botToDelete ? (
-          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.delete')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.delete')} variant="sheet" />}>
             <DeleteBotDialog
               open={botToDeletePresence.visible}
               onOpenChange={(open) => {
@@ -477,7 +477,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         ) : null}
 
         {botToExport ? (
-          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.export')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.export')} variant="sheet" />}>
             <ExportBotDialog
               open={botToExportPresence.visible}
               onOpenChange={(open) => {
@@ -489,7 +489,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(({
         ) : null}
 
         {onRenameGroup && groupToRename ? (
-          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.group')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('sidebar.loading.group')} variant="sheet" />}>
             <GroupNameModal
               open={groupToRenamePresence.visible}
               onOpenChange={(open) => {

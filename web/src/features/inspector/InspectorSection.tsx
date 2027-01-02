@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { usePresence } from '../../lib/usePresence';
+import { COLLAPSE_EXIT_MS, usePresence } from '../../lib/usePresence';
 
 interface InspectorSectionProps {
   id: string;
@@ -63,7 +63,7 @@ export const InspectorSection: React.FC<InspectorSectionProps> = ({
     readInspectorSectionOpen(id, defaultOpen),
   );
   const open = controlledOpen !== undefined ? controlledOpen : uncontrolledOpen;
-  const { present, visible } = usePresence(open, 200);
+  const { present, visible } = usePresence(open, COLLAPSE_EXIT_MS);
   const [expandedVisual, setExpandedVisual] = useState<boolean>(open);
 
   useEffect(() => {

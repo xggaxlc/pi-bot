@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { AlertTriangle, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
+import { useSheetSwipeDismiss } from '../../lib/useSheetSwipeDismiss';
 import { t as translate, useI18n } from '../../lib/i18n';
 
 /**
@@ -224,7 +225,11 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
     }
   }, [botId, conversationId, onOpenChange, onStopped, stopping]);
 
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const swipe = useSheetSwipeDismiss({
+    enabled: visible,
+    onDismiss: () => onOpenChange(false),
+  });
 
   const taskCount = preview?.willStop.tasks.length ?? 0;
   const subagentCount = preview?.willStop.subagents.length ?? 0;
@@ -239,14 +244,27 @@ export const StopAllDialog: React.FC<StopAllDialogProps> = ({
     <Dialog.Root open={visible} onOpenChange={onOpenChange}>
       <Dialog.Portal forceMount>
         <Dialog.Overlay
+          ref={swipe.overlayRef}
           forceMount
           className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
+          ref={swipe.sheetRef}
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] p-4 sm:p-5 shadow-lg border border-[var(--border-subtle)] z-50 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none focus:outline-none"
+          data-mobile-sheet="true"
+          onTouchStart={swipe.handleTouchStart}
+          onTouchEnd={swipe.handleTouchEnd}
+          onTouchCancel={swipe.handleTouchCancel}
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[92vw] max-w-md bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] p-4 sm:p-5 shadow-lg border border-[var(--border-subtle)] z-50 data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:border-b-0 max-sm:pt-2 max-sm:pb-[calc(1rem_+_env(safe-area-inset-bottom,0px))] max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out focus:outline-none"
         >
-          <div className="flex items-start gap-3.5">
+          <div
+            data-sheet-handle=""
+            aria-hidden="true"
+            className="sm:hidden flex justify-center pb-2.5 flex-shrink-0 touch-none"
+          >
+            <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+          </div>
+          <div data-sheet-handle="" className="flex items-start gap-3.5">
             <div className="w-9 h-9 rounded-[var(--radius-md)] flex items-center justify-center flex-shrink-0 bg-rose-500/10 text-rose-600 dark:text-rose-400 border border-rose-500/20">
               <AlertTriangle className="w-4 h-4" />
             </div>
