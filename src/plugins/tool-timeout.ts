@@ -30,11 +30,32 @@ export function defaultBashTimeoutSec(
   return Number(resolveSettings(botId).values[BASH_TIMEOUT_KEY]);
 }
 
+export interface TimeoutExitedInfo {
+  readonly exitCode: number;
+  readonly afterSeconds: number;
+}
+
+const UPSTREAM_TIMEOUT_EXITED = /The shell exited with code (-?\d+) after ([\d.]+) seconds?/i;
+
+/** Parse upstream `pi-durable` 1.12.0+ timeout detail when the shell exited before background children closed stdio. */
+export function parseUpstreamTimeoutExited(message: string): TimeoutExitedInfo | undefined {
+  const match = UPSTREAM_TIMEOUT_EXITED.exec(message);
+  if (!match) return undefined;
+  const exitCode = Number(match[1]);
+  const afterSeconds = Number(match[2]);
+  if (!Number.isFinite(exitCode) || !Number.isFinite(afterSeconds)) return undefined;
+  return { exitCode, afterSeconds };
+}
+
 /**
  * What the model reads instead of the bare abort text: which limit hit, and that the whole process group is gone
  * (so "a child may still be running" is not a question it has to ask). `scope` names the machine for `remote_bash`.
  */
-export function timeoutText(seconds: number, scope?: string): string {
+export function timeoutText(seconds: number, scope?: string, exited?: TimeoutExitedInfo): string {
   const prefix = scope === undefined ? '' : `[${scope}] `;
-  return `${prefix}超时 ${seconds}s，已终止进程组（命令及其子进程一起被杀）。需要更长时间请显式传 timeout 参数。`;
+  const exitedDetail =
+    exited === undefined
+      ? ''
+      : `主 shell 已在 ${exited.afterSeconds}s 时以退出码 ${exited.exitCode} 退出，但后台子进程持续占用输出直至超时。`;
+  return `${prefix}超时 ${seconds}s，已终止进程组（命令及其子进程一起被杀）。${exitedDetail}需要更长时间请显式传 timeout 参数。`;
 }

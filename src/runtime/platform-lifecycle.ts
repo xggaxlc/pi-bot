@@ -443,6 +443,7 @@ export async function stopPlatform(p: PlatformLifecycleHost): Promise<void> {
   try { p.live.flushIndexNow(); } catch (error) { log.warn('flush index on stop failed', error); }
   try { await p.kernel.stop(); } catch (error) { log.warn('kernel stop failed', error); }
   try { await p.harness?.close(ctx); await p.storage?.close(ctx); } catch (error) { log.warn('shutdown error', error); }
+  try { await p.models.dispose?.(); } catch (error) { log.warn('models dispose failed', error); }
   p.db.close();
   p.memoryDb.close();
   p.telemetryDb.close();

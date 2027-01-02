@@ -1,6 +1,6 @@
 import type { Context } from '@earendil-works/chord/context';
 import { getOrThrow, type ExecutionEnv } from '@earendil-works/pi-durable/env';
-import { normalizeToolPath, stripLocalToolPathPrefix } from '../../domain/path-normalize.js';
+import { stripLocalToolPathPrefix } from '../../domain/path-normalize.js';
 
 export interface ExactToolPathOptions {
   /** Override whether a single leading `@` is stripped. Defaults to local env (`env.id === 'node:local'`). */
@@ -40,20 +40,19 @@ export function withEnv<T extends { env?: ExecutionEnv }>(api: T, env: Execution
 }
 
 /**
- * Wrap `env` so upstream `@earendil-works/pi-durable` file tools (`read`/`write`/`edit`) cannot corrupt Unicode spaces
- * or remote leading `@` characters when calling `env.absolutePath(normalizeToolPath(args.path))`.
+ * Wrap `env` so upstream `@earendil-works/pi-durable` file tools (`read`/`write`/`edit`) always resolve to the exact
+ * `abs` already verified by `resolveExactToolPath`.
+ *
+ * In 1.11.0+, upstream `resolveReadToolPath` probes alternate spellings when `args.path` does not exist verbatim
+ * (` AM.`/` PM.` → U+202F, NFD, straight `'` → U+2019, Unicode-space-folded forms, and segment-encoded `file://` URLs).
+ * Because `read`/`write`/`edit` only ever resolve the single target path, returning `abs` unconditionally from
+ * `env.absolutePath` deduplicates every probe and prevents opening or editing an unapproved sibling spelling.
  */
-export function withExactToolPathEnv(env: ExecutionEnv, abs: string, upstreamArgPath: string): ExecutionEnv {
-  const expected = normalizeToolPath(upstreamArgPath);
+export function withExactToolPathEnv(env: ExecutionEnv, abs: string, _upstreamArgPath?: string): ExecutionEnv {
   return new Proxy(env, {
     get(target, prop, receiver) {
       if (prop === 'absolutePath') {
-        return async (pathArg: string, context: Context) => {
-          if (pathArg === expected || pathArg === abs) {
-            return { ok: true as const, value: abs };
-          }
-          return target.absolutePath(pathArg, context);
-        };
+        return async () => ({ ok: true as const, value: abs });
       }
       const value = Reflect.get(target, prop, receiver);
       return typeof value === 'function' ? value.bind(target) : value;

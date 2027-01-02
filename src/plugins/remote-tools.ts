@@ -187,7 +187,12 @@ export async function executeRemoteBash(
     if (execResult.ok === false) {
       // The daemon already killed the remote process group; say which limit hit and on which machine.
       if (execResult.error.code === 'timeout') {
-        const text = timeoutText(seconds, `ssh:${machine}`);
+        const rawExited = execResult.error.exited;
+        const exited =
+          rawExited !== undefined && Number.isFinite(rawExited.exitCode) && Number.isFinite(rawExited.afterMs)
+            ? { exitCode: rawExited.exitCode, afterSeconds: Math.round(Math.max(0, rawExited.afterMs) / 100) / 10 }
+            : undefined;
+        const text = timeoutText(seconds, `ssh:${machine}`, exited);
         return {
           text: outputText ? `${rawOutput(outputText)}\n\n${text}` : text,
           isError: true,

@@ -80,7 +80,7 @@ test('readTool reads inline PNG on disk and returns ImageContent + info diagnost
   assert.equal(block.type, 'image');
   assert.equal(block.mimeType, 'image/png');
   assert.deepEqual(res.structuredOutput, block);
-  assert.ok(res.diagnostics?.some((d) => d.code === 'image' && d.message.includes('Read image file [image/png].')));
+  assert.ok(res.diagnostics?.some((d) => d.code === 'image' && d.message.includes('Read image file chart.png [image/png].')));
 });
 
 test('readTool downscales and compresses >4.5MB / >2000px noisy PNG to fit DEFAULT_IMAGE_LIMITS', async () => {
