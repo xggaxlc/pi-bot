@@ -14,6 +14,8 @@ import { createLogger } from '../log.js';
 import { botDirLockers, lockedMessageForTool } from './delete-lockers/service.js';
 import { prepareBotDirForDelete } from './delete-lockers/release.js';
 import { resolveMemoryConfig } from '../memory/config.js';
+import { readLastConsolidateBriefing } from '../memory/consolidate-state.js';
+import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { CollabService } from './collab-service.js';
 import type { EnvironmentsPool } from './environments-pool.js';
@@ -100,6 +102,7 @@ export interface BuildPluginServicesDeps {
   readonly store: DomainStore;
   readonly db: BotDb;
   readonly memory: MemoryStore;
+  readonly memoryDb: MemoryDb;
   readonly events: EventBus;
   readonly environmentsPool: EnvironmentsPool;
   readonly models: ModelManager;
@@ -208,6 +211,7 @@ export function buildPluginServices(deps: BuildPluginServicesDeps): PluginServic
     allowThresholdCompaction: (conversationId) => platform.allowThresholdCompaction(conversationId),
     maxTurnsOf: async (conversationId) => (await platform.liveState(conversationId)).maxTurns,
     memoryConfig: (bot) => resolveMemoryConfig(bot),
+    lastConsolidateBriefing: (botId) => readLastConsolidateBriefing(deps.memoryDb, botId),
     initThread: (tx, conversationId, init) => platform.initThread(tx, conversationId, init),
     ensureDmThread: (botId) => platform.ensureDmThread(botId),
     conversationById: async (conversationId) =>

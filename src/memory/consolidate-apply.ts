@@ -232,11 +232,11 @@ function applyOneOp(
   memory: MemoryStore,
   bot: BotConfig,
   actor: MemoryActor,
-): void {
+): 'applied' | 'noop' {
   if (op.action === 'add') {
     const res = memory.apply('bot', { action: 'add', content: op.content }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
-    return;
+    return 'applied';
   }
 
   if (op.action === 'remove') {
@@ -244,16 +244,16 @@ function applyOneOp(
     if (!target) throw new BatchAbortError('index_out_of_range');
     const res = memory.apply('bot', { action: 'remove', oldText: target }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
-    return;
+    return 'applied';
   }
 
   if (op.action === 'replace') {
     const target = snapshotEntries[op.index - 1];
     if (!target) throw new BatchAbortError('index_out_of_range');
-    if (entryBody(target) === op.content.trim()) return;
+    if (entryBody(target) === op.content.trim()) return 'noop';
     const res = memory.apply('bot', { action: 'replace', oldText: target, content: op.content }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
-    return;
+    return 'applied';
   }
 
   const cleanBody = stripLeadingH1(op.content);
@@ -271,8 +271,11 @@ function applyOneOp(
       ? existingTopic
       : `${existingTopic.trimEnd()}\n\n---\n\n${cleanBody}\n`;
 
-  const topicRes = memory.writeTopic('bot', op.topic, nextTopicText, bot, actor);
-  if (!topicRes.ok) throw new BatchAbortError(`store_rejected:${topicRes.message}`);
+  // Topic already holds this body: skip the write so no `before === after` no-op event is recorded.
+  if (nextTopicText !== existingTopic) {
+    const topicRes = memory.writeTopic('bot', op.topic, nextTopicText, bot, actor);
+    if (!topicRes.ok) throw new BatchAbortError(`store_rejected:${topicRes.message}`);
+  }
 
   for (const oldText of targetEntries) {
     const rmRes = memory.apply('bot', { action: 'remove', oldText }, bot, actor);
@@ -283,11 +286,14 @@ function applyOneOp(
     const sumRes = memory.apply('bot', { action: 'add', content: op.summary }, bot, actor);
     if (!sumRes.ok) throw new BatchAbortError(`store_rejected:${sumRes.message}`);
   }
+  return 'applied';
 }
 
 /**
  * Apply a validated `ConsolidatePlan` to `bot` scope only via `MemoryStore` (`source: 'flush'`, one shared `batchId`).
- * Pinned entries are skipped and recorded in `briefing.pendingConflicts`. Any write failure triggers a full rollback.
+ * Pinned entries are skipped and recorded in `briefing.pendingConflicts`; unchanged `replace` ops are no-ops.
+ * Briefing stat lists are reconciled with the ops that actually executed (never claiming skipped/no-op work).
+ * Any write failure triggers a full rollback.
  */
 export function applyConsolidatePlan(input: {
   plan: ConsolidatePlan;
@@ -304,6 +310,12 @@ export function applyConsolidatePlan(input: {
 
   const pendingConflicts = [...plan.briefing.pendingConflicts];
   const safeOps: ConsolidateOp[] = [];
+  const appliedByAction: Record<ConsolidateOp['action'], number> = {
+    add: 0,
+    replace: 0,
+    remove: 0,
+    archive_to_topic: 0,
+  };
   let skippedPinnedCount = 0;
 
   for (const op of orderOps(plan.ops)) {
@@ -322,7 +334,14 @@ export function applyConsolidatePlan(input: {
   try {
     memory.withBatch(batchId, () => {
       for (const op of safeOps) {
-        applyOneOp(op, snapshotEntries, memory, bot, actor);
+        const outcome = applyOneOp(op, snapshotEntries, memory, bot, actor);
+        if (outcome === 'noop') {
+          if (op.action === 'replace') {
+            pendingConflicts.push(`已跳过内容未变化的 replace 操作（条目 [${op.index}]），记忆未改动。`);
+          }
+          continue;
+        }
+        appliedByAction[op.action] += 1;
         appliedCount += 1;
       }
     });
@@ -352,11 +371,14 @@ export function applyConsolidatePlan(input: {
     botId: bot.id,
     at: now,
     summary: plan.briefing.summary,
-    added: plan.briefing.added,
-    merged: plan.briefing.merged,
-    promoted: plan.briefing.promoted,
-    archived: plan.briefing.archived,
-    removed: plan.briefing.removed,
+    // Never claim more work than actually landed: list entries beyond the executed op count of that category
+    // (pin-skipped or no-op ops) are dropped.
+    added: plan.briefing.added.slice(0, appliedByAction.add),
+    merged: plan.briefing.merged.slice(0, appliedByAction.replace),
+    // `promoted` refers to facts promoted via `add` / `replace`; it cannot claim more than those executed ops.
+    promoted: plan.briefing.promoted.slice(0, appliedByAction.add + appliedByAction.replace),
+    archived: plan.briefing.archived.slice(0, appliedByAction.archive_to_topic),
+    removed: plan.briefing.removed.slice(0, appliedByAction.remove),
     pendingConflicts,
     skillSuggestions: plan.briefing.skillSuggestions,
     eventIds,

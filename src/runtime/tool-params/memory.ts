@@ -7,7 +7,7 @@ import { num, obj, opt, str, type Schema } from '@earendil-works/pi-schema';
  */
 export function memoryToolParameters(): Schema {
   return obj({
-    action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条。' }),
+    action: str({ description: 'view 列条目；add 新增；replace 替换；remove 删除；history 看写入账本；undo 撤销一条；briefing 看最近一次后台整合简报（含待确认冲突与技能建议）。' }),
     scope: opt(str({ description: 'user 全部 Bot 共享，只放与项目无关的用户偏好；bot 只自己可见，项目相关的都写这里；默认 bot。' })),
     content: opt(str({ description: '要写进去的事实，一条一个，短而具体。' })),
     oldText: opt(str({ description: 'replace / remove 用来定位旧条目的片段，必须在条目里唯一。' })),

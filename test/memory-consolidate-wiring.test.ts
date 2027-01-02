@@ -268,7 +268,7 @@ test('appendJournal 写入成功累计活动；未达阈值不入队；onceKey �
   assert.equal((await liveConsolidateTasks(bot.id)).length, 0, '1 次活动远低于 reviewEvery=8，不应入队');
 });
 
-test('活动达到 reviewEvery 入队 app.memory.consolidate：归 Bot DM、background、单飞，跑完重置活动并记 lastAt', async () => {
+test('活动达到 reviewEvery 入队 app.memory.consolidate：归 Bot DM、background、单飞，跑完减掉起始活动并记 lastAt', async () => {
   const bot = platform.store.listBots().find((b) => b.name === 'WiringJournalBot')!;
   const dm = String((await platform.ensureDmThread(bot.id)).id);
   // 模型响应挂起在闸门里：任务确定停在「在飞」，单飞断言不赌墙钟。
@@ -289,12 +289,12 @@ test('活动达到 reviewEvery 入队 app.memory.consolidate：归 Bot DM、back
   await settleWindow(300);
   assert.equal((await liveConsolidateTasks(bot.id)).length, 1, '在飞期间不得重复入队');
 
-  // 放行闸门，假模型回 {"ops":[]}（合法 no-op）：任务跑完 → lastAt 前进、活动清零。
+  // 放行闸门，假模型回 {"ops":[]}（合法 no-op）：任务跑完 → lastAt 前进、活动减去开始时读到的 8（保留在飞期间新增的 1）。
   const release = consolidateGates.shift();
   assert.ok(release, '整合请求应已到达假模型并挂起');
   release();
-  await waitFor('consolidation settles (lastAt + activity reset)', () => {
-    return readLastConsolidateAt(platform.memoryDb, bot.id) > 0 && readConsolidationActivity(platform.memoryDb, bot.id) === 0;
+  await waitFor('consolidation settles (lastAt advanced, in-flight activity preserved)', () => {
+    return readLastConsolidateAt(platform.memoryDb, bot.id) > 0 && readConsolidationActivity(platform.memoryDb, bot.id) === 1;
   });
   await waitFor('consolidate task leaves the live set', async () => (await liveConsolidateTasks(bot.id)).length === 0);
 

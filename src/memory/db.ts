@@ -168,6 +168,7 @@ export class MemoryDb {
         this.db.exec('ALTER TABLE memory_events ADD COLUMN batch_id TEXT');
         log.info('added memory_events.batch_id');
       }
+      this.db.exec('CREATE INDEX IF NOT EXISTS memory_events_batch ON memory_events(batch_id)');
     } catch (error) {
       log.warn('migrate memory_events columns failed', error);
     }
@@ -216,9 +217,12 @@ export class MemoryDb {
     });
   }
 
-  /** Remove one deleted memory file from both `memory_docs_fts` and `memory_docs`. */
+  /** Remove one deleted memory file from both `memory_docs_fts` and `memory_docs` (and its doc recall-signal rows). */
   deleteMemoryDoc(input: { scope: MemoryScope; owner: string; path: string }): void {
     this.inTransaction(() => {
+      // Drop doc recall-signal rows keyed by this path so deleted topics cannot pose as orphan hot memory.
+      cachedPrepare(this.db, "DELETE FROM recall_signals WHERE scope = ? AND owner = ? AND kind = 'doc' AND key = ?")
+        .run(input.scope, input.owner, input.path);
       const existing = cachedPrepare(
         this.db,
         'SELECT rowid AS rid, text FROM memory_docs WHERE scope = ? AND owner = ? AND path = ?',

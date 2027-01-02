@@ -191,6 +191,7 @@ export async function startPlatform(p: PlatformLifecycleHost): Promise<void> {
       memoryDb: p.memoryDb,
       models: p.models,
       harness: () => p.harness!,
+      isStopping: () => p.stopping,
     });
     p.memoryDistillTask = tasks.memoryDistillTask;
     p.dmDistillTask = tasks.dmDistillTask;
