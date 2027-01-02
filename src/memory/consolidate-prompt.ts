@@ -30,7 +30,7 @@ export const MAX_RECALL_SIGNALS = 15;
 const MAX_JOURNAL_LOOKBACK_DAYS = 14;
 const DEFAULT_FIRST_RUN_LOOKBACK_DAYS = 7;
 const MAX_BRIEFING_ITEMS = 20;
-const MAX_BRIEFING_ITEM_CHARS = 200;
+export const MAX_BRIEFING_ITEM_CHARS = 200;
 
 /** Delivery-receipt patterns that belong on the task board, never in durable `MEMORY.md`. */
 export const TASK_RECEIPT_POLLUTION =

@@ -373,6 +373,23 @@ test('validateAndApplyDistillDecision enforces exact-entry replace, >=80% cap, l
   });
   assert.equal(smuggle.status, 'applied');
   assert.equal(platform.memory.read('bot', sandboxBot).entries.length, 2, 'entry count did not inflate');
+
+  // 5) Duplicate add: the store writes nothing, so the outcome must not be `applied` (issue #1292).
+  const currentEntries = platform.memory.read('bot', sandboxBot).entries;
+  const duplicate = validateAndApplyDistillDecision({
+    decision: { action: 'add', content: currentEntries[0]! },
+    snapshotEntries: currentEntries,
+    nearCap: false,
+    memory: platform.memory,
+    bot: sandboxBot,
+    conversationId: null,
+  });
+  assert.deepEqual(duplicate, { status: 'none', reason: 'duplicate' });
+  assert.equal(
+    platform.memory.read('bot', sandboxBot).entries.length,
+    currentEntries.length,
+    'duplicate add writes no second entry',
+  );
 });
 
 // ------------------------------------------------------------------ 2. 端到端集成测试

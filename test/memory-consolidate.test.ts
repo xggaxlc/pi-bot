@@ -22,6 +22,10 @@
  * 14. Rollback guards: external disk edit and broken internal event chain refuse the whole batch
  * 15. `archive_to_topic` skips no-op topic writes; briefing stats never claim ops skipped by pin or left unchanged
  *     and drop only the skipped op's own item (later items stay aligned by op ordinal)
+ * 16. Issue #1292: duplicate `add` is a no-op (no applied count, no event, no 新增); briefing stats follow the ops
+ *     that actually landed even when the model's briefing is empty; `promoted` is a free list (kept when an add /
+ *     replace landed, dropped when none did); duplicate add in both distill paths neither bumps activity nor
+ *     notifies `onConsolidationActivity`
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -48,6 +52,7 @@ const {
   clearConsolidatePending,
   consolidateBotMemory,
   createMemoryConsolidateTask,
+  formatBriefingJournalLine,
   maybeScheduleMemoryConsolidate,
   parseConsolidatePlan,
   readConsolidationActivity,
@@ -56,9 +61,12 @@ const {
   readLastConsolidateFailureAt,
   rollbackConsolidationBatch,
 } = await import('../src/memory/consolidate.js');
+const { applyConsolidatePlan } = await import('../src/memory/consolidate-apply.js');
 const { saveConsolidateBriefing } = await import('../src/memory/consolidate-state.js');
 const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
-const { applyDmDistillDecision } = await import('../src/memory/distill.js');
+const { applyDmDistillDecision, distillDmMemory, distillStateKey, distillTaskMemory } = await import(
+  '../src/memory/distill.js'
+);
 
 after(async () => {
   await platform.stop();
@@ -875,7 +883,11 @@ test('briefing stats reconcile with executed ops: pin-skipped replace drops only
   assert.match(text, /第二条已整理/);
   const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
   assert.deepEqual(briefing.merged, ['第二条整理说明'], 'only the executed replace keeps its briefing item');
-  assert.deepEqual(briefing.promoted, ['晋升二'], 'promoted items follow the executed add/replace ops');
+  assert.deepEqual(
+    briefing.promoted,
+    ['晋升一', '晋升二'],
+    'promoted is a free list: kept as a whole whenever an add/replace landed (#1292)',
+  );
   assert.match(briefing.pendingConflicts.join('\n'), /已跳过受保护\(pin\)条目 \[1\] 的 replace 操作/);
 });
 
@@ -968,4 +980,243 @@ test('rollback guards: external disk edit and broken internal event chain refuse
   const chainText = platform.memory.read('bot', chainBot).text;
   assert.match(chainText, /链断裂条目已替换/);
   assert.match(chainText, /链断裂新增条目/);
+});
+
+// ---------------------------------------------------------------- 11. issue #1292: briefing follows real landings
+
+test('duplicate add is a no-op: not in appliedCount, no event, no 新增 in briefing (#1292)', () => {
+  const bot = makeBot('DupAddBot', { autoReview: 'both' });
+  platform.memory.apply('bot', { action: 'add', content: '已经在记忆里的条目' }, bot, {
+    botId: bot.id,
+    source: 'tool',
+  });
+  const snapshotEntries = platform.memory.entriesRaw('bot', bot);
+  const parsed = parseConsolidatePlan(
+    JSON.stringify({
+      ops: [
+        { action: 'add', content: '已经在记忆里的条目' },
+        { action: 'add', content: '真正的新条目' },
+      ],
+      briefing: { summary: '重复新增 + 有效新增' },
+    }),
+    snapshotEntries.length,
+  );
+  if ('errorReason' in parsed) throw new Error(`unexpected plan rejection: ${parsed.errorReason}`);
+  const result = applyConsolidatePlan({
+    plan: parsed,
+    snapshotEntries,
+    pinnedIndices: new Set(),
+    memory: platform.memory,
+    memoryDb: platform.memoryDb,
+    bot,
+    now: Date.parse('2027-01-03T02:00:00Z'),
+  });
+  assert.equal(result.ok, true, result.reason);
+  assert.equal(result.appliedCount, 1, 'duplicate add must not be counted as applied');
+  assert.ok(result.briefing);
+  assert.deepEqual(result.briefing.added, ['真正的新条目'], 'only the landed add is reported, described from the op');
+  assert.equal(result.briefing.eventIds.length, 1, 'duplicate add records no write event');
+  const batchEvents = platform.memoryDb.eventsByBatch(result.batchId);
+  assert.equal(batchEvents.length, 1);
+  assert.equal(batchEvents[0]!.op, 'add');
+  assert.match(batchEvents[0]!.after, /真正的新条目/);
+  const line = formatBriefingJournalLine(result.briefing);
+  assert.match(line, /新增1/);
+  assert.doesNotMatch(line, /新增2/);
+  assert.equal(platform.memory.read('bot', bot).entries.length, 2, 'memory holds the seed + the one new entry');
+});
+
+test('valid remove with an empty model briefing still reports 删除 in stats and journal (#1292)', async () => {
+  const bot = makeBot('EmptyBriefingRemoveBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T02:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '已经过时的旧条目' }, bot, {
+    botId: bot.id,
+    source: 'tool',
+  });
+  const reply = JSON.stringify({ ops: [{ action: 'remove', index: 1 }], briefing: {} });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.equal(briefing.removed.length, 1, 'the landed remove is reported even though the model listed nothing');
+  assert.match(briefing.removed[0]!, /已经过时的旧条目/, 'fallback description comes from the removed entry itself');
+  const batchEvents = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(batchEvents.some((ev) => ev.op === 'remove'), true, 'the remove really landed');
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /已经过时的旧条目/);
+
+  const line = formatBriefingJournalLine(briefing);
+  assert.match(line, /删除1/);
+  assert.doesNotMatch(line, /无变更/);
+  const journalContent = fs.readFileSync(journalFile(bot.id, nowRef.value), 'utf-8');
+  assert.match(journalContent, /删除1/);
+  assert.doesNotMatch(journalContent, /无变更/);
+});
+
+test('noop replace before a landed add keeps the single model promoted item (#1292)', async () => {
+  const bot = makeBot('PromotedFreeListBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T03:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '保持不变的条目' }, bot, {
+    botId: bot.id,
+    source: 'tool',
+  });
+  const reply = JSON.stringify({
+    ops: [
+      { action: 'replace', index: 1, content: '保持不变的条目' },
+      { action: 'add', content: '新晋升到 L1 的条目' },
+    ],
+    briefing: { summary: '看似合并后新增', promoted: ['唯一的一条晋升说明'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.merged, [], 'unchanged replace stays a no-op');
+  assert.deepEqual(briefing.promoted, ['唯一的一条晋升说明'], 'promoted is a free list, not one slot per add/replace');
+  assert.deepEqual(briefing.added, ['新晋升到 L1 的条目'], 'landed add is described from the op when the model omits it');
+});
+
+test('promoted is dropped when no add/replace landed, even if the model claimed promotions (#1292)', async () => {
+  const bot = makeBot('NoPromotionBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T03:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '单条旧记忆' }, bot, { botId: bot.id, source: 'tool' });
+  const reply = JSON.stringify({
+    ops: [{ action: 'remove', index: 1 }],
+    briefing: { summary: '只删不增', promoted: ['不该出现的晋升'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.promoted, [], 'no add/replace landed → no promotion claim');
+  assert.equal(briefing.removed.length, 1);
+});
+
+test('duplicate add in task distillation neither bumps activity nor notifies onConsolidationActivity (#1292)', async () => {
+  const bot = makeBot('TaskDupDistillBot', { autoReview: 'both' });
+  const dm = await platform.ensureDmThread(bot.id);
+  const dupContent = '任务提炼时已经存在的经验';
+  platform.memory.apply('bot', { action: 'add', content: dupContent }, bot, { botId: bot.id, source: 'tool' });
+
+  const addTaskInterval = async (taskId: string): Promise<void> => {
+    await platform.harnessInstance.commit(async (tx) => {
+      await tx.appendEntry(dm.id, {
+        kind: 'app.bot-message',
+        model: [{ role: 'user', content: [{ type: 'text', text: 'SPEC' }] }],
+        data: { from: bot.id, to: bot.id, text: 'SPEC', direction: 'request', taskId, at: Date.now() },
+      } as never);
+      await tx.appendEntry(dm.id, {
+        kind: 'app.acp-tool',
+        data: { callId: `c-${taskId}`, toolName: 'bash', input: { CommandLine: 'ls' }, output: 'ok' },
+      } as never);
+      await tx.appendEntry(dm.id, {
+        kind: 'app.bot-message',
+        model: [{ role: 'assistant', content: [{ type: 'text', text: '完成' }] }],
+        data: { from: bot.id, to: bot.id, text: '完成', direction: 'reply', taskId, at: Date.now() },
+      } as never);
+    }, BACKGROUND_CONTEXT);
+  };
+  const upsertCompletedTask = (taskId: string): void => {
+    const at = Date.now();
+    platform.db.upsertTask({
+      id: taskId,
+      title: '重复提炼任务',
+      spec: '验证重复 add 不累计活动',
+      priority: 'normal',
+      status: 'completed',
+      fromBotId: bot.id,
+      fromConversationId: String(dm.id),
+      toBotId: bot.id,
+      conversationId: String(dm.id),
+      runtimeTaskId: null,
+      depth: 0,
+      progress: '完成',
+      result: '完成',
+      error: '',
+      createdAt: at,
+      updatedAt: at,
+      completedAt: at,
+    });
+  };
+  type DistillDepsShape = Parameters<typeof distillTaskMemory>[1];
+  const makeDeps = (models: unknown, notifyCalls: string[]): DistillDepsShape => ({
+    db: platform.db,
+    store: platform.store,
+    memory: platform.memory,
+    memoryDb: platform.memoryDb,
+    models: models as DistillDepsShape['models'],
+    harness: () => platform.harnessInstance,
+    onConsolidationActivity: (botId: string) => notifyCalls.push(botId),
+  });
+
+  // Duplicate add: the model says add, the store already holds the same body → no applied, no activity bump, no notify.
+  const dupTaskId = `task-dup-distill-${Date.now()}`;
+  await addTaskInterval(dupTaskId);
+  upsertCompletedTask(dupTaskId);
+  const dupNotify: string[] = [];
+  const dupCaptured: CapturedCall[] = [];
+  const dupOutcome = await distillTaskMemory(
+    dupTaskId,
+    makeDeps(makeStubModels([JSON.stringify({ action: 'add', content: dupContent })], dupCaptured), dupNotify),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(dupOutcome, { status: 'none', reason: 'duplicate' });
+  assert.equal(dupCaptured.length, 1, 'the model was called once');
+  assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 0, 'duplicate add must not bump activity');
+  assert.deepEqual(dupNotify, [], 'duplicate add must not notify the consolidation scheduler');
+  assert.equal(platform.memory.read('bot', bot).entries.length, 1, 'no second entry was written');
+  const settled = JSON.parse(platform.memoryDb.state(distillStateKey(dupTaskId))!) as { status: string; reason?: string };
+  assert.equal(settled.status, 'none');
+  assert.equal(settled.reason, 'duplicate');
+
+  // Control: a genuinely new fact still bumps activity and notifies the scheduler.
+  const freshTaskId = `task-fresh-distill-${Date.now()}`;
+  await addTaskInterval(freshTaskId);
+  upsertCompletedTask(freshTaskId);
+  const freshNotify: string[] = [];
+  const freshOutcome = await distillTaskMemory(
+    freshTaskId,
+    makeDeps(makeStubModels([JSON.stringify({ action: 'add', content: '全新的一条经验' })], []), freshNotify),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(freshOutcome, { status: 'applied', action: 'add' });
+  assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 1);
+  assert.deepEqual(freshNotify, [bot.id]);
+});
+
+test('duplicate add in DM distillation neither bumps activity nor notifies onConsolidationActivity (#1292)', async () => {
+  const bot = makeBot('DmDupDistillBot', { autoReview: 'both' });
+  const dm = await platform.ensureDmThread(bot.id);
+  const dupContent = '汇报先给结论，再给依据';
+  platform.memory.apply('bot', { action: 'add', content: dupContent }, bot, { botId: bot.id, source: 'tool' });
+  const headEntryId = await platform.harnessInstance.commit(async (tx) => {
+    const record = await tx.appendEntry(dm.id, {
+      kind: 'pi.user',
+      model: [{ role: 'user', content: [{ type: 'text', text: `请记住：${dupContent}。` }] }],
+      data: { text: `请记住：${dupContent}。`, author: 'user' },
+    } as never);
+    return String(record.id);
+  }, BACKGROUND_CONTEXT);
+
+  type DmDepsShape = Parameters<typeof distillDmMemory>[1];
+  const notifyCalls: string[] = [];
+  const deps: DmDepsShape = {
+    db: platform.db,
+    store: platform.store,
+    memory: platform.memory,
+    memoryDb: platform.memoryDb,
+    models: makeStubModels(
+      [JSON.stringify({ journal: '', profile: { action: 'add', content: dupContent } })],
+      [],
+    ) as unknown as DmDepsShape['models'],
+    harness: () => platform.harnessInstance,
+    onConsolidationActivity: (botId: string) => notifyCalls.push(botId),
+  };
+  const outcome = await distillDmMemory(
+    { conversationId: String(dm.id), reason: 'reset', headEntryId },
+    deps,
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(outcome, { status: 'none', reason: 'duplicate' });
+  assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 0, 'duplicate add must not bump activity');
+  assert.deepEqual(notifyCalls, [], 'duplicate add must not notify the consolidation scheduler');
+  assert.equal(platform.memory.read('bot', bot).entries.length, 1, 'no second entry was written');
 });
