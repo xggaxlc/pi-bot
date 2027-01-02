@@ -277,3 +277,48 @@ test('3. abortWithQueueRecovery consumes atomic abort().withdrawn: late arrivals
   assert.deepEqual(marked, ['snap-withdrawn', 'snap-not-withdrawn', 'late-receipt:1']);
   assert.deepEqual(cleared, ['snap-not-withdrawn']);
 });
+
+test('4. abortWithQueueRecovery treats withdrawn: [] as authoritative and falls back when absent', async () => {
+  const { abortWithQueueRecovery } = await import('../src/runtime/conversation-queue/recovery.js');
+  const cleared: string[] = [];
+  const state = {
+    deps: {
+      liveState: async () => ({ running: true }),
+      queuedHandoffs: async () => [],
+      markInterruptedHandoffs: async () => [],
+      releaseApprovals: () => {},
+      markWithdrawnReceipt: () => {},
+      clearWithdrawnReceipt: (id: string) => { cleared.push(id); },
+      harness: () => ({
+        submission: async (id: number) =>
+          id === 101
+            ? { status: async () => ({ type: 'input', status: 'unanswered', reason: 'aborted', requestId: 'req-101' }) }
+            : undefined,
+      }),
+    },
+  } as never;
+  const preSnapshot = [
+    { id: '101', mode: 'followUp' as const, content: [{ type: 'text' as const, text: 'snap-item' }], requestId: 'req-101' },
+  ];
+
+  // Authoritative empty withdrawn: [] means nothing was withdrawn; clear all snapshot intents.
+  const emptyRes = await abortWithQueueRecovery(
+    state,
+    { abort: async () => ({ withdrawn: [] }) } as never,
+    '10',
+    { queued: preSnapshot },
+  );
+  assert.deepEqual(emptyRes.withdrawn, []);
+  assert.deepEqual(cleared, ['req-101']);
+
+  // Absent withdrawn falls back to withdrawnQueuedItems (legacy behavior).
+  cleared.length = 0;
+  const legacyRes = await abortWithQueueRecovery(
+    state,
+    { abort: async () => ({}) } as never,
+    '10',
+    { queued: preSnapshot },
+  );
+  assert.deepEqual(legacyRes.withdrawn.map((item) => item.id), ['101']);
+  assert.deepEqual(cleared, []);
+});

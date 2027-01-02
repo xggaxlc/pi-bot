@@ -190,7 +190,7 @@ export async function executeRemoteBash(
         const rawExited = execResult.error.exited;
         const exited =
           rawExited !== undefined && Number.isFinite(rawExited.exitCode) && Number.isFinite(rawExited.afterMs)
-            ? { exitCode: rawExited.exitCode, afterSeconds: Math.round(rawExited.afterMs / 100) / 10 }
+            ? { exitCode: rawExited.exitCode, afterSeconds: Math.round(Math.max(0, rawExited.afterMs) / 100) / 10 }
             : undefined;
         const text = timeoutText(seconds, `ssh:${machine}`, exited);
         return {

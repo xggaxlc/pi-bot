@@ -344,4 +344,23 @@ test('remote_bash: timeout with exited metadata includes shell exit code and run
   assert.equal(res.isError, true);
   assert.match(res.output[0].text, /^\[ssh:mock-box\] 超时 2s，已终止进程组/);
   assert.match(res.output[0].text, /0\.2s 时以退出码 7 退出/);
+
+  // Negative afterMs (e.g. clock skew) must clamp to 0s rather than printing negative seconds.
+  const negEnv = {
+    exec: async (_command: string, options: { timeout?: number }) => ({
+      ok: false as const,
+      error: { code: 'timeout', message: `timeout:${options.timeout}`, exited: { exitCode: 0, afterMs: -500 } },
+    }),
+  };
+  const negTools = createRemoteTools({
+    environmentsPool: { getRemoteExecutionEnv: () => negEnv },
+    botIdOf: () => undefined,
+  } as never);
+  const negRes = await (negTools.remoteBash as unknown as typeof results).execute(
+    { machine: 'mock-box', command: 'bg & exit 0', timeout: 2 },
+    api,
+    ctx,
+  );
+  assert.equal(negRes.isError, true);
+  assert.match(negRes.output[0].text, /0s 时以退出码 0 退出/);
 });

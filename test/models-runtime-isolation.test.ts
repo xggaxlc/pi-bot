@@ -156,3 +156,39 @@ test('reload disposes retired base and direct runtimes on success and failed can
   await manager.dispose();
   assert.deepEqual(created.map((r) => r.disposed), [1, 1, 1, 1, 1, 1]);
 });
+
+test('concurrent dispose() awaits settlement and post-dispose refresh/sync no-op cleanly', async (t) => {
+  writeConfig('dispose-race');
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  let releaseDispose!: () => void;
+  const disposeGate = new Promise<void>((resolve) => { releaseDispose = resolve; });
+  let baseSettled = false;
+  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+    const instance = await create(options);
+    if (!options?.authPath?.includes(`${path.sep}direct${path.sep}`)) {
+      const origDispose = instance.dispose.bind(instance);
+      instance.dispose = async () => {
+        await disposeGate;
+        await origDispose();
+        baseSettled = true;
+      };
+    }
+    return instance;
+  });
+
+  const manager = new ModelManager();
+  await manager.init();
+  const d1 = manager.dispose();
+  const d2 = manager.dispose();
+  let d2Done = false;
+  void d2.then(() => { d2Done = true; });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(d2Done, false, 'concurrent dispose() must wait for first dispose to settle');
+  releaseDispose();
+  await Promise.all([d1, d2]);
+  assert.equal(baseSettled, true);
+  assert.equal(d2Done, true);
+
+  await manager.refreshDirect();
+  assert.deepEqual(await manager.syncRemoteCatalogs(), { modelCount: 0 });
+});

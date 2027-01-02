@@ -36,7 +36,7 @@ const { expandToolPath, resolveCanonicalToolPath, resolveRemoteFsScope } = await
 );
 const { createRemoteTools } = await import('../src/plugins/remote-tools.js');
 const { readTool, writeTool, editTool } = await import('../src/plugins/coding/file-tools.js');
-const { resolveExactToolPath } = await import('../src/plugins/coding/tool-path-resolve.js');
+const { resolveExactToolPath, withExactToolPathEnv } = await import('../src/plugins/coding/tool-path-resolve.js');
 const { grepTool } = await import('../src/plugins/coding/grep-tool.js');
 const { globTool } = await import('../src/plugins/coding/glob-tool.js');
 const { executeEditWithLegacyText, executeReadWithLegacyText } = await import(
@@ -741,4 +741,64 @@ test('PR #1184 review: FILE:// uppercase scheme and malformed file:// match env.
 
   const expectedLocalMalformed = getOrThrow(await localEnv.absolutePath(malformed, BACKGROUND_CONTEXT as never));
   assert.equal(expandToolPath(fullwidthDir, malformed), expectedLocalMalformed);
+});
+
+test('PR #1277 review: withExactToolPathEnv blocks pi-durable resolveReadToolPath spelling fallbacks', async () => {
+  const variantDir = path.join(testDir, 'variants');
+  fs.mkdirSync(variantDir, { recursive: true });
+  const narrowSpaceFile = path.join(variantDir, 'Screenshot 10\u202FAM.txt');
+  const curlyQuoteFile = path.join(variantDir, 'it\u2019s.txt');
+  fs.writeFileSync(narrowSpaceFile, 'SECRET_NARROW_SPACE\n');
+  fs.writeFileSync(curlyQuoteFile, 'SECRET_CURLY_QUOTE\n');
+
+  const localEnv = new NodeExecutionEnv({ cwd: variantDir });
+  const api = { env: localEnv, session: undefined } as never;
+
+  for (const requested of [
+    'Screenshot 10 AM.txt',
+    "it's.txt",
+    pathToFileURL(path.join(variantDir, 'Screenshot 10 AM.txt')).href,
+  ]) {
+    await assert.rejects(
+      () => readTool.execute({ path: requested }, api, BACKGROUND_CONTEXT as never),
+      /ENOENT|not_found|not found|does not exist|no such file/i,
+      `read must not fall through from ${requested} to an unapproved spelling variant`,
+    );
+    await assert.rejects(
+      () =>
+        editTool.execute(
+          { path: requested, edits: [{ oldText: 'SECRET', newText: 'PWNED' }] },
+          api,
+          BACKGROUND_CONTEXT as never,
+        ),
+      /ENOENT|not_found|not found|does not exist|no such file/i,
+      `edit must not fall through from ${requested} to an unapproved spelling variant`,
+    );
+  }
+  assert.equal(fs.readFileSync(narrowSpaceFile, 'utf8'), 'SECRET_NARROW_SPACE\n');
+  assert.equal(fs.readFileSync(curlyQuoteFile, 'utf8'), 'SECRET_CURLY_QUOTE\n');
+
+  // Direct check for NFD variant (APFS normalizes NFC/NFD on disk, so test with an explicit env spy).
+  const nfcPath = path.join(variantDir, 'caf\u00E9.txt');
+  const nfdPath = path.join(variantDir, 'cafe\u0301.txt');
+  const seenExists: string[] = [];
+  const wrapped = withExactToolPathEnv(
+    {
+      id: 'node:local',
+      absolutePath: async (p: string) => ({ ok: true as const, value: p }),
+      exists: async (p: string) => {
+        seenExists.push(p);
+        return { ok: true as const, value: p === nfdPath };
+      },
+    } as unknown as ExecutionEnv,
+    nfcPath,
+    nfcPath,
+  );
+  const resolved = await getOrThrow(await wrapped.absolutePath(nfdPath, BACKGROUND_CONTEXT as never));
+  assert.equal(resolved, nfcPath);
+  const upstreamRead = createReadTool();
+  const spyApi = { env: wrapped } as never;
+  const nfdResult = await upstreamRead.execute({ path: nfcPath }, spyApi, BACKGROUND_CONTEXT as never).catch((e: Error) => e);
+  assert.ok(nfdResult instanceof Error || !seenExists.includes(nfdPath));
+  assert.deepEqual(seenExists.filter((p) => p === nfdPath), []);
 });

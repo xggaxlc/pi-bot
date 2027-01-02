@@ -53,6 +53,7 @@ export class ModelManager {
 
   refreshDirect(): Promise<void> {
     return this.update(async () => {
+      if (this.disposed) return;
       if (this.canUseRemoteCatalog && this.directConnection) {
         await this.directConnection.runtime.refresh({
           allowNetwork: true,
@@ -91,6 +92,7 @@ export class ModelManager {
    */
   syncRemoteCatalogs(): Promise<{ modelCount: number }> {
     return this.update(async () => {
+      if (this.disposed) return { modelCount: 0 };
       const runtime = this.models;
       const result = await runtime.refresh({
         allowNetwork: this.canUseRemoteCatalog,
@@ -119,6 +121,7 @@ export class ModelManager {
   private runtime: ModelRuntime | undefined;
   private baseRuntime: ModelRuntime | undefined;
   private disposed = false;
+  private disposePromise: Promise<void> | undefined;
   private initialized = false;
   private modelsJsonCache: ModelsJsonCacheEntry | null = null;
   private _catalogVersion = 0;
@@ -308,14 +311,13 @@ export class ModelManager {
    * Runs immediately (without waiting behind queued refreshes) so in-flight refreshes abort right away.
    * Safe to call multiple times.
    */
-  async dispose(): Promise<void> {
+  dispose(): Promise<void> {
     this.disposed = true;
-    const prevBase = this.baseRuntime;
-    const prevDirect = this.directConnection;
-    this.runtime = undefined;
-    this.baseRuntime = undefined;
-    this.directConnection = undefined;
-    await this.disposePair(prevBase, prevDirect, 'active');
+    return (this.disposePromise ??= (() => {
+      const [prevBase, prevDirect] = [this.baseRuntime, this.directConnection];
+      this.runtime = this.baseRuntime = this.directConnection = undefined;
+      return this.disposePair(prevBase, prevDirect, 'active');
+    })());
   }
 
   /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI.
@@ -452,14 +454,12 @@ export class ModelManager {
       try {
         this.authenticatedModels = await this.authenticatedCatalog(this.runtime);
       } catch (error) {
-        const failedBase = this.baseRuntime;
-        const failedDirect = this.directConnection;
-        this.runtime = undefined;
-        this.baseRuntime = undefined;
-        this.directConnection = undefined;
+        const [failedBase, failedDirect] = [this.baseRuntime, this.directConnection];
+        this.runtime = this.baseRuntime = this.directConnection = undefined;
         await this.disposePair(failedBase, failedDirect, 'failed init');
         throw error;
       }
+      if (this.disposed) return;
     }
     this._catalogVersion += 1;
     this.initialized = true;
