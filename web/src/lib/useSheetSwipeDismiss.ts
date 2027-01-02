@@ -172,6 +172,10 @@ export function useSheetSwipeDismiss({
     if (sheet?.dataset) {
       delete sheet.dataset.sheetInteracted;
     }
+    const overlay = overlayRef.current;
+    if (overlay?.dataset) {
+      delete overlay.dataset.sheetInteracted;
+    }
     return resetSession;
   }, [enabled, resetSession]);
 
@@ -362,7 +366,12 @@ export function useSheetSwipeDismiss({
           sheet.style.transition = 'none';
           const overlay = overlayRef.current;
           if (overlay) {
-            if (overlay.dataset) overlay.dataset.sheetDragging = 'true';
+            if (overlay.dataset) {
+              // Mirror sheetInteracted so the overlay's enter animation stays suppressed after
+              // snap-back cleanup removes sheetDragging (otherwise fade-in replays as a flash).
+              overlay.dataset.sheetInteracted = 'true';
+              overlay.dataset.sheetDragging = 'true';
+            }
             overlay.style.transition = 'none';
           }
         }
