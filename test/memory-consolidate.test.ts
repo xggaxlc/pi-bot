@@ -912,6 +912,101 @@ test('archive_to_topic skips the topic write when the body is already present (n
   assert.doesNotMatch(platform.memory.read('bot', bot).text, /待归档条目甲/);
 });
 
+// ---------------------------------------------------------------- 15b. issue #1290: archive dedupe is whole-block, never substring
+
+test('#1290: a longer topic block containing the body as a substring does not count as already archived', async () => {
+  const bot = makeBot('SubstringTopicBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:10:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '- 超时设为 3 秒' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore = '# 超时设置\n\n- 超时设为 3 秒时发生误报，应设为 30 秒\n';
+  platform.memory.writeTopic('bot', 'timeout-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'timeout-topic',
+        title: '超时设置',
+        indices: [1],
+        content: '- 超时设为 3 秒',
+      },
+    ],
+    briefing: { summary: '归档超时设置到主题', archived: ['timeout-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+
+  assert.equal(
+    platform.memory.readTopic('bot', 'timeout-topic.md', bot),
+    `${topicBefore.trimEnd()}\n\n---\n\n- 超时设为 3 秒\n`,
+    'the exact block is appended instead of being swallowed by the longer block',
+  );
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /超时设为 3 秒/, 'L1 original removed after the block landed');
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.archived, ['timeout-topic.md'], 'briefing reports the archive');
+  const events = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(events.some((ev) => ev.op === 'topic:timeout-topic.md'), true, 'topic write recorded');
+  assert.equal(
+    events.some((ev) => ev.op === 'remove' && ev.before.includes('超时设为 3 秒')),
+    true,
+    'L1 removal recorded',
+  );
+});
+
+test('archive_to_topic skips the write only on an exact whole multi-line block (separator-delimited)', async () => {
+  const bot = makeBot('ExactBlockTopicBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:20:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '多行归档原文' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore =
+    '# 多行主题\n\n- 已有条目甲\n\n---\n\n- 多行归档原文第一行\n- 多行归档原文第二行\n';
+  platform.memory.writeTopic('bot', 'multi-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'multi-topic',
+        title: '多行主题',
+        indices: [1],
+        content: '- 多行归档原文第一行\n- 多行归档原文第二行',
+      },
+    ],
+    briefing: { summary: '归档多行正文', archived: ['multi-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  assert.equal(platform.memory.readTopic('bot', 'multi-topic.md', bot), topicBefore, 'topic content stays untouched');
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  const events = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(events.some((ev) => ev.op.startsWith('topic:')), false, 'no topic event for an unchanged topic');
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /多行归档原文/);
+});
+
+test('archive_to_topic only accepts a whole multi-line block, not one line inside it', async () => {
+  const bot = makeBot('MultiLinePartialBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '- 甲行内容' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore = '# 多行主题\n\n- 甲行内容\n- 乙行内容\n';
+  platform.memory.writeTopic('bot', 'partial-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'partial-topic',
+        title: '多行主题',
+        indices: [1],
+        content: '- 甲行内容',
+      },
+    ],
+    briefing: { summary: '归档多行块中的一行', archived: ['partial-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  assert.equal(
+    platform.memory.readTopic('bot', 'partial-topic.md', bot),
+    `${topicBefore.trimEnd()}\n\n---\n\n- 甲行内容\n`,
+    'a single line of a multi-line block is not treated as an archived block',
+  );
+});
+
 // ---------------------------------------------------------------- 10. rollback guards (external edit / broken chain)
 
 test('rollback guards: external disk edit and broken internal event chain refuse the whole batch', async () => {
