@@ -731,16 +731,15 @@ function journalNote(op: MemoryOp, entries: readonly string[]): string {
   return '';
 }
 
+/** 同正文去重（只有 replace 会造出重复）：位置按首次出现；同组有 pin 条目时由 pin 那条存活，不丢 pin 与 m/src（#1289）。 */
 function dedupeByBody(entries: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
+  const kept = new Map<string, string>();
   for (const entry of entries) {
-    const body = entryBody(entry);
-    if (seen.has(body)) continue;
-    seen.add(body);
-    out.push(entry);
+    const prev = kept.get(entryBody(entry));
+    if (prev === undefined) kept.set(entryBody(entry), entry);
+    else if (entryMeta(prev)?.pin !== true && entryMeta(entry)?.pin === true) kept.set(entryBody(entry), entry);
   }
-  return out;
+  return [...kept.values()];
 }
 
 /**

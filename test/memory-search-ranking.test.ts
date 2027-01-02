@@ -3,7 +3,8 @@
  *
  * 三块各自的正反对照：
  * 1. `MemoryDb.searchDocs` / `searchChunks`：FTS MATCH 必须 `ORDER BY bm25()`（最相关的文档**故意最后插入**，
- *    无序 `LIMIT` 会先返回最早插入的弱匹配），候选池 = limit×4；LIKE 回退按时间倒序（短查询走 `likeDocs`，
+ *    无序 `LIMIT` 会先返回最早插入的弱匹配），同分时按时间倒序截断候选池（最新的同分命中必须先留在池里），
+ *    候选池 = limit×4；LIKE 回退按时间倒序（短查询走 `likeDocs`，
  *    语法错误走 catch 分支的 LIKE）。`searchChunks` 不再先截断后由 service 在 JS 里按 ts 排。
  * 2. `MemoryService.searchMemory`：融合排序（BM25 归一 + 时间衰减 + 层级权重），文档 L1 > topics > journal、
  *    文档/会话块都遵守时间衰减；输出行格式与审计行不变。
@@ -168,6 +169,47 @@ test('searchChunks ranks FTS hits by bm25(), pools limit×4, and LIKE rows by ts
       'LIKE fallback rows come back newest-ts first',
     );
     assert.ok(like.every((hit) => hit.bm25 === null));
+  });
+});
+
+test('searchDocs keeps the newest tied docs in the candidate pool when ties exceed limit×4 (issue #1294)', async () => {
+  await withDb((db) => {
+    const owner = { scope: 'bot' as const, owner: 'bot-1' };
+    // 5 identical bodies get the exact same bm25 score; limit=1 → pool=4 < 5, so the SQL LIMIT drops one tie
+    // before the JS-side tie-break can ever see it. Inserted oldest → newest.
+    for (let i = 0; i < 5; i += 1) {
+      addDoc(db, {
+        ...owner,
+        path: `${DOC_ROOT}/topics/tie-${i}.md`,
+        text: '请检查发布状态',
+        updatedAt: 1_000 + i,
+      });
+    }
+    const hits = db.searchDocs('请检查发布状态', [owner], 1);
+    assert.equal(hits.length, 4, 'pool = limit×4 still caps the candidate list');
+    assert.equal(hits[0]!.path, `${DOC_ROOT}/topics/tie-4.md`, 'the newest tied doc must survive the SQL cut');
+    assert.equal(hits[0]!.updatedAt, 1_004);
+    assert.deepEqual(
+      hits.map((hit) => hit.updatedAt),
+      [1_004, 1_003, 1_002, 1_001],
+      'tied hits come back newest-first, dropping the oldest',
+    );
+  });
+});
+
+test('searchChunks keeps the newest tied chunks in the candidate pool when ties exceed limit×4 (issue #1294)', async () => {
+  await withDb((db) => {
+    // Same shape as above: 5 identical texts share one bm25 score, limit=1 → pool=4 drops a tie in SQL.
+    db.indexChunksBatch(Array.from({ length: 5 }, (_, i) => chunk(i, '请检查发布状态', { ts: 1_000 + i })));
+    const hits = db.searchChunks('请检查发布状态', ['bot-1'], 1);
+    assert.equal(hits.length, 4, 'pool = limit×4 still caps the candidate list');
+    assert.equal(hits[0]!.entryId, '4', 'the newest (last-inserted) tied chunk must survive the SQL cut');
+    assert.equal(hits[0]!.ts, 1_004);
+    assert.deepEqual(
+      hits.map((hit) => hit.ts),
+      [1_004, 1_003, 1_002, 1_001],
+      'tied hits come back newest-first, dropping the oldest',
+    );
   });
 });
 

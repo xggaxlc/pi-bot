@@ -14,7 +14,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { bodyLength, entryMeta, renderUsage, splitEntries, stripEntryMeta } = await import('../src/memory/store.js');
+const { bodyLength, entryBody, entryMeta, renderUsage, splitEntries, stripEntryMeta } = await import('../src/memory/store.js');
 const { parseDistillDecision, validateAndApplyDistillDecision } = await import('../src/memory/distill.js');
 
 const created = platform.store.createBot({ name: 'MetaBot' });
@@ -130,6 +130,43 @@ test('distillation skips a pinned entry: replace and archive_to_topic both retur
   assert.deepEqual(archiveOutcome, { status: 'skipped', reason: 'pinned' });
   assert.equal(platform.memory.readTopic('bot', 'pinned-topic.md', bot), '', 'nothing was written to L3 either');
   assert.equal(platform.memory.read('bot', bot).entries.length, view.entries.length, 'L1 kept every entry');
+});
+
+test('replace 撞上另一条条目的正文时，去重留下 pinned 那条（m/src/pin 原样保留，两种顺序）', () => {
+  const plainBody = '发布前检查';
+  const pinnedBody = '发布前检查备份';
+  for (const pinnedFirst of [false, true]) {
+    const label = pinnedFirst ? '[pinned, 普通]' : '[普通, pinned]';
+    const dedupeBot = platform.store.createBot({ name: `DedupePinBot-${pinnedFirst ? 'PinnedFirst' : 'PlainFirst'}` });
+    const toolActor = { botId: dedupeBot.id, source: 'tool' as const };
+    const addEntry = (content: string, pin = false): void => {
+      const res = platform.memory.apply('bot', { action: 'add', content }, dedupeBot, pin ? { ...toolActor, pin: true } : toolActor);
+      assert.equal(res.ok, true, res.message);
+    };
+    if (pinnedFirst) {
+      addEntry(pinnedBody, true);
+      addEntry(plainBody);
+    } else {
+      addEntry(plainBody);
+      addEntry(pinnedBody, true);
+    }
+    const before = splitEntries(fs.readFileSync(platform.memory.fileFor('bot', dedupeBot), 'utf-8'));
+    const pinnedRaw = before.find((entry) => entryBody(entry) === pinnedBody)!;
+    assert.equal(entryMeta(pinnedRaw)?.pin, true, `${label}: precondition`);
+
+    const res = platform.memory.apply(
+      'bot',
+      { action: 'replace', oldText: plainBody, content: pinnedBody },
+      dedupeBot,
+      { botId: dedupeBot.id, source: 'flush' },
+    );
+    assert.equal(res.ok, true, res.message);
+
+    const after = splitEntries(fs.readFileSync(platform.memory.fileFor('bot', dedupeBot), 'utf-8'));
+    assert.equal(after.length, 1, `${label}: 同正文去重成一条`);
+    assert.equal(after[0], pinnedRaw, `${label}: 存活的是原来那条 pinned 条目（m/src/pin 原样）`);
+    assert.deepEqual(res.view.entries, [pinnedBody], `${label}: 模型视角只有这条正文`);
+  }
 });
 
 test('回滚工具先 dry-run 再 --write：只剥注释，正文与条目数不变', async () => {
