@@ -185,12 +185,18 @@ export function applyDmDistillDecision(input: {
     reason,
   });
 
+  // Apply that did not change MEMORY.md (duplicate add / unchanged replace) writes no event: report it as a
+  // no-op instead of `applied`, so it neither bumps consolidation activity nor notifies the scheduler (#1292).
+  const notLanded = (reason: string): DistillOutcome =>
+    applied ? { status: 'applied', action, reason } : { status: 'none', reason };
+
   if (profile.action === 'replace') {
     const index = profile.index ?? 0;
     const target = input.memoryEntries[index - 1];
     if (!target) return fail('index_out_of_range');
     if (input.pinnedIndices.has(index)) return fail('pinned');
 
+    const before = input.memory.read('bot', input.bot);
     const result = input.memory.apply(
       'bot',
       { action: 'replace', oldText: target, content: profile.content ?? '' },
@@ -198,12 +204,14 @@ export function applyDmDistillDecision(input: {
       actor,
     );
     if (!result.ok) return fail(`store_rejected:${result.message}`);
+    if (result.view.text === before.text) return notLanded('unchanged');
     return { status: 'applied', action: 'replace' };
   }
 
   if (!PIN_REQUEST.test(input.windowUserText)) return fail('add_requires_user_request');
   if (input.nearCap) return fail('over_capacity_add_forbidden');
 
+  const before = input.memory.read('bot', input.bot);
   const result = input.memory.apply('bot', { action: 'add', content: profile.content ?? '' }, input.bot, {
     ...actor,
     userText: input.windowUserText,
@@ -211,6 +219,7 @@ export function applyDmDistillDecision(input: {
     pin: true,
   });
   if (!result.ok) return fail(`store_rejected:${result.message}`);
+  if (result.view.text === before.text) return notLanded('duplicate');
   return { status: 'applied', action: 'add' };
 }
 

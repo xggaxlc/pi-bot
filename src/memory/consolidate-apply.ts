@@ -7,8 +7,9 @@ import { readText } from '../util/files.js';
 import type { MemoryActor, MemoryEvent } from '../contracts/memory.js';
 import type { MemoryDb } from './db.js';
 import type { ConsolidateBriefing } from './consolidate-state.js';
-import { stripLeadingH1 } from './consolidate-prompt.js';
+import { stripLeadingH1, MAX_BRIEFING_ITEM_CHARS } from './consolidate-prompt.js';
 import type { ConsolidateOp, ConsolidatePlan } from './consolidate-prompt.js';
+import { collapseOneLine } from './distill-trace.js';
 import { entryBody } from './store.js';
 import type { MemoryStore } from './store.js';
 import { nextTopicTextWithBlock, topicHasExactBlock } from './topic-archive.js';
@@ -254,9 +255,11 @@ function applyOneOp(
   actor: MemoryActor,
 ): 'applied' | 'noop' {
   if (op.action === 'add') {
+    const before = memory.read('bot', bot);
     const res = memory.apply('bot', { action: 'add', content: op.content }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
-    return 'applied';
+    // Duplicate add: the store answers ok without writing a file or an event — nothing landed.
+    return res.view.text === before.text ? 'noop' : 'applied';
   }
 
   if (op.action === 'remove') {
@@ -307,14 +310,48 @@ function applyOneOp(
   return 'applied';
 }
 
+/** Describe one landed op when the model's briefing list cannot be trusted positionally. */
+function describeExecutedOp(op: ConsolidateOp, snapshotEntries: readonly string[]): string {
+  if (op.action === 'remove') {
+    const target = snapshotEntries[op.index - 1];
+    return collapseOneLine(target ? entryBody(target) : `条目[${op.index}]`, MAX_BRIEFING_ITEM_CHARS);
+  }
+  if (op.action === 'archive_to_topic') {
+    return collapseOneLine(`${op.title}（${op.topic}）`, MAX_BRIEFING_ITEM_CHARS);
+  }
+  return collapseOneLine(op.content, MAX_BRIEFING_ITEM_CHARS);
+}
+
+/**
+ * Build one briefing stat list from the ops that actually landed. Model descriptions are positional to the ops
+ * of that action in plan order, so they are only trusted when the model listed exactly one item per op; a
+ * missing/partial/oversized list falls back to describing each landed op from its own data (issue #1292).
+ */
+function briefingItemsFor(input: {
+  planOps: readonly ConsolidateOp[];
+  modelItems: readonly string[];
+  executedOps: ReadonlySet<ConsolidateOp>;
+  snapshotEntries: readonly string[];
+}): string[] {
+  const { planOps, modelItems, executedOps, snapshotEntries } = input;
+  const aligned = modelItems.length === planOps.length ? modelItems : [];
+  const items: string[] = [];
+  planOps.forEach((op, ordinal) => {
+    if (!executedOps.has(op)) return;
+    items.push(aligned[ordinal] ?? describeExecutedOp(op, snapshotEntries));
+  });
+  return items;
+}
+
 /**
  * Apply a validated `ConsolidatePlan` to `bot` scope only via `MemoryStore` (`source: 'flush'`, one shared `batchId`).
  * Before writing, the live raw entries are re-read and compared verbatim with `snapshotEntries`: if the snapshot went
  * stale (user edit/pin/add/delete during the model wait), every op is skipped with zero writes and the conflict lands
  * in `briefing.pendingConflicts` (`skippedStaleCount`). Targets only ever match their verbatim snapshot entry, never a
- * substring. Pinned entries are skipped and recorded in `briefing.pendingConflicts`; unchanged `replace` ops are
- * no-ops. Briefing stat lists are reconciled with the ops that actually executed (never claiming skipped/no-op work).
- * Any write failure triggers a full rollback.
+ * substring. Pinned entries are skipped and recorded in `briefing.pendingConflicts`; unchanged `replace` ops and
+ * duplicate `add` ops are no-ops (no write, no event, not counted). Briefing stats are derived from the ops that
+ * actually landed, so a missing model description can never hide or invent work. Any write failure triggers a full
+ * rollback.
  */
 export function applyConsolidatePlan(input: {
   plan: ConsolidatePlan;
@@ -364,34 +401,14 @@ export function applyConsolidatePlan(input: {
 
   const safeOps: ConsolidateOp[] = [];
 
-  // Briefing lists correspond positionally to the model's ops in plan order: the k-th op of an action maps to
-  // item k of that action's briefing list (`added` / `merged` / `archived` / `removed`); `promoted` maps to the
-  // k-th `add` / `replace` op (facts promoted into L1). Track those ordinals so skipped or no-op ops can drop
-  // exactly their own entry instead of shifting the whole list.
-  const briefingOrdinal = new Map<ConsolidateOp, number>();
-  const promotedOrdinal = new Map<ConsolidateOp, number>();
-  const nextOrdinal: Record<ConsolidateOp['action'], number> = { add: 0, replace: 0, remove: 0, archive_to_topic: 0 };
-  let nextPromoted = 0;
-  for (const op of plan.ops) {
-    briefingOrdinal.set(op, nextOrdinal[op.action]);
-    nextOrdinal[op.action] += 1;
-    if (op.action === 'add' || op.action === 'replace') {
-      promotedOrdinal.set(op, nextPromoted);
-      nextPromoted += 1;
-    }
-  }
-  const executedOrdinals: Record<ConsolidateOp['action'], Set<number>> = {
-    add: new Set(),
-    replace: new Set(),
-    remove: new Set(),
-    archive_to_topic: new Set(),
+  const planOpsByAction: Record<ConsolidateOp['action'], ConsolidateOp[]> = {
+    add: [],
+    replace: [],
+    remove: [],
+    archive_to_topic: [],
   };
-  const executedPromotedOrdinals = new Set<number>();
-  const recordExecuted = (op: ConsolidateOp): void => {
-    executedOrdinals[op.action].add(briefingOrdinal.get(op)!);
-    const promotedIdx = promotedOrdinal.get(op);
-    if (promotedIdx !== undefined) executedPromotedOrdinals.add(promotedIdx);
-  };
+  for (const op of plan.ops) planOpsByAction[op.action].push(op);
+  const executedOps = new Set<ConsolidateOp>();
   let skippedPinnedCount = 0;
 
   for (const op of orderOps(plan.ops)) {
@@ -418,7 +435,7 @@ export function applyConsolidatePlan(input: {
           continue;
         }
         appliedCount += 1;
-        recordExecuted(op);
+        executedOps.add(op);
       }
     });
   } catch (error) {
@@ -442,21 +459,40 @@ export function applyConsolidatePlan(input: {
     .map((event) => event.id)
     .sort((a, b) => a - b);
 
-  const keepExecuted = (items: readonly string[], executed: ReadonlySet<number>): string[] =>
-    items.filter((_, ordinal) => executed.has(ordinal));
+  // `promoted` is a free-form list (no per-op correspondence), so it cannot be aligned to ops: keep the
+  // model's items whenever an add/replace actually landed, and never claim promotions when none did.
+  const promotedAny = [...planOpsByAction.add, ...planOpsByAction.replace].some((op) => executedOps.has(op));
 
   const briefing: ConsolidateBriefing = {
     batchId,
     botId: bot.id,
     at: now,
     summary: plan.briefing.summary,
-    // Never claim work that did not land: only entries whose corresponding op actually executed survive
-    // (pin-skipped and unchanged no-op ops drop their own claim without shifting later items).
-    added: keepExecuted(plan.briefing.added, executedOrdinals.add),
-    merged: keepExecuted(plan.briefing.merged, executedOrdinals.replace),
-    promoted: keepExecuted(plan.briefing.promoted, executedPromotedOrdinals),
-    archived: keepExecuted(plan.briefing.archived, executedOrdinals.archive_to_topic),
-    removed: keepExecuted(plan.briefing.removed, executedOrdinals.remove),
+    added: briefingItemsFor({
+      planOps: planOpsByAction.add,
+      modelItems: plan.briefing.added,
+      executedOps,
+      snapshotEntries,
+    }),
+    merged: briefingItemsFor({
+      planOps: planOpsByAction.replace,
+      modelItems: plan.briefing.merged,
+      executedOps,
+      snapshotEntries,
+    }),
+    promoted: promotedAny ? plan.briefing.promoted : [],
+    archived: briefingItemsFor({
+      planOps: planOpsByAction.archive_to_topic,
+      modelItems: plan.briefing.archived,
+      executedOps,
+      snapshotEntries,
+    }),
+    removed: briefingItemsFor({
+      planOps: planOpsByAction.remove,
+      modelItems: plan.briefing.removed,
+      executedOps,
+      snapshotEntries,
+    }),
     pendingConflicts,
     skillSuggestions: plan.briefing.skillSuggestions,
     eventIds,

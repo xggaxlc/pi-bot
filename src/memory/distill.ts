@@ -297,8 +297,11 @@ export function validateAndApplyDistillDecision(input: {
     if (input.nearCap && input.snapshotEntries.length > 0) {
       return { status: 'skipped', reason: 'over_capacity_add_forbidden' };
     }
+    const before = input.memory.read('bot', input.bot);
     const result = input.memory.apply('bot', { action: 'add', content: decision.content }, input.bot, actor);
     if (!result.ok) return { status: 'skipped', reason: `store_rejected:${result.message}` };
+    // Same body already in MEMORY.md: the store writes nothing (no event) — not a landed distillation.
+    if (result.view.text === before.text) return { status: 'none', reason: 'duplicate' };
     return { status: 'applied', action: 'add' };
   }
 
