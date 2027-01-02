@@ -12,6 +12,7 @@ import type { ConsolidateOp, ConsolidatePlan } from './consolidate-prompt.js';
 import { collapseOneLine } from './distill-trace.js';
 import { entryBody } from './store.js';
 import type { MemoryStore } from './store.js';
+import { nextTopicTextWithBlock, topicHasExactBlock } from './topic-archive.js';
 import {
   isUndoableMemoryOp,
   stripTopicsSection,
@@ -41,6 +42,7 @@ export interface ApplyConsolidateResult {
   briefing?: ConsolidateBriefing;
   appliedCount: number;
   skippedPinnedCount: number;
+  skippedStaleCount: number;
   reason?: string;
 }
 
@@ -227,9 +229,27 @@ function orderOps(ops: readonly ConsolidateOp[]): ConsolidateOp[] {
   return [...ops].sort((a, b) => rank(a) - rank(b));
 }
 
+/** Verbatim comparison of raw entries (metadata comments included): any difference means the snapshot is stale. */
+function sameRawEntries(snapshot: readonly string[], current: readonly string[]): boolean {
+  return snapshot.length === current.length && snapshot.every((entry, index) => entry === current[index]);
+}
+
+/**
+ * Resolve a 1-based snapshot index to its verbatim raw entry. The target must still exist **exactly** in the
+ * verified snapshot, so `MemoryStore.matchEntries` can only take its exact-match branch and never falls back to a
+ * substring hit on an entry the model never saw.
+ */
+function snapshotTarget(snapshotEntries: readonly string[], verified: readonly string[], index: number): string {
+  const target = snapshotEntries[index - 1];
+  if (!target) throw new BatchAbortError('index_out_of_range');
+  if (!verified.includes(target)) throw new BatchAbortError('stale_snapshot_target');
+  return target;
+}
+
 function applyOneOp(
   op: ConsolidateOp,
   snapshotEntries: readonly string[],
+  verifiedEntries: readonly string[],
   memory: MemoryStore,
   bot: BotConfig,
   actor: MemoryActor,
@@ -243,16 +263,14 @@ function applyOneOp(
   }
 
   if (op.action === 'remove') {
-    const target = snapshotEntries[op.index - 1];
-    if (!target) throw new BatchAbortError('index_out_of_range');
+    const target = snapshotTarget(snapshotEntries, verifiedEntries, op.index);
     const res = memory.apply('bot', { action: 'remove', oldText: target }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
     return 'applied';
   }
 
   if (op.action === 'replace') {
-    const target = snapshotEntries[op.index - 1];
-    if (!target) throw new BatchAbortError('index_out_of_range');
+    const target = snapshotTarget(snapshotEntries, verifiedEntries, op.index);
     if (entryBody(target) === op.content.trim()) return 'noop';
     const res = memory.apply('bot', { action: 'replace', oldText: target, content: op.content }, bot, actor);
     if (!res.ok) throw new BatchAbortError(`store_rejected:${res.message}`);
@@ -261,23 +279,23 @@ function applyOneOp(
 
   const cleanBody = stripLeadingH1(op.content);
   if (!cleanBody) throw new BatchAbortError('empty_content');
-  const targetEntries = op.indices.map((idx) => {
-    const target = snapshotEntries[idx - 1];
-    if (!target) throw new BatchAbortError('index_out_of_range');
-    return target;
-  });
+  const targetEntries = op.indices.map((idx) => snapshotTarget(snapshotEntries, verifiedEntries, idx));
 
   const existingTopic = memory.readTopic('bot', op.topic, bot);
-  const nextTopicText = !existingTopic.trim()
-    ? `# ${op.title}\n\n${cleanBody}\n`
-    : existingTopic.includes(cleanBody)
-      ? existingTopic
-      : `${existingTopic.trimEnd()}\n\n---\n\n${cleanBody}\n`;
+  // Dedupe only on a whole archive block: a substring match would treat a longer block
+  // (`- 超时设为 3 秒时发生误报`) as holding a shorter fact (`- 超时设为 3 秒`) and then drop the L1 original (#1290).
+  const nextTopicText = nextTopicTextWithBlock(existingTopic, op.title, cleanBody);
 
-  // Topic already holds this body: skip the write so no `before === after` no-op event is recorded.
+  // Topic already holds this exact block: skip the write so no `before === after` no-op event is recorded.
   if (nextTopicText !== existingTopic) {
     const topicRes = memory.writeTopic('bot', op.topic, nextTopicText, bot, actor);
     if (!topicRes.ok) throw new BatchAbortError(`store_rejected:${topicRes.message}`);
+  }
+
+  // The L1 originals may only go once the topic is confirmed to hold this exact block: an unconfirmed write
+  // aborts the batch (rolling everything back) instead of losing the only complete copy.
+  if (!topicHasExactBlock(memory.readTopic('bot', op.topic, bot), cleanBody)) {
+    throw new BatchAbortError('topic_archive_unconfirmed');
   }
 
   for (const oldText of targetEntries) {
@@ -327,9 +345,13 @@ function briefingItemsFor(input: {
 
 /**
  * Apply a validated `ConsolidatePlan` to `bot` scope only via `MemoryStore` (`source: 'flush'`, one shared `batchId`).
- * Pinned entries are skipped and recorded in `briefing.pendingConflicts`; unchanged `replace` ops and duplicate
- * `add` ops are no-ops (no write, no event, not counted). Briefing stats are derived from the ops that actually
- * landed, so a missing model description can never hide or invent work. Any write failure triggers a full rollback.
+ * Before writing, the live raw entries are re-read and compared verbatim with `snapshotEntries`: if the snapshot went
+ * stale (user edit/pin/add/delete during the model wait), every op is skipped with zero writes and the conflict lands
+ * in `briefing.pendingConflicts` (`skippedStaleCount`). Targets only ever match their verbatim snapshot entry, never a
+ * substring. Pinned entries are skipped and recorded in `briefing.pendingConflicts`; unchanged `replace` ops and
+ * duplicate `add` ops are no-ops (no write, no event, not counted). Briefing stats are derived from the ops that
+ * actually landed, so a missing model description can never hide or invent work. Any write failure triggers a full
+ * rollback.
  */
 export function applyConsolidatePlan(input: {
   plan: ConsolidatePlan;
@@ -344,7 +366,39 @@ export function applyConsolidatePlan(input: {
   const batchId = makeBatchId();
   const actor: MemoryActor = { botId: bot.id, conversationId: null, source: 'flush' };
 
+  // The model call waited; re-read the live raw entries (metadata comments included) and compare verbatim with
+  // the snapshot the plan was computed from. Any edit/pin/add/delete in between means old indices and old
+  // targets are no longer trustworthy: skip every op without writing or emitting memory_events, and report it.
+  const currentEntries = memory.entriesRaw('bot', bot);
+  const snapshotStale = !sameRawEntries(snapshotEntries, currentEntries);
   const pendingConflicts = [...plan.briefing.pendingConflicts];
+
+  if (snapshotStale && plan.ops.length > 0) {
+    pendingConflicts.push(
+      `快照已过期：模型等待期间记忆已被修改（快照 ${snapshotEntries.length} 条 → 当前 ${currentEntries.length} 条），` +
+        `已跳过本次全部 ${plan.ops.length} 个操作，未改动用户最新内容，请人工确认冲突。`,
+    );
+    log.warn(
+      `consolidation snapshot stale for bot ${bot.id} (${snapshotEntries.length} → ${currentEntries.length} entries); ` +
+        `skipping ${plan.ops.length} op(s)`,
+    );
+    const briefing: ConsolidateBriefing = {
+      batchId,
+      botId: bot.id,
+      at: now,
+      summary: plan.briefing.summary,
+      added: [],
+      merged: [],
+      promoted: [],
+      archived: [],
+      removed: [],
+      pendingConflicts,
+      skillSuggestions: plan.briefing.skillSuggestions,
+      eventIds: [],
+    };
+    return { ok: true, batchId, briefing, appliedCount: 0, skippedPinnedCount: 0, skippedStaleCount: plan.ops.length };
+  }
+
   const safeOps: ConsolidateOp[] = [];
 
   const planOpsByAction: Record<ConsolidateOp['action'], ConsolidateOp[]> = {
@@ -373,7 +427,7 @@ export function applyConsolidatePlan(input: {
   try {
     memory.withBatch(batchId, () => {
       for (const op of safeOps) {
-        const outcome = applyOneOp(op, snapshotEntries, memory, bot, actor);
+        const outcome = applyOneOp(op, snapshotEntries, currentEntries, memory, bot, actor);
         if (outcome === 'noop') {
           if (op.action === 'replace') {
             pendingConflicts.push(`已跳过内容未变化的 replace 操作（条目 [${op.index}]），记忆未改动。`);
@@ -397,7 +451,7 @@ export function applyConsolidatePlan(input: {
     } catch (rollbackError) {
       log.warn(`rollback after failed consolidation ${batchId} threw`, rollbackError);
     }
-    return { ok: false, batchId, appliedCount: 0, skippedPinnedCount, reason };
+    return { ok: false, batchId, appliedCount: 0, skippedPinnedCount, skippedStaleCount: 0, reason };
   }
 
   const eventIds = memoryDb
@@ -444,5 +498,5 @@ export function applyConsolidatePlan(input: {
     eventIds,
   };
 
-  return { ok: true, batchId, briefing, appliedCount, skippedPinnedCount };
+  return { ok: true, batchId, briefing, appliedCount, skippedPinnedCount, skippedStaleCount: 0 };
 }

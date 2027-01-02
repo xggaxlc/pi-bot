@@ -4,6 +4,7 @@ import type { BotConfig } from '../domain/types.js';
 import { createLogger } from '../log.js';
 import type { MemoryStore } from './store.js';
 import { bumpConsolidationActivity } from './consolidate-state.js';
+import { nextTopicTextWithBlock, topicHasExactBlock } from './topic-archive.js';
 import {
   CAPACITY_REPLACE_ONLY_RATIO,
   MAX_DISTILLED_ENTRY_CHARS,
@@ -217,15 +218,17 @@ function applyArchiveToTopicDecision(input: {
   if (!cleanBody) return { status: 'skipped', reason: 'empty_content' };
 
   const existingTopic = input.memory.readTopic('bot', decision.topic, input.bot);
-  const nextTopicText = !existingTopic.trim()
-    ? `# ${decision.title}\n\n${cleanBody}\n`
-    : existingTopic.includes(cleanBody)
-      ? existingTopic
-      : `${existingTopic.trimEnd()}\n\n---\n\n${cleanBody}\n`;
-
-  const topicWrite = input.memory.writeTopic('bot', decision.topic, nextTopicText, input.bot, actor);
-  if (!topicWrite.ok) {
-    return { status: 'skipped', reason: `store_rejected:${topicWrite.message}` };
+  // Whole-block dedupe only: a substring match would swallow a shorter fact inside a longer block (#1290).
+  const nextTopicText = nextTopicTextWithBlock(existingTopic, decision.title, cleanBody);
+  if (nextTopicText !== existingTopic) {
+    const topicWrite = input.memory.writeTopic('bot', decision.topic, nextTopicText, input.bot, actor);
+    if (!topicWrite.ok) {
+      return { status: 'skipped', reason: `store_rejected:${topicWrite.message}` };
+    }
+  }
+  // Keep the L1 originals until the topic is confirmed to carry this exact block.
+  if (!topicHasExactBlock(input.memory.readTopic('bot', decision.topic, input.bot), cleanBody)) {
+    return { status: 'skipped', reason: 'topic_archive_unconfirmed' };
   }
 
   let removedCount = 0;

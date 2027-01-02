@@ -26,6 +26,10 @@
  *     that actually landed even when the model's briefing is empty; `promoted` is a free list (kept when an add /
  *     replace landed, dropped when none did); duplicate add in both distill paths neither bumps activity nor
  *     notifies `onConsolidationActivity`
+ * 17. A `replace` that lands on another (pinned) entry's body de-duplicates onto the pinned entry in either order
+ *     (#1289) and the batch still rolls back cleanly
+ * 18. Stale snapshot protection: if memory was edited/pinned/added/deleted during the model wait, the whole plan is
+ *     skipped with zero memory_events and the conflict lands in `briefing.pendingConflicts`
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -62,6 +66,7 @@ const {
   rollbackConsolidationBatch,
 } = await import('../src/memory/consolidate.js');
 const { applyConsolidatePlan } = await import('../src/memory/consolidate-apply.js');
+const { entryBody, entryMeta } = await import('../src/memory/store.js');
 const { saveConsolidateBriefing } = await import('../src/memory/consolidate-state.js');
 const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
 const { applyDmDistillDecision, distillDmMemory, distillStateKey, distillTaskMemory } = await import(
@@ -919,6 +924,101 @@ test('archive_to_topic skips the topic write when the body is already present (n
   assert.doesNotMatch(platform.memory.read('bot', bot).text, /待归档条目甲/);
 });
 
+// ---------------------------------------------------------------- 15b. issue #1290: archive dedupe is whole-block, never substring
+
+test('#1290: a longer topic block containing the body as a substring does not count as already archived', async () => {
+  const bot = makeBot('SubstringTopicBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:10:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '- 超时设为 3 秒' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore = '# 超时设置\n\n- 超时设为 3 秒时发生误报，应设为 30 秒\n';
+  platform.memory.writeTopic('bot', 'timeout-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'timeout-topic',
+        title: '超时设置',
+        indices: [1],
+        content: '- 超时设为 3 秒',
+      },
+    ],
+    briefing: { summary: '归档超时设置到主题', archived: ['timeout-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+
+  assert.equal(
+    platform.memory.readTopic('bot', 'timeout-topic.md', bot),
+    `${topicBefore.trimEnd()}\n\n---\n\n- 超时设为 3 秒\n`,
+    'the exact block is appended instead of being swallowed by the longer block',
+  );
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /超时设为 3 秒/, 'L1 original removed after the block landed');
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.archived, ['timeout-topic.md'], 'briefing reports the archive');
+  const events = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(events.some((ev) => ev.op === 'topic:timeout-topic.md'), true, 'topic write recorded');
+  assert.equal(
+    events.some((ev) => ev.op === 'remove' && ev.before.includes('超时设为 3 秒')),
+    true,
+    'L1 removal recorded',
+  );
+});
+
+test('archive_to_topic skips the write only on an exact whole multi-line block (separator-delimited)', async () => {
+  const bot = makeBot('ExactBlockTopicBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:20:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '多行归档原文' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore =
+    '# 多行主题\n\n- 已有条目甲\n\n---\n\n- 多行归档原文第一行\n- 多行归档原文第二行\n';
+  platform.memory.writeTopic('bot', 'multi-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'multi-topic',
+        title: '多行主题',
+        indices: [1],
+        content: '- 多行归档原文第一行\n- 多行归档原文第二行',
+      },
+    ],
+    briefing: { summary: '归档多行正文', archived: ['multi-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  assert.equal(platform.memory.readTopic('bot', 'multi-topic.md', bot), topicBefore, 'topic content stays untouched');
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  const events = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(events.some((ev) => ev.op.startsWith('topic:')), false, 'no topic event for an unchanged topic');
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /多行归档原文/);
+});
+
+test('archive_to_topic only accepts a whole multi-line block, not one line inside it', async () => {
+  const bot = makeBot('MultiLinePartialBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '- 甲行内容' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore = '# 多行主题\n\n- 甲行内容\n- 乙行内容\n';
+  platform.memory.writeTopic('bot', 'partial-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'partial-topic',
+        title: '多行主题',
+        indices: [1],
+        content: '- 甲行内容',
+      },
+    ],
+    briefing: { summary: '归档多行块中的一行', archived: ['partial-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  assert.equal(
+    platform.memory.readTopic('bot', 'partial-topic.md', bot),
+    `${topicBefore.trimEnd()}\n\n---\n\n- 甲行内容\n`,
+    'a single line of a multi-line block is not treated as an archived block',
+  );
+});
+
 // ---------------------------------------------------------------- 10. rollback guards (external edit / broken chain)
 
 test('rollback guards: external disk edit and broken internal event chain refuse the whole batch', async () => {
@@ -1219,4 +1319,165 @@ test('duplicate add in DM distillation neither bumps activity nor notifies onCon
   assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 0, 'duplicate add must not bump activity');
   assert.deepEqual(notifyCalls, [], 'duplicate add must not notify the consolidation scheduler');
   assert.equal(platform.memory.read('bot', bot).entries.length, 1, 'no second entry was written');
+});
+
+// ---------------------------------------------------------------- 12. replace onto a pinned body keeps the pin (#1289)
+
+test('replace 把普通条目改成另一条 pinned 条目的正文：去重后留下带 pin 的那条（两种顺序），整批回滚仍一致', async () => {
+  const plainBody = '发布前检查';
+  const pinnedBody = '发布前检查备份';
+  for (const pinnedFirst of [false, true]) {
+    const label = pinnedFirst ? '[pinned, 普通]' : '[普通, pinned]';
+    const bot = makeBot(`DedupePinBot-${pinnedFirst ? 'PinnedFirst' : 'PlainFirst'}`, { autoReview: 'both' });
+    const nowRef = { value: Date.parse('2027-01-04T09:00:00Z') };
+    const toolActor = { botId: bot.id, source: 'tool' as const };
+    const addEntry = (content: string, pin = false): void => {
+      const res = platform.memory.apply('bot', { action: 'add', content }, bot, pin ? { ...toolActor, pin: true } : toolActor);
+      assert.equal(res.ok, true, res.message);
+    };
+    if (pinnedFirst) {
+      addEntry(pinnedBody, true);
+      addEntry(plainBody);
+    } else {
+      addEntry(plainBody);
+      addEntry(pinnedBody, true);
+    }
+
+    const before = platform.memory.entriesRaw('bot', bot);
+    assert.equal(before.length, 2, label);
+    const pinnedRaw = before.find((entry) => entryBody(entry) === pinnedBody)!;
+    assert.equal(entryMeta(pinnedRaw)?.pin, true, `${label}: precondition «${pinnedBody}» is pinned`);
+    const plainIndex = before.findIndex((entry) => entryBody(entry) === plainBody) + 1;
+    const beforeText = platform.memory.read('bot', bot).text;
+
+    const reply = JSON.stringify({
+      ops: [{ action: 'replace', index: plainIndex, content: pinnedBody }],
+      briefing: { summary: '把普通条目并进受保护的备份条目', merged: ['合并到备份条目'] },
+    });
+    const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+    assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' }, label);
+
+    const after = platform.memory.entriesRaw('bot', bot);
+    assert.equal(after.length, 1, `${label}: 同正文去重成一条`);
+    assert.equal(entryBody(after[0]!), pinnedBody, `${label}: 留下的是 pinned 正文`);
+    assert.equal(after[0], pinnedRaw, `${label}: 存活的是原来那条 pinned 条目（m/src/pin 原样）`);
+    assert.deepEqual(platform.memory.read('bot', bot).entries, [pinnedBody], `${label}: 模型看到的就是这一条`);
+
+    const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+    assert.deepEqual(briefing.merged, ['合并到备份条目'], `${label}: replace 已执行，简报照记`);
+    assert.equal(briefing.eventIds.length, 1, `${label}: 一笔 L1 事件`);
+
+    // Ledger before/after stay text snapshots: the rollback pre-flight (disk after match) passes and undoes cleanly.
+    const rolled = rollbackConsolidationBatch(
+      platform.memory,
+      platform.memoryDb,
+      briefing.batchId,
+      { botId: bot.id, source: 'ui' },
+      { expect: { scope: 'bot', owner: bot.id }, bot },
+    );
+    assert.equal(rolled.ok, true, `${label}: ${rolled.message}`);
+    assert.equal(platform.memory.read('bot', bot).text, beforeText, `${label}: 回滚恢复原文`);
+  }
+});
+
+// ---------------------------------------------------------------- 13. stale snapshot protection
+
+test('stale snapshot: remove planned before the user edited+pinned the entry is skipped and reported', async () => {
+  const bot = makeBot('StaleRemoveBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T02:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '发布前检查' }, bot, { botId: bot.id, source: 'tool' });
+
+  const reply = JSON.stringify({
+    ops: [{ action: 'remove', index: 1 }],
+    briefing: { summary: '删掉过时的发布前检查', removed: ['发布前检查'] },
+  });
+  const models = makeStubModels([reply], [], () => {
+    // 模型返回前，用户从 UI 把该条改成新正文并保存（新条目自动带 pin）。
+    platform.memory.replaceAll('bot', '发布前检查备份', bot, { botId: bot.id, source: 'ui' });
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(models, nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'none', reason: 'stale_snapshot' });
+
+  const raw = platform.memory.entriesRaw('bot', bot);
+  assert.equal(raw.length, 1);
+  assert.match(raw[0]!, /^发布前检查备份 /);
+  assert.match(raw[0]!, /pin/);
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.eventIds, [], 'stale plan must not write any memory_events');
+  assert.deepEqual(briefing.removed, [], 'skipped stale remove must not be reported as removed');
+  assert.equal(platform.memoryDb.eventsByBatch(briefing.batchId).length, 0);
+  assert.equal(
+    platform.memoryDb.events('bot', bot.id, 50).some((ev) => ev.op === 'remove'),
+    false,
+    'no remove event may be recorded for the user entry',
+  );
+  assert.match(briefing.pendingConflicts.join('\n'), /快照已过期/);
+  const briefingText = await callBriefingTool(bot);
+  assert.match(briefingText, /待确认冲突（1）：[\s\S]*快照已过期/);
+});
+
+test('stale snapshot: replace planned before the user edited+pinned the entry leaves the user version untouched', async () => {
+  const bot = makeBot('StaleReplaceBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T02:30:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '发布前检查' }, bot, { botId: bot.id, source: 'tool' });
+  platform.memory.apply('bot', { action: 'add', content: '另一条普通条目' }, bot, {
+    botId: bot.id,
+    source: 'tool',
+  });
+
+  let textAfterUserEdit = '';
+  const reply = JSON.stringify({
+    ops: [{ action: 'replace', index: 1, content: '发布前检查（整合整理版）' }],
+    briefing: { summary: '整理发布前检查', merged: ['发布前检查（整合整理版）'] },
+  });
+  const models = makeStubModels([reply], [], () => {
+    platform.memory.apply('bot', { action: 'replace', oldText: '发布前检查', content: '发布前检查备份' }, bot, {
+      botId: bot.id,
+      source: 'ui',
+    });
+    textAfterUserEdit = platform.memory.read('bot', bot).text;
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(models, nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'none', reason: 'stale_snapshot' });
+
+  assert.equal(platform.memory.read('bot', bot).text, textAfterUserEdit, 'user edit must stay untouched');
+  const raw = platform.memory.entriesRaw('bot', bot);
+  assert.match(raw[0]!, /^发布前检查备份 /);
+  assert.match(raw[0]!, /pin/);
+  assert.match(raw[1]!, /^另一条普通条目 /);
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.eventIds, []);
+  assert.deepEqual(briefing.merged, [], 'stale replace must not be claimed as merged');
+  assert.equal(platform.memoryDb.eventsByBatch(briefing.batchId).length, 0);
+  assert.match(briefing.pendingConflicts.join('\n'), /快照已过期/);
+});
+
+test('fresh snapshot: remove and replace still apply normally without a stale conflict', async () => {
+  const bot = makeBot('FreshSnapshotBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T03:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '待替换条目' }, bot, { botId: bot.id, source: 'tool' });
+  platform.memory.apply('bot', { action: 'add', content: '待删除条目' }, bot, { botId: bot.id, source: 'tool' });
+
+  const reply = JSON.stringify({
+    ops: [
+      { action: 'replace', index: 1, content: '已整理条目' },
+      { action: 'remove', index: 2 },
+    ],
+    briefing: { summary: '正常整理', merged: ['已整理条目'], removed: ['待删除条目'] },
+  });
+  const outcome = await consolidateBotMemory(
+    bot.id,
+    createDeps(makeStubModels([reply], []), nowRef),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+
+  const view = platform.memory.read('bot', bot);
+  assert.match(view.text, /已整理条目/);
+  assert.doesNotMatch(view.text, /待删除条目/);
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.merged, ['已整理条目']);
+  assert.deepEqual(briefing.removed, ['待删除条目']);
+  assert.equal(briefing.pendingConflicts.length, 0);
+  assert.equal(platform.memoryDb.eventsByBatch(briefing.batchId).length, 2);
 });
