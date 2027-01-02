@@ -1286,6 +1286,287 @@ test('createRequire 工厂名与 module 命名空间被局部绑定遮蔽后不�
   }
 });
 
+test('外层遮蔽后内层用未遮蔽工厂/命名空间重新声明真实 createRequire 加载器必须恢复计边（#1278）', () => {
+  const baseTree = {
+    'src/runtime/thing.js': ['export const thing = 1;'],
+    'scripts/check-arch-baseline.json': JSON.stringify({ imports: {}, fileLines: {} }),
+  };
+
+  // 必须报红且仅计 1 条真实边（外层普通回调若被误计会多出悬空边或 2 条边）
+  const mustReportCases: Array<[string, string, string[]]> = [
+    [
+      'issue-1278-nested-mod-createRequire',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  return function load() {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'outer-make-callback-with-inner-real-loader',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  require("./outer-cb");',
+        '  return function load() {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'outer-require-param-inner-aliased-factory',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'export function f(require) {',
+        '  require("./outer-cb");',
+        '  return () => {',
+        '    const require = make(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'inner-block-redecl-and-re-shadow-after-block',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require) {',
+        '  {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    const v = require("../runtime/thing.js");',
+        '    void v;',
+        '  }',
+        '  return require("./after-block-still-shadowed");',
+        '}',
+      ],
+    ],
+    [
+      'inner-switch-case-redecl-with-shadowed-discriminant',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require) {',
+        '  switch (require("./discriminant-still-shadowed")) {',
+        '    case 0:',
+        '      const require = mod.createRequire(import.meta.url);',
+        '      return require("../runtime/thing.js");',
+        '    default:',
+        '      return null;',
+        '  }',
+        '}',
+      ],
+    ],
+    [
+      'inner-if-var-redecl-and-after-if-still-shadowed',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require, cond) {',
+        '  if (cond) {',
+        '    var require = mod.createRequire(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  }',
+        '  return require("./after-if-still-shadowed");',
+        '}',
+      ],
+    ],
+    [
+      'restored-loader-inherited-then-reshadowed',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  return function load() {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    const cb = (require) => require("./reshadowed");',
+        '    void cb;',
+        '    return () => require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'hoisted-shadowed-var-does-not-suppress-sibling-loader',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(cb) {',
+        '  if (cb) {',
+        '    const make = cb;',
+        '    var require = make(import.meta.url);',
+        '    require("./block-var-shadowed");',
+        '  }',
+        '  return function load() {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'default-param-stays-shadowed-while-body-restores',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  return function load(x = require("./default-param-shadowed")) {',
+        '    void x;',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    return require("../runtime/thing.js");',
+        '  };',
+        '}',
+      ],
+    ],
+  ];
+
+  for (const [label, filePath, lines] of mustReportCases) {
+    const red = runGuard({ ...baseTree, [filePath]: lines });
+    assert.equal(red.status, 1, `${label} 必须报跨层违规：\n${red.output}`);
+    assert.match(red.output, new RegExp(`${filePath.replace('.', '\\.')} -> src/runtime/thing\\.js`));
+    assert.match(red.output, /src\/db 不得依赖 src\/runtime/);
+    assert.match(red.output, /1 条依赖边/, `${label} 仅应计入 1 条真实依赖边：\n${red.output}`);
+    assert.doesNotMatch(red.output, /解析不到模块文件/, `${label} 不应把被遮蔽回调计为悬空边：\n${red.output}`);
+  }
+
+  // 对照：外层普通回调、内层同时遮蔽工厂/命名空间、未重新声明、或同作用域被 var 覆盖时仍不得计边
+  const stillShadowedCases: Array<[string, string, string[]]> = [
+    [
+      'outer-callback-only',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  void mod;',
+        '  return require("./outer-cb");',
+        '}',
+      ],
+    ],
+    [
+      'inner-shadows-mod-too',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  return function load(mod) {',
+        '    const require = mod.createRequire(import.meta.url);',
+        '    return require("./shadowed-mod");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'inner-reuses-shadowed-make',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  void mod;',
+        '  return function load() {',
+        '    const require = make(import.meta.url);',
+        '    return require("./still-shadowed-make");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'inner-without-redeclaration',
+      'src/db/a.js',
+      [
+        'import { createRequire as make } from "node:module";',
+        'import * as mod from "node:module";',
+        'export function f(make) {',
+        '  const require = make(import.meta.url);',
+        '  void mod;',
+        '  return function load() {',
+        '    return require("./no-redecl");',
+        '  };',
+        '}',
+      ],
+    ],
+    [
+      'inner-if-same-block-var-overwrite',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require, cond, cb) {',
+        '  if (cond) {',
+        '    var require = mod.createRequire(import.meta.url);',
+        '    var require = cb;',
+        '    return require("./same-block-var-shadowed");',
+        '  }',
+        '  return null;',
+        '}',
+      ],
+    ],
+    [
+      'inner-if-nested-var-overwrite',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require, cond, cond2, cb) {',
+        '  if (cond) {',
+        '    var require = mod.createRequire(import.meta.url);',
+        '    if (cond2) {',
+        '      var require = cb;',
+        '    }',
+        '    return require("./nested-var-shadowed");',
+        '  }',
+        '  return null;',
+        '}',
+      ],
+    ],
+    [
+      'inner-switch-var-overwrite',
+      'src/db/a.js',
+      [
+        'import * as mod from "node:module";',
+        'export function f(require, x, cb) {',
+        '  switch (x) {',
+        '    case 0:',
+        '      var require = mod.createRequire(import.meta.url);',
+        '      break;',
+        '    case 1:',
+        '      var require = cb;',
+        '      return require("./switch-var-shadowed");',
+        '  }',
+        '  return null;',
+        '}',
+      ],
+    ],
+  ];
+
+  for (const [label, filePath, lines] of stillShadowedCases) {
+    const ok = runGuard({ ...baseTree, [filePath]: lines });
+    assert.equal(ok.status, 0, `${label} 不应误报：\n${ok.output}`);
+    assert.match(ok.output, /0 条依赖边/, `${label} 不应计入依赖边：\n${ok.output}`);
+  }
+});
+
 test('kernel-plugins-no-host-internals 默认拒绝：非白名单宿主目录与 kernel 内部文件均红，仅放行自身/contracts/public.ts', () => {
   const forbidden: Array<[string, string, Record<string, string[]>]> = [
     ['domain', '../../src/domain/thing.js', {}],
