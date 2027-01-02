@@ -19,6 +19,60 @@ export interface MemoryEvent {
    * `null` / 缺省 = 旧账本没记这个字段（撤销按原语义走）。
    */
   beforeExisted?: boolean | null;
+  /**
+   * 自动整合（Phase 1 consolidate）的一次批次标识：同一批变更共享一个 `batchId`，用于按批回滚
+   * （`MemoryDb.eventsByBatch`）。`null` / 缺省 = 不是批次写入。
+   */
+  batchId?: string | null;
+}
+
+/** `recall_signals.kind`：命中的是记忆文档（doc）还是历史会话块（chunk）。 */
+export type RecallSignalKind = 'doc' | 'chunk';
+
+/**
+ * 一次检索命中的召回账本输入行（`MemoryDb.recordRecallSignals` 批量 upsert）。
+ * 只带查询的短哈希指纹，**绝不带原查询文本**（与 `search` 审计行同一条红线）。
+ */
+export interface RecallSignalInput {
+  scope: string;
+  owner: string;
+  kind: RecallSignalKind;
+  /** doc = 记忆文件路径；chunk = `conversationId#entryId`。 */
+  key: string;
+  /** 查询文本的短哈希指纹（不可逆）。 */
+  queryHash: string;
+  /** 命中时刻（epoch ms）。 */
+  at: number;
+}
+
+/** `MemoryDb.topRecallSignals` 返回的一行（整合消费：哪些记忆被反复检索）。 */
+export interface RecallSignalSummary {
+  kind: string;
+  key: string;
+  hits: number;
+  distinctQueries: number;
+  lastHitAt: number;
+}
+
+/** `MemoryDb.searchDocs` 的候选行：service 层据此做 BM25/衰减/层级融合排序。 */
+export interface DocSearchHit {
+  path: string;
+  text: string;
+  scope: string;
+  /** FTS5 `bm25()` 原始分（越负越相关）；LIKE 回退行为 `null`。 */
+  bm25: number | null;
+  /** `memory_docs.updated_at`（epoch ms）——时间衰减的输入。 */
+  updatedAt: number;
+}
+
+/** `MemoryDb.searchChunks` 的候选行。 */
+export interface ChunkSearchHit {
+  text: string;
+  ts: number;
+  conversationId: string;
+  entryId: string;
+  /** FTS5 `bm25()` 原始分（越负越相关）；LIKE 回退行为 `null`。 */
+  bm25: number | null;
 }
 
 /**

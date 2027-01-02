@@ -51,7 +51,8 @@ const OLD_USER_AT = Date.now() - 120_000; // two minutes ago: a real `at`, genui
 // Indexing runs from the conversation subscription, exactly like production.
 platform.subscribe(conversationId);
 await sleep(200);
-await append('user', 'userneedle sharedterm older message', OLD_USER_AT);
+// 两条词文等长（43 字符）：Phase 0 融合排序后 bm25 相关度打平，顺序才真正由时间衰减决定（下面第二条用例）。
+await append('user', 'userneedle sharedterm older message plus ok', OLD_USER_AT);
 await append('assistant', 'assistantneedle sharedterm generated answer');
 
 after(async () => {

@@ -183,7 +183,7 @@ test('路由 409：platform → external → possible → self 的排序、canKi
     processes: [
       // 故意打乱顺序喂进来：排序必须是 Node 侧算的，不是脚本顺序。
       { pid: 5555, name: 'Code.exe', reasons: ['command-line'], files: [] },
-      { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\a.txt`] },
+      { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\a.txt`] },
       { pid: 600, name: 'explorer.exe', reasons: ['handle'], files: [] },
       { pid: 3, name: 'System', reasons: ['handle'], files: [] },
     ],
@@ -211,14 +211,14 @@ test('路由 409：platform → external → possible → self 的排序、canKi
     [
       [9001, 'platform', true],
       [3, 'external', false],
-      [4242, 'external', true],
+      [424242, 'external', true],
       [5555, 'possible', true],
       [600, 'self', false],
     ],
     '排序与 canKill：平台会话在最上、external 按 pid 升序、possible 其后、self 垫底且不可结束',
   );
   assert.deepEqual(
-    body.lockers.find((locker: any) => locker.pid === 4242).files,
+    body.lockers.find((locker: any) => locker.pid === 424242).files,
     ['home/a.txt'],
     'files 必须是相对 Bot 目录的路径（不泄露用户名）',
   );
@@ -235,7 +235,7 @@ test('路由 409：带 ?purgeConversations=1 时同样是 409，形状不变', a
     platform: 'win32',
     sleep: async () => {},
     runPowerShellScan: fakeScan(
-      scanReport(botDir(bot.id), { processes: [{ pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] }] }),
+      scanReport(botDir(bot.id), { processes: [{ pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] }] }),
     ),
   });
 
@@ -245,7 +245,7 @@ test('路由 409：带 ?purgeConversations=1 时同样是 409，形状不变', a
   assert.equal(body.code, 'bot_dir_locked');
   assert.deepEqual(
     body.lockers.map((locker: any) => locker.pid),
-    [4242],
+    [424242],
   );
   assert.equal(platform.store.getBot(bot.id)?.id, bot.id);
 });
@@ -288,7 +288,7 @@ test('路由 pids 畸形矩阵：字符串数字 / 0 / 负数 / 1.5 / 空 / 缺�
     sleep: async () => {},
     runPowerShellScan: fakeScan(
       scanReport(dir, {
-        processes: [{ pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] }],
+        processes: [{ pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] }],
       }),
     ),
     killProcessTree: async () => true,
@@ -298,8 +298,8 @@ test('路由 pids 畸形矩阵：字符串数字 / 0 / 负数 / 1.5 / 空 / 缺�
   const badBodies: Array<[string, unknown]> = [
     ['缺字段', {}],
     ['null', { pids: null }],
-    ['字符串', { pids: '4242' }],
-    ['字符串数字的数组', { pids: ['4242'] }],
+    ['字符串', { pids: '424242' }],
+    ['字符串数字的数组', { pids: ['424242'] }],
     ['0', { pids: [0] }],
     ['负数', { pids: [-5] }],
     ['1.5', { pids: [1.5] }],
@@ -332,16 +332,16 @@ test('路由 pids 畸形矩阵：字符串数字 / 0 / 负数 / 1.5 / 空 / 缺�
     platform: 'win32',
     sleep: async () => {},
     runPowerShellScan: fakeScan(
-      scanReport(dir, { processes: [{ pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] }] }),
+      scanReport(dir, { processes: [{ pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] }] }),
     ),
     killProcessTree: kill.killProcessTree,
     isAlive: () => false,
   });
-  const duplicated = await postKill(bot.id, { pids: [4242, 4242] });
+  const duplicated = await postKill(bot.id, { pids: [424242, 424242] });
   assert.equal(duplicated.status, 200);
   const duplicatedBody = (await duplicated.json()) as any;
-  assert.deepEqual(duplicatedBody.killed, [4242]);
-  assert.deepEqual(kill.pids, [4242], '重复 pid 只许结束一次');
+  assert.deepEqual(duplicatedBody.killed, [424242]);
+  assert.deepEqual(kill.pids, [424242], '重复 pid 只许结束一次');
 
   // 20 个「不在扫描里」的 pid：HTTP 是 200，逐项 failed（不是 400，也不是 500）。
   const twenty = await postKill(bot.id, { pids: Array.from({ length: MAX_KILL_PIDS }, (_, index) => 7000 + index) });
@@ -363,7 +363,7 @@ test('路由 kill：self 与祖先 pid 逐项 failed，taskkill 一次都不调'
       scanReport(dir, {
         ancestors: [process.pid, 600],
         processes: [
-          { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] },
+          { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] },
           { pid: 600, name: 'explorer.exe', reasons: ['handle'], files: [] },
           { pid: 3, name: 'System', reasons: ['handle'], files: [] },
         ],
@@ -375,11 +375,11 @@ test('路由 kill：self 与祖先 pid 逐项 failed，taskkill 一次都不调'
     isAlive: () => false,
   });
 
-  const res = await postKill(bot.id, { pids: [process.pid, 600, 3, 4242] });
+  const res = await postKill(bot.id, { pids: [process.pid, 600, 3, 424242] });
   assert.equal(res.status, 200, '杀不了不是 HTTP 错误：逐项 failed 就是 200');
   const body = (await res.json()) as any;
-  assert.deepEqual(kill.pids, [4242], '只有 4242 能落到 taskkill：self / 祖先 / 系统进程一个都不许');
-  assert.deepEqual(body.killed, [4242]);
+  assert.deepEqual(kill.pids, [424242], '只有 424242 能落到 taskkill：self / 祖先 / 系统进程一个都不许');
+  assert.deepEqual(body.killed, [424242]);
   assert.equal(body.ok, false);
   assert.deepEqual(
     body.failed.map((failure: any) => failure.pid),
@@ -421,7 +421,7 @@ test('路由：非 win32 → 400 unsupported（且 GET 是 200 + supported:false
   const bot = createBot('Ind Linux Unsupported');
   useDeps(t, { platform: 'linux', sleep: async () => {} });
 
-  const kill = await postKill(bot.id, { pids: [4242] });
+  const kill = await postKill(bot.id, { pids: [424242] });
   assert.equal(kill.status, 400);
   assert.deepEqual(await kill.json(), { code: 'unsupported', error: '只有 Windows 支持结束占用进程' });
 
@@ -443,7 +443,7 @@ test('路由：win32 上 EACCES 也算占用（409），EIO 维持今天的 500 
   let scans = 0;
   const scanOnce = async () => {
     scans += 1;
-    return { ok: true, report: scanReport(botDir(bot.id), { processes: [{ pid: 4242, name: 'x.exe', reasons: ['handle'], files: [] }] }) };
+    return { ok: true, report: scanReport(botDir(bot.id), { processes: [{ pid: 424242, name: 'x.exe', reasons: ['handle'], files: [] }] }) };
   };
   let slept = 0;
   useDeps(t, {
@@ -574,12 +574,12 @@ test('buildLockers：同一 pid 的合并（platform+handle）、reason 取强�
     selfPid: 700,
     ancestors: [700, 600],
     platformSessions: [
-      { pid: 4242, cwd: `${dir}\\home`, agentId: 'mcode', sessionId: 's-1' }, // 平台会话
+      { pid: 424242, cwd: `${dir}\\home`, agentId: 'mcode', sessionId: 's-1' }, // 平台会话
       { pid: 700, cwd: dir, agentId: 'mcode', sessionId: 's-2' }, // 自己（不该出现，但必须挡住）
     ],
     processes: [
-      { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\a.txt`, `${dir}\\home\\b.txt`] },
-      { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\c.txt`, `${dir}\\home\\a.txt`] },
+      { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\a.txt`, `${dir}\\home\\b.txt`] },
+      { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [`${dir}\\home\\c.txt`, `${dir}\\home\\a.txt`] },
       { pid: 600, name: 'explorer.exe', reasons: ['handle'], files: [] }, // 祖先被 RM 报成外部程序
       { pid: 5555, name: 'Code.exe', reasons: ['command-line'], files: [] },
       { pid: 3, name: 'System', reasons: ['handle'], files: [] },
@@ -590,7 +590,7 @@ test('buildLockers：同一 pid 的合并（platform+handle）、reason 取强�
   assert.deepEqual(
     lockers.map((locker) => [locker.pid, locker.kind, locker.reason, locker.canKill]),
     [
-      [4242, 'platform', 'handle', true],
+      [424242, 'platform', 'handle', true],
       [3, 'external', 'handle', false],
       [5555, 'possible', 'command-line', true],
       [600, 'self', 'handle', false],
@@ -598,7 +598,7 @@ test('buildLockers：同一 pid 的合并（platform+handle）、reason 取强�
     ],
     '排序按 kind、同类按 pid；同一个 pid 只出现一次；祖先 kind 不许被 handle 覆盖成 external',
   );
-  const merged = lockers.find((locker) => locker.pid === 4242)!;
+  const merged = lockers.find((locker) => locker.pid === 424242)!;
   assert.deepEqual(merged.files, ['home/a.txt', 'home/b.txt', 'home/c.txt'], 'files 取并集、去重、相对化');
   assert.equal(merged.name, 'mcode.exe', 'RM 报的真实进程名盖掉平台的占位名');
   assert.equal(merged.reason, 'handle', 'reason 取更强的一个（handle > cwd）');
@@ -644,14 +644,14 @@ test('validateKillTargets：返回的 accepted 只含 canKill 的那几个，rej
     selfPid: 700,
     ancestors: [700, 600],
     processes: [
-      { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] },
+      { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] },
       { pid: 600, name: 'explorer.exe', reasons: ['handle'], files: [] },
       { pid: 2, name: 'csrss.exe', reasons: ['handle'], files: [] },
     ],
     platform: 'win32',
   });
-  const { accepted, rejected } = validateKillTargets([4242, 600, 2, 777, 700], lockers, 700);
-  assert.deepEqual(accepted.map((locker) => locker.pid), [4242]);
+  const { accepted, rejected } = validateKillTargets([424242, 600, 2, 777, 700], lockers, 700);
+  assert.deepEqual(accepted.map((locker) => locker.pid), [424242]);
   assert.deepEqual(rejected.map((failure) => failure.pid), [600, 2, 777, 700]);
   for (const failure of rejected) assert.ok(failure.message.trim().length > 0, '每一行都要有人话');
 });
@@ -686,7 +686,7 @@ test('安全反控：service.kill 对「不在新扫描里」与「canKill:false
       report: scanReport(WIN_DIR, {
         ancestors: [700, 600],
         processes: [
-          { pid: 4242, name: 'mcode.exe', reasons: ['handle'], files: [] },
+          { pid: 424242, name: 'mcode.exe', reasons: ['handle'], files: [] },
           { pid: 600, name: 'explorer.exe', reasons: ['handle'], files: [] },
         ],
       }),
@@ -709,9 +709,9 @@ test('安全反控：service.kill 对「不在新扫描里」与「canKill:false
   assert.equal(result.ok, false);
 
   // 正控：同一个 service 对合法 pid 会真的调一次（证明上面的零调用不是因为整条链路坏了）。
-  const allowed = await service.kill('demo', [4242]);
-  assert.deepEqual(calls, [4242], '正控：允许的 pid 只结束一次');
-  assert.deepEqual(allowed.killed, [4242]);
+  const allowed = await service.kill('demo', [424242]);
+  assert.deepEqual(calls, [424242], '正控：允许的 pid 只结束一次');
+  assert.deepEqual(allowed.killed, [424242]);
 });
 
 test('安全反控：扫描整个失败（枚举不出来）时不放行任何 pid', async () => {
@@ -731,7 +731,7 @@ test('安全反控：扫描整个失败（枚举不出来）时不放行任何 p
     sleep: async () => {},
     selfPid: 700,
   });
-  const result = await service.kill('demo', [4242]);
+  const result = await service.kill('demo', [424242]);
   assert.deepEqual(calls, [], '没有新证据就没有授权');
   assert.equal(result.failed.length, 1);
   assert.match(result.failed[0].message, /枚举失败|没能列出/);
@@ -744,7 +744,7 @@ const BOT = { id: 'bot-ind-demo', name: '豆见' };
 /** 一份「典型」的占用列表：一个外部程序、一个平台自己的 ACP、一个不可结束的自身/祖先。 */
 const LOCKERS: any[] = [
   { pid: 9001, name: 'pi-bot', kind: 'platform', reason: 'cwd', files: [], canKill: true, note: 'pi-bot 的 ACP 进程' },
-  { pid: 4242, name: 'Code.exe', kind: 'external', reason: 'handle', files: ['home/a.txt'], canKill: true },
+  { pid: 424242, name: 'Code.exe', kind: 'external', reason: 'handle', files: ['home/a.txt'], canKill: true },
   { pid: 700, name: 'explorer.exe', kind: 'self', reason: 'cwd', files: [], canKill: false },
 ];
 
@@ -955,9 +955,9 @@ test('前端验收：self 行点了不变；勾外部程序后按钮变「结束
 
     // 外部程序：勾上 → 按钮文案变、可点。
     await renderer.act(async () => {
-      lockerCheckbox(root, 4242).props.onChange();
+      lockerCheckbox(root, 424242).props.onChange();
     });
-    assert.equal(lockerCheckbox(root, 4242).props.checked, true);
+    assert.equal(lockerCheckbox(root, 424242).props.checked, true);
     assert.equal(textOf(kill()), '结束选中的 1 个进程并继续删除');
     assert.equal(kill().props.disabled, false);
     assert.equal(byTestId(root, 'bot-delete-retry'), undefined, '勾上进程后「重试删除」让位给「结束选中的…」');
@@ -990,7 +990,7 @@ test('前端验收：点「结束…」→ killing（disabled + aria-busy）→ 
     calls.push(call);
     if (call.url.endsWith('/dir-lockers/kill')) {
       await killGate;
-      return { status: 200, body: { ok: true, killed: [4242], failed: [] } };
+      return { status: 200, body: { ok: true, killed: [424242], failed: [] } };
     }
     return { status: 200, body: { ok: true, purge: {} } };
   });
@@ -1007,7 +1007,7 @@ test('前端验收：点「结束…」→ killing（disabled + aria-busy）→ 
     });
     await enterLocked(root);
     await renderer.act(async () => {
-      lockerCheckbox(root, 4242).props.onChange();
+      lockerCheckbox(root, 424242).props.onChange();
     });
 
     await click(byTestId(root, 'bot-delete-kill'));
@@ -1017,7 +1017,7 @@ test('前端验收：点「结束…」→ killing（disabled + aria-busy）→ 
     assert.equal(busy.props.disabled, true, 'killing 时必须 disabled（防连点）');
     assert.equal(busy.props['aria-busy'], true, 'killing 时必须有 aria-busy');
     assert.equal(lockerCheckbox(root, 9001).props.disabled, true, 'killing 时其它行也不许改');
-    assert.equal(lockerCheckbox(root, 4242).props.disabled, true);
+    assert.equal(lockerCheckbox(root, 424242).props.disabled, true);
     const cancel = byTestId(root, 'bot-delete-cancel');
     assert.ok(cancel, 'killing 阶段取消按钮还要在（loading 里不能消失）');
     assert.equal(cancel.props.disabled, true, 'killing 时取消必须禁用（不许关掉等待中的弹窗）');
@@ -1026,7 +1026,7 @@ test('前端验收：点「结束…」→ killing（disabled + aria-busy）→ 
     await flush();
     assert.deepEqual(
       calls.map((call) => [call.method, call.url, call.body]),
-      [['POST', '/api/bots/bot-ind-demo/dir-lockers/kill', { pids: [4242] }]],
+      [['POST', '/api/bots/bot-ind-demo/dir-lockers/kill', { pids: [424242] }]],
       '点一次「结束」只发一次 kill，body 只有勾上的 pid',
     );
     assert.equal(deletes, 2, '结束成功之后必须自动重试删除（不用用户再点一次）');
@@ -1049,7 +1049,7 @@ test('前端验收：重试删除仍然 409 → 换服务端新扫的列表 + �
   ];
   const fetchStub = stubFetch((call) => {
     if (call.url.endsWith('/dir-lockers/kill')) {
-      return { status: 200, body: { ok: false, killed: [], failed: [{ pid: 4242, message: '权限不足' }] } };
+      return { status: 200, body: { ok: false, killed: [], failed: [{ pid: 424242, message: '权限不足' }] } };
     }
     return { status: 200, body: {} };
   });
@@ -1061,7 +1061,7 @@ test('前端验收：重试删除仍然 409 → 换服务端新扫的列表 + �
   try {
     await enterLocked(root);
     await renderer.act(async () => {
-      lockerCheckbox(root, 4242).props.onChange();
+      lockerCheckbox(root, 424242).props.onChange();
     });
     await click(byTestId(root, 'bot-delete-kill'));
     await flush();
@@ -1071,12 +1071,12 @@ test('前端验收：重试删除仍然 409 → 换服务端新扫的列表 + �
     assert.ok(hasTestId(root, 'bot-delete-lockers-refreshed'), '要明说「列表已更新」');
     assert.match(textOf(byTestId(root, 'bot-delete-lockers-refreshed')), /列表已更新/);
     assert.ok(hasTestId(root, 'bot-delete-locker-31337'), '新列表要画出来');
-    assert.ok(!hasTestId(root, 'bot-delete-locker-4242'), '旧列表要换掉（4242 已经不在新扫描里）');
+    assert.ok(!hasTestId(root, 'bot-delete-locker-424242'), '旧列表要换掉（424242 已经不在新扫描里）');
     assert.equal(lockerCheckbox(root, 31337).props.checked, false, '换新列表后勾选必须清零');
 
-    const failureLine = byTestId(root, 'bot-delete-kill-failure-4242');
+    const failureLine = byTestId(root, 'bot-delete-kill-failure-424242');
     assert.ok(failureLine, 'kill 的逐项失败不许吞掉');
-    assert.match(textOf(failureLine), /Code\.exe（pid 4242）没能结束：权限不足/);
+    assert.match(textOf(failureLine), /Code\.exe（pid 424242）没能结束：权限不足/);
     assert.equal(byTestId(root, 'bot-delete-kill').props.disabled, true, '新列表默认 0 个 → 按钮回到禁用');
   } finally {
     fetchStub.restore();
@@ -1130,14 +1130,14 @@ test('前端验收：scanError 会显示（「扫不到」不是「没占用」�
 test('killLockersThenDelete：一次 kill + 一次同 URL 同 purge 的 DELETE；kill 的 failed 不吞', async () => {
   const fetchStub = stubFetch((call) => {
     if (call.url.endsWith('/dir-lockers/kill')) {
-      return { status: 200, body: { ok: false, killed: [9001], failed: [{ pid: 4242, message: '权限不足' }] } };
+      return { status: 200, body: { ok: false, killed: [9001], failed: [{ pid: 424242, message: '权限不足' }] } };
     }
     return { status: 200, body: { ok: true, purge: {} } };
   });
   try {
     const result = await botData.killLockersThenDelete({
       botId: BOT.id,
-      pids: [9001, 4242],
+      pids: [9001, 424242],
       lockers: LOCKERS,
       // 真实那条删除函数：URL 的拼法必须与「第一次删除」是同一个来源。
       retryDelete: () => botData.deleteBot(BOT.id, true),
@@ -1150,17 +1150,17 @@ test('killLockersThenDelete：一次 kill + 一次同 URL 同 purge 的 DELETE�
       ],
       '先 kill 再删；删除的 URL 与 purge 参数要和用户第一次点的一致',
     );
-    assert.deepEqual(fetchStub.calls[0].body, { pids: [9001, 4242] });
+    assert.deepEqual(fetchStub.calls[0].body, { pids: [9001, 424242] });
     assert.equal(result.deleted, true);
     assert.deepEqual(result.killed, [9001]);
-    assert.deepEqual(result.failures, [{ pid: 4242, name: 'Code.exe', message: '权限不足' }], 'failed 要带名字交回去');
+    assert.deepEqual(result.failures, [{ pid: 424242, name: 'Code.exe', message: '权限不足' }], 'failed 要带名字交回去');
   } finally {
     fetchStub.restore();
   }
 
   // 重试删除仍然是 409 → 把新列表交回去，不假装删掉了。
   const stillLocked = stubFetch((call) => {
-    if (call.url.endsWith('/dir-lockers/kill')) return { status: 200, body: { ok: true, killed: [4242], failed: [] } };
+    if (call.url.endsWith('/dir-lockers/kill')) return { status: 200, body: { ok: true, killed: [424242], failed: [] } };
     return {
       status: 409,
       body: { error: '删除失败：Bot 目录被 1 个进程占用。结束它们后可以继续删除。', code: 'bot_dir_locked', lockers: [LOCKERS[0]], truncated: false },
@@ -1169,7 +1169,7 @@ test('killLockersThenDelete：一次 kill + 一次同 URL 同 purge 的 DELETE�
   try {
     const result = await botData.killLockersThenDelete({
       botId: BOT.id,
-      pids: [4242],
+      pids: [424242],
       lockers: LOCKERS,
       retryDelete: () => botData.deleteBot(BOT.id, false),
     });
@@ -1258,7 +1258,7 @@ test('前端验收：409 的 truncated 真的进到锁视图，换一份「没�
   const restoreDom = installMinimalDom();
   const fetchStub = stubFetch((call) =>
     call.url.endsWith('/dir-lockers/kill')
-      ? { status: 200, body: { ok: true, killed: [4242], failed: [] } }
+      ? { status: 200, body: { ok: true, killed: [424242], failed: [] } }
       : { status: 200, body: {} },
   );
   const secondList = [{ pid: 31337, name: 'node.exe', kind: 'external', reason: 'handle', files: ['home/b.txt'], canKill: true }];
@@ -1274,7 +1274,7 @@ test('前端验收：409 的 truncated 真的进到锁视图，换一份「没�
     assert.match(textOf(hint), /不完整/);
 
     await renderer.act(async () => {
-      lockerCheckbox(root, 4242).props.onChange();
+      lockerCheckbox(root, 424242).props.onChange();
     });
     await click(byTestId(root, 'bot-delete-kill'));
     await flush();

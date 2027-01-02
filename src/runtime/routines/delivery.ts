@@ -49,6 +49,8 @@ export interface RoutineDeliveryDeps {
     modelPrompt: string;
     displayText: string;
   }) => Promise<void> | void;
+  /** 完成 journal 的统一写入口（platform-wiring 注入 Platform.appendJournal，顺带累计整合活动）；缺省走 appendJournalLine。 */
+  appendJournal?: (input: { botId: string; text: string; src: string }) => boolean;
   now: () => number;
 }
 
@@ -528,10 +530,14 @@ export class RoutineDelivery {
     }
     await this.notifyOwningBot(info, ctx);
     // M-d: the run's result is on its way to the bot, so the day's journal gets the one-line version of it.
-    appendJournalLine({
+    // 注入了 appendJournal 就走 Platform.appendJournal 那条原语路径（bump 整合活动 + 入队判定）；
+    // 测试构造缺省时仍走原来的 appendJournalLine。
+    const journalInput = {
       botId: info.botId,
       text: `定时任务「${info.title}」${statusLabel(info.status)}：${firstSentence(info.result)}`,
       src: `routine/${info.runId}`,
-    });
+    };
+    if (this.deps.appendJournal) this.deps.appendJournal(journalInput);
+    else appendJournalLine(journalInput);
   }
 }

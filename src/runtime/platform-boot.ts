@@ -17,6 +17,7 @@ import type { BotConfig, ThreadKind } from '../domain/types.js';
 import type { DomainStore } from '../domain/store.js';
 import { createLogger } from '../log.js';
 import { createDmDistillTask, createMemoryDistillTask } from '../memory/distill.js';
+import { createMemoryConsolidateTask, maybeScheduleMemoryConsolidate } from '../memory/consolidate.js';
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import { ROUTINE_WORKER_EXTENSION } from './routines/outcome.js';
@@ -99,7 +100,7 @@ export function collectReservedToolNames(extensions: Map<string, Extension>): Se
   return reserved;
 }
 
-/** The task definitions `Platform` owns besides `app.work` and `app.routine` (distill tasks). */
+/** The task definitions `Platform` owns besides `app.work` and `app.routine` (distill + consolidate tasks). */
 export function createTaskDefinitions(deps: {
   db: BotDb;
   store: DomainStore;
@@ -118,9 +119,26 @@ export function createTaskDefinitions(deps: {
     harness: deps.harness,
     onModelUsage: deps.onModelUsage ?? ((report) => recordDirectModelCallUsage({ db: deps.db }, report)),
   };
+  const memoryConsolidateTask = createMemoryConsolidateTask({ ...distillDeps });
+  // 提炼成功后的整合触发：双门槛判定在 maybeScheduleMemoryConsolidate 里，这里只负责 fire-and-forget。
+  const onConsolidationActivity = (botId: string): void => {
+    void maybeScheduleMemoryConsolidate(
+      {
+        db: deps.db,
+        store: deps.store,
+        memoryDb: deps.memoryDb,
+        harness: deps.harness,
+        memoryConsolidateTask: () => memoryConsolidateTask,
+      },
+      botId,
+    ).catch((error) => {
+      log.warn(`scheduling memory consolidation for bot ${botId} failed`, error);
+    });
+  };
   return {
-    memoryDistillTask: createMemoryDistillTask({ ...distillDeps }),
-    dmDistillTask: createDmDistillTask({ ...distillDeps }),
+    memoryDistillTask: createMemoryDistillTask({ ...distillDeps, onConsolidationActivity }),
+    dmDistillTask: createDmDistillTask({ ...distillDeps, onConsolidationActivity }),
+    memoryConsolidateTask,
   };
 }
 

@@ -33,6 +33,7 @@ import { createLogger } from '../log.js';
 import { resolveMemoryConfig } from '../memory/config.js';
 import type { MemoryDb } from '../memory/db.js';
 import { createDmDistillTask, dmDistillStateKey } from '../memory/distill.js';
+import { bumpConsolidationActivity } from '../memory/consolidate.js';
 import { appendJournalLine } from '../memory/journal.js';
 import { AppThread } from '../domain/docs.js';
 import { EnvironmentsPool, HostKeyMismatchError } from './environments-pool.js';
@@ -247,6 +248,8 @@ export function appendJournal(
   if (input.onceKey && memoryDb.state(input.onceKey)) return false;
   const written = appendJournalLine({ botId: input.botId, text: input.text, src: input.src });
   if (written && input.onceKey) memoryDb.setState(input.onceKey, JSON.stringify({ at: Date.now() }));
+  // 每条落盘的 journal 都是一次整合活动；入队判定（双门槛）由调用方在拿到 harness 后做。
+  if (written) bumpConsolidationActivity(memoryDb, input.botId);
   return written;
 }
 

@@ -132,6 +132,8 @@ const MEMORY_STORE_PUBLIC = [
   'history', 'limitsFor', 'listTopicFiles', 'ownerFor',
   'read', 'readTopic', 'reindex', 'replaceAll',
   'setLimitResolver', 'setProvider', 'setWriteListener', 'snapshot', 'undo',
+  // 记忆系统升级 Phase 1（consolidate）：同一批写入共享 batchId 的作用域包装（consolidate-apply.ts 用）。
+  'withBatch',
   'writeTopic',
 ];
 

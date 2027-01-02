@@ -10,6 +10,7 @@ import type { BotConfig, ModelRef, ThinkingLevel, WorkDecisionAnswer, WorkDecisi
 import type { MemoryDb } from '../memory/db.js';
 import type { MemoryStore } from '../memory/store.js';
 import type { createMemoryDistillTask } from '../memory/distill.js';
+import type { createMemoryConsolidateTask } from '../memory/consolidate.js';
 import type { ConversationService, ThreadSubscription } from './conversation-service.js';
 import type { EnvironmentsPool } from './environments-pool.js';
 import type { EventBus } from './events.js';
@@ -36,6 +37,7 @@ export interface PlatformRuntimeRefs {
   workTask: WorkTask;
   services: PluginServices;
   memoryDistillTask: ReturnType<typeof createMemoryDistillTask>;
+  memoryConsolidateTask: ReturnType<typeof createMemoryConsolidateTask>;
 }
 
 export interface PlatformWiringHost {
