@@ -17,6 +17,7 @@
  */
 
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import type { Context } from '@earendil-works/chord/context';
 import type { EntryRecord, Harness } from '@earendil-works/pi-durable';
@@ -28,6 +29,7 @@ import { conversationIdOf, entryIdOf } from '../domain/conversation-id.js';
 import type { ThreadEntry } from '../runtime/live-view.js';
 import type { ThreadSummary } from '../runtime/threads.js';
 import { MemoryDb } from './db.js';
+import type { ChunkSearchHit, DocSearchHit, RecallSignalInput } from '../contracts/memory.js';
 import { createMemoryDistillTask, distillStateKey } from './distill.js';
 import { journalDayOfPath, journalHitLine, journalWithinWindow } from './journal.js';
 import { MemoryStore, type MemoryScope } from './store.js';
@@ -35,6 +37,78 @@ import { MemoryStore, type MemoryScope } from './store.js';
 // 日志分类跟着文件走（`platform` → `memory`，与 C1-i 三刀同一种做法）。搬移不改日志口径以外的东西。
 const log = createLogger('memory');
 const ctx: Context = BACKGROUND_CONTEXT;
+
+/**
+ * 检索融合排序（Phase 0）：DB 只按 bm25/时间给出候选池（limit×4），最终顺序在这里算：
+ *   score = 相关度权重×归一化 BM25 + 时间衰减权重×时间衰减 + 层级权重×文档层级（仅 memory 文档）
+ * 三项都在 [0,1]，权重和为 1，分数高的在前；分数相同比时间（新的在前）。
+ */
+const DOC_RANK_WEIGHTS = { relevance: 0.55, recency: 0.25, tier: 0.2 };
+const CHUNK_RANK_WEIGHTS = { relevance: 0.7, recency: 0.3 };
+/** 文档层级权重：user/bot L1 主文件（USER.md / MEMORY.md）> topics > journal。 */
+const DOC_TIER_WEIGHTS = { l1: 1, topic: 0.5, journal: 0.2 };
+/** 时间衰减半衰期：文档看 updated_at，会话块看入索引时间 ts。 */
+const DOC_RECENCY_HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
+const CHUNK_RECENCY_HALF_LIFE_MS = 14 * 24 * 60 * 60 * 1000;
+/** LIKE 回退行没有 bm25 分：给中性相关度，顺序交给时间与层级决定。 */
+const LIKE_RELEVANCE = 0.5;
+
+/** 写入 `recall_signals.query_hashes` 的查询指纹：短且不可逆——绝不存原查询文本。 */
+function queryFingerprint(query: string): string {
+  return createHash('sha256').update(query).digest('hex').slice(0, 16);
+}
+
+/** FTS5 `bm25()` 越负越相关：取候选池里最强的那个归一化到 [0,1]，LIKE 回退行给中性值。 */
+function normalizeRelevance(hits: readonly { bm25: number | null }[]): number[] {
+  let best = 0;
+  for (const hit of hits) if (hit.bm25 !== null) best = Math.max(best, -hit.bm25);
+  return hits.map((hit) => {
+    if (hit.bm25 === null) return LIKE_RELEVANCE;
+    return best > 0 ? Math.min(1, Math.max(0, -hit.bm25 / best)) : 0;
+  });
+}
+
+/** 指数时间衰减（半衰期）：刚写的 = 1，越旧越接近 0；未来时间戳按 0 岁算。 */
+function recencyScore(ts: number, now: number, halfLifeMs: number): number {
+  return 0.5 ** (Math.max(0, now - ts) / halfLifeMs);
+}
+
+/** 文档层级：`topics/` 下是主题文件，`journal/` 下是日志，其余是 L1 主文件。 */
+function docTierWeight(file: string): number {
+  const dir = path.basename(path.dirname(file));
+  if (dir === 'journal') return DOC_TIER_WEIGHTS.journal;
+  if (dir === 'topics') return DOC_TIER_WEIGHTS.topic;
+  return DOC_TIER_WEIGHTS.l1;
+}
+
+function rankDocHits(hits: readonly DocSearchHit[], limit: number, now: number): DocSearchHit[] {
+  const relevance = normalizeRelevance(hits);
+  return hits
+    .map((hit, index) => ({
+      hit,
+      score:
+        DOC_RANK_WEIGHTS.relevance * (relevance[index] ?? 0) +
+        DOC_RANK_WEIGHTS.recency * recencyScore(hit.updatedAt, now, DOC_RECENCY_HALF_LIFE_MS) +
+        DOC_RANK_WEIGHTS.tier * docTierWeight(hit.path),
+    }))
+    .sort((a, b) => b.score - a.score || b.hit.updatedAt - a.hit.updatedAt)
+    .slice(0, limit)
+    .map((entry) => entry.hit);
+}
+
+function rankChunkHits(hits: readonly ChunkSearchHit[], limit: number, now: number): ChunkSearchHit[] {
+  const relevance = normalizeRelevance(hits);
+  return hits
+    .map((hit, index) => ({
+      hit,
+      score:
+        CHUNK_RANK_WEIGHTS.relevance * (relevance[index] ?? 0) +
+        CHUNK_RANK_WEIGHTS.recency * recencyScore(hit.ts, now, CHUNK_RECENCY_HALF_LIFE_MS),
+    }))
+    .sort((a, b) => b.score - a.score || b.hit.ts - a.hit.ts)
+    .slice(0, limit)
+    .map((entry) => entry.hit);
+}
 
 /**
  * `MemoryService` 的依赖（M-g）。
@@ -130,16 +204,28 @@ export class MemoryService {
     const parts: string[] = [];
     let docHits = 0;
     let chunkHits = 0;
+    const signals: RecallSignalInput[] = [];
 
     if (input.scope !== 'conversations') {
       const memoryHits = this.searchMemoryDocs(query, bot, limit, input.since);
-      docHits = memoryHits.length;
-      if (memoryHits.length > 0) parts.push(`【记忆文件】\n${memoryHits.join('\n')}`);
+      docHits = memoryHits.lines.length;
+      if (memoryHits.lines.length > 0) parts.push(`【记忆文件】\n${memoryHits.lines.join('\n')}`);
+      signals.push(...memoryHits.signals);
     }
     if (input.scope !== 'memory') {
       const hits = this.searchChunks(query, bot, limit, input.since);
-      chunkHits = hits.length;
-      if (hits.length > 0) parts.push(`【历史会话】\n${hits.join('\n')}`);
+      chunkHits = hits.lines.length;
+      if (hits.lines.length > 0) parts.push(`【历史会话】\n${hits.lines.join('\n')}`);
+      signals.push(...hits.signals);
+    }
+
+    // 召回账本（派生数据）：命中后批量记一笔。失败只告警——记账失败不能把一次检索变成报错。
+    if (signals.length > 0) {
+      try {
+        this.deps.memoryDb.recordRecallSignals(signals);
+      } catch (error) {
+        log.warn('recording recall signals failed', error);
+      }
     }
 
     // Audit (D46): reads were invisible, so "did it check memory before dispatching" could not be answered.
@@ -161,35 +247,70 @@ export class MemoryService {
     return `没有找到与「${query}」相关的记忆。`;
   }
 
-  private searchMemoryDocs(query: string, bot: BotConfig, limit: number, since?: number): string[] {
+  private searchMemoryDocs(
+    query: string,
+    bot: BotConfig,
+    limit: number,
+    since?: number,
+  ): { lines: string[]; signals: RecallSignalInput[] } {
     const owners: { scope: string; owner: string }[] = [
       { scope: 'user', owner: 'global' },
       { scope: 'bot', owner: bot.id },
     ];
-    const lines: string[] = [];
-    for (const hit of this.deps.memoryDb.searchDocs(query, owners, limit, since)) {
-      // Journal files (M-d) get their own hit shape: the day, then the one line that matched. Older than the
-      // 90-day window stays on disk but is not searched (02-spec-memory §4).
+    const now = Date.now();
+    const queryHash = queryFingerprint(query);
+    // Journal files (M-d) older than the 90-day window stay on disk but are never returned: drop them before
+    // the fusion cut, otherwise an out-of-window hit would eat one of the `limit` slots.
+    const candidates = this.deps.memoryDb.searchDocs(query, owners, limit, since).filter((hit) => {
       const day = journalDayOfPath(hit.path);
-      if (day === undefined) {
+      return day === undefined || journalWithinWindow(day);
+    });
+    const lines: string[] = [];
+    const signals: RecallSignalInput[] = [];
+    for (const hit of rankDocHits(candidates, limit, now)) {
+      const day = journalDayOfPath(hit.path);
+      if (day !== undefined) {
+        // Journal files (M-d) get their own hit shape: the day, then the one line that matched.
+        const line = journalHitLine(hit.text, query);
+        if (!line) continue;
+        lines.push(`· [journal ${day}] ${line}`);
+      } else {
         lines.push(`· [${hit.scope}] ${path.basename(hit.path)}\n  ${hit.text.slice(0, 300).replace(/\n/g, ' ')}`);
-        continue;
       }
-      if (!journalWithinWindow(day)) continue;
-      const line = journalHitLine(hit.text, query);
-      if (line) lines.push(`· [journal ${day}] ${line}`);
+      signals.push({
+        scope: hit.scope,
+        owner: hit.scope === 'user' ? 'global' : bot.id,
+        kind: 'doc',
+        key: hit.path,
+        queryHash,
+        at: now,
+      });
     }
-    return lines;
+    return { lines, signals };
   }
 
-  private searchChunks(query: string, bot: BotConfig, limit: number, since?: number): string[] {
-    const scopes = [bot.id];
-    return this.deps.memoryDb
-      .searchChunks(query, scopes, limit, since)
-      .sort((a, b) => b.ts - a.ts)
-      .slice(0, limit)
-      // `c<conversationId>#e<entryId>`: the two arguments `session_read` needs, written as one locator (M-b).
-      .map((hit) => `· [会话 c${hit.conversationId}#e${hit.entryId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`);
+  private searchChunks(
+    query: string,
+    bot: BotConfig,
+    limit: number,
+    since?: number,
+  ): { lines: string[]; signals: RecallSignalInput[] } {
+    const now = Date.now();
+    const queryHash = queryFingerprint(query);
+    const ranked = rankChunkHits(this.deps.memoryDb.searchChunks(query, [bot.id], limit, since), limit, now);
+    // `c<conversationId>#e<entryId>`: the two arguments `session_read` needs, written as one locator (M-b).
+    const lines = ranked.map(
+      (hit) => `· [会话 c${hit.conversationId}#e${hit.entryId}] ${hit.text.slice(0, 400).replace(/\n/g, ' ')}`,
+    );
+    const signals = ranked.map((hit) => ({
+      scope: 'bot',
+      owner: bot.id,
+      kind: 'chunk' as const,
+      key: `${hit.conversationId}#${hit.entryId}`,
+      queryHash,
+      at: now,
+    }));
+    return { lines, signals };
   }
 
   /**

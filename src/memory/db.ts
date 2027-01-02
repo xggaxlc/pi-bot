@@ -3,6 +3,7 @@ import { PATHS } from '../config.js';
 import { createLogger } from '../log.js';
 import { cachedPrepare, openDb, type OpenDbOptions } from '../util/db.js';
 import type { MemoryEvent, MemoryScope } from './store.js';
+import type { ChunkSearchHit, DocSearchHit, RecallSignalInput, RecallSignalSummary } from '../contracts/memory.js';
 
 const log = createLogger('memory-db');
 
@@ -91,9 +92,23 @@ export class MemoryDb {
         conversation_id TEXT,
         target TEXT,
         undoes_event_id INTEGER,
-        before_existed INTEGER
+        before_existed INTEGER,
+        batch_id TEXT
       );
       CREATE INDEX IF NOT EXISTS memory_events_owner ON memory_events(scope, owner);
+
+      CREATE TABLE IF NOT EXISTS recall_signals (
+        scope TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        key TEXT NOT NULL,
+        hits INTEGER NOT NULL DEFAULT 0,
+        distinct_queries INTEGER NOT NULL DEFAULT 0,
+        query_hashes TEXT NOT NULL DEFAULT '[]',
+        last_hit_at INTEGER NOT NULL,
+        PRIMARY KEY (scope, owner, kind, key)
+      );
+      CREATE INDEX IF NOT EXISTS recall_signals_owner ON recall_signals(owner);
 
       CREATE TABLE IF NOT EXISTS chunks (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -148,6 +163,10 @@ export class MemoryDb {
       if (!eventColumns.some((column) => column.name === 'before_existed')) {
         this.db.exec('ALTER TABLE memory_events ADD COLUMN before_existed INTEGER');
         log.info('added memory_events.before_existed');
+      }
+      if (!eventColumns.some((column) => column.name === 'batch_id')) {
+        this.db.exec('ALTER TABLE memory_events ADD COLUMN batch_id TEXT');
+        log.info('added memory_events.batch_id');
       }
     } catch (error) {
       log.warn('migrate memory_events columns failed', error);
@@ -286,35 +305,50 @@ export class MemoryDb {
     return row?.rev ?? 0;
   }
 
-  /** `since` (epoch ms) filters on the doc's last write, so "what changed recently" is answerable. */
+  /**
+   * Candidate pool for the service-side fusion: FTS rows ranked by `bm25()` (more negative = better),
+   * LIKE fallback rows newest-first; both cut at `limit × SEARCH_CANDIDATE_POOL_FACTOR`. `since` (epoch
+   * ms) filters on the doc's last write. The caller (service) fuses and truncates to `limit`.
+   */
   searchDocs(
     query: string,
     owners: { scope: string; owner: string }[],
     limit: number,
     since?: number,
-  ): { path: string; text: string; scope: string }[] {
-    const results: { path: string; text: string; scope: string }[] = [];
+  ): DocSearchHit[] {
+    const pool = Math.max(1, limit) * SEARCH_CANDIDATE_POOL_FACTOR;
+    const results: DocSearchHit[] = [];
     for (const { scope, owner } of owners) {
-      let rows: { path: string; text: string }[] = [];
+      let rows: DocRow[] = [];
       const floor = since ?? 0;
       try {
         rows = cachedPrepare(
           this.db,
-          `SELECT d.path AS path, d.text AS text FROM memory_docs_fts f
-             JOIN memory_docs d ON d.rowid = f.rowid
-             WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? AND d.updated_at >= ? LIMIT ?`,
-        ).all(query, scope, owner, floor, limit) as { path: string; text: string }[];
+          `SELECT d.path AS path, d.text AS text, d.updated_at AS updated_at, bm25(memory_docs_fts) AS score
+             FROM memory_docs_fts f JOIN memory_docs d ON d.rowid = f.rowid
+             WHERE memory_docs_fts MATCH ? AND d.scope = ? AND d.owner = ? AND d.updated_at >= ?
+             ORDER BY score ASC LIMIT ?`,
+        ).all(query, scope, owner, floor, pool) as DocRow[];
       } catch {
-        // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE.
+        // The trigram tokenizer cannot match fewer than three characters; fall back to LIKE (newest first).
         rows = cachedPrepare(
           this.db,
-          "SELECT path, text FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? ESCAPE '\\' AND updated_at >= ? LIMIT ?",
-        ).all(scope, owner, `%${escapeLikePattern(query)}%`, floor, limit) as { path: string; text: string }[];
+          "SELECT path, text, updated_at FROM memory_docs WHERE scope = ? AND owner = ? AND text LIKE ? ESCAPE '\\' AND updated_at >= ? ORDER BY updated_at DESC LIMIT ?",
+        ).all(scope, owner, `%${escapeLikePattern(query)}%`, floor, pool) as DocRow[];
       }
-      if (rows.length === 0) rows = this.likeDocs(query, scope, owner, floor, limit);
-      for (const row of rows) results.push({ ...row, scope });
+      if (rows.length === 0) rows = this.likeDocs(query, scope, owner, floor, pool);
+      for (const row of rows) {
+        results.push({
+          path: row.path,
+          text: row.text,
+          scope,
+          bm25: row.score == null ? null : Number(row.score),
+          updatedAt: Number(row.updated_at),
+        });
+      }
     }
-    return results.slice(0, limit);
+    results.sort((a, b) => compareHits(a, b, a.updatedAt, b.updatedAt));
+    return results.slice(0, pool);
   }
 
   /**
@@ -322,22 +356,22 @@ export class MemoryDb {
    * characters makes `MATCH` return no rows rather than throw, so "登录" would silently find
    * nothing. Up to three whitespace-separated tokens are AND-ed; SQL stays literal and parameterized.
    */
-  private likeDocs(query: string, scope: string, owner: string, floor: number, limit: number): { path: string; text: string }[] {
+  private likeDocs(query: string, scope: string, owner: string, floor: number, limit: number): DocRow[] {
     const [first, second, third] = likeTokens(query);
     return cachedPrepare(
       this.db,
-      `SELECT path, text FROM memory_docs
+      `SELECT path, text, updated_at FROM memory_docs
          WHERE scope = ? AND owner = ? AND updated_at >= ?
            AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\'
-         LIMIT ?`,
-    ).all(scope, owner, floor, first, second, third, limit) as { path: string; text: string }[];
+         ORDER BY updated_at DESC LIMIT ?`,
+    ).all(scope, owner, floor, first, second, third, limit) as DocRow[];
   }
 
   // ---------------------------------------------------------------- events
   recordEvent(event: Omit<MemoryEvent, 'id' | 'ts'>): void {
     cachedPrepare(
       this.db,
-      'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id, target, undoes_event_id, before_existed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO memory_events (ts, scope, owner, op, before, after, actor, source, conversation_id, target, undoes_event_id, before_existed, batch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
       .run(
         Date.now(),
@@ -352,6 +386,7 @@ export class MemoryDb {
         event.target ?? null,
         event.undoesEventId ?? null,
         event.beforeExisted == null ? null : event.beforeExisted ? 1 : 0,
+        event.batchId ?? null,
       );
   }
 
@@ -386,6 +421,83 @@ export class MemoryDb {
       | Record<string, unknown>
       | undefined;
     return row ? rowToMemoryEvent(row) : undefined;
+  }
+
+  /** 同一自动整理批次（`batchId`）的全部账本事件，按发生顺序（id ASC）。 */
+  eventsByBatch(batchId: string): MemoryEvent[] {
+    const rows = cachedPrepare(
+      this.db,
+      'SELECT * FROM memory_events WHERE batch_id = ? ORDER BY id ASC',
+    ).all(batchId) as Record<string, unknown>[];
+    return rows.map(rowToMemoryEvent);
+  }
+
+  // ---------------------------------------------------------- recall signals
+  /**
+   * 命中后的召回账本批量 upsert（一次搜索一个事务）：`hits` 累加，`query_hashes` 只并入没见过的
+   * 短指纹（上限 `MAX_QUERY_HASHES` 个，行不会无限增长），`distinct_queries` = 已存指纹数。
+   * 只存哈希，绝不存原查询文本。
+   */
+  recordRecallSignals(signals: readonly RecallSignalInput[]): void {
+    if (signals.length === 0) return;
+    this.inTransaction(() => {
+      const select = cachedPrepare(
+        this.db,
+        'SELECT hits, query_hashes FROM recall_signals WHERE scope = ? AND owner = ? AND kind = ? AND key = ?',
+      );
+      const insert = cachedPrepare(
+        this.db,
+        'INSERT INTO recall_signals (scope, owner, kind, key, hits, distinct_queries, query_hashes, last_hit_at) VALUES (?, ?, ?, ?, 1, 1, ?, ?)',
+      );
+      const update = cachedPrepare(
+        this.db,
+        'UPDATE recall_signals SET hits = ?, distinct_queries = ?, query_hashes = ?, last_hit_at = ? WHERE scope = ? AND owner = ? AND kind = ? AND key = ?',
+      );
+      for (const signal of signals) {
+        const existing = select.get(signal.scope, signal.owner, signal.kind, signal.key) as
+          | { hits: number; query_hashes: string }
+          | undefined;
+        if (!existing) {
+          insert.run(signal.scope, signal.owner, signal.kind, signal.key, JSON.stringify([signal.queryHash]), signal.at);
+          continue;
+        }
+        const hashes = parseQueryHashes(existing.query_hashes);
+        if (!hashes.includes(signal.queryHash) && hashes.length < MAX_QUERY_HASHES) hashes.push(signal.queryHash);
+        update.run(
+          Number(existing.hits) + 1,
+          hashes.length,
+          JSON.stringify(hashes),
+          signal.at,
+          signal.scope,
+          signal.owner,
+          signal.kind,
+          signal.key,
+        );
+      }
+    });
+  }
+
+  /** 高频召回候选（按 hits / distinct_queries / 最近命中排序），供 Phase 1 整合消费。 */
+  topRecallSignals(owner: string, limit: number): RecallSignalSummary[] {
+    const bound = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 10;
+    const rows = cachedPrepare(
+      this.db,
+      `SELECT kind, key, hits, distinct_queries, last_hit_at FROM recall_signals
+         WHERE owner = ? ORDER BY hits DESC, distinct_queries DESC, last_hit_at DESC, key ASC LIMIT ?`,
+    ).all(owner, bound) as {
+      kind: string;
+      key: string;
+      hits: number;
+      distinct_queries: number;
+      last_hit_at: number;
+    }[];
+    return rows.map((row) => ({
+      kind: String(row.kind),
+      key: String(row.key),
+      hits: Number(row.hits),
+      distinctQueries: Number(row.distinct_queries),
+      lastHitAt: Number(row.last_hit_at),
+    }));
   }
 
   // ----------------------------------------------------------- recall index
@@ -455,70 +567,56 @@ export class MemoryDb {
   }
 
   /**
-   * Conversation hits. `entryId` rides along so a hit can be expanded by `session_read` (M-b): the
-   * `c<conversationId>#e<entryId>` locator in the hit line is exactly these two columns.
+   * Conversation hits, same candidate-pool contract as `searchDocs`: FTS rows by `bm25()`, LIKE fallback
+   * rows newest (`ts`) first, pool `limit × SEARCH_CANDIDATE_POOL_FACTOR`; the service fuses relevance +
+   * recency and cuts to `limit`. `entryId` rides along so a hit can be expanded by `session_read` (M-b):
+   * the `c<conversationId>#e<entryId>` locator in the hit line is exactly these two columns.
    */
-  searchChunks(
-    query: string,
-    scopes: string[],
-    limit: number,
-    since?: number,
-  ): { text: string; ts: number; conversationId: string; entryId: string }[] {
-    const results: { text: string; ts: number; conversationId: string; entryId: string }[] = [];
+  searchChunks(query: string, scopes: string[], limit: number, since?: number): ChunkSearchHit[] {
+    const pool = Math.max(1, limit) * SEARCH_CANDIDATE_POOL_FACTOR;
+    const results: ChunkSearchHit[] = [];
     for (const scope of scopes) {
-      let rows: { text: string; ts: number; conversation_id: string; entry_id: string }[] = [];
+      let rows: ChunkRow[] = [];
       const floor = since ?? 0;
       try {
         rows = cachedPrepare(
           this.db,
-          `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id FROM chunks_fts f
-             JOIN chunks c ON c.id = f.rowid
-             WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ? LIMIT ?`,
-        ).all(query, scope, floor, limit) as { text: string; ts: number; conversation_id: string; entry_id: string }[];
+          `SELECT c.text AS text, c.ts AS ts, c.conversation_id AS conversation_id, c.entry_id AS entry_id, bm25(chunks_fts) AS score
+             FROM chunks_fts f JOIN chunks c ON c.id = f.rowid
+             WHERE chunks_fts MATCH ? AND c.bot_id = ? AND c.ts >= ?
+             ORDER BY score ASC LIMIT ?`,
+        ).all(query, scope, floor, pool) as ChunkRow[];
       } catch {
         rows = cachedPrepare(
           this.db,
-          "SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? ESCAPE '\\' AND ts >= ? LIMIT ?",
-        ).all(scope, `%${escapeLikePattern(query)}%`, floor, limit) as {
-          text: string;
-          ts: number;
-          conversation_id: string;
-          entry_id: string;
-        }[];
+          "SELECT text, ts, conversation_id, entry_id FROM chunks WHERE bot_id = ? AND text LIKE ? ESCAPE '\\' AND ts >= ? ORDER BY ts DESC LIMIT ?",
+        ).all(scope, `%${escapeLikePattern(query)}%`, floor, pool) as ChunkRow[];
       }
-      if (rows.length === 0) rows = this.likeChunks(query, scope, floor, limit);
+      if (rows.length === 0) rows = this.likeChunks(query, scope, floor, pool);
       for (const row of rows) {
         results.push({
           text: String(row.text),
           ts: Number(row.ts),
           conversationId: String(row.conversation_id),
           entryId: String(row.entry_id),
+          bm25: row.score == null ? null : Number(row.score),
         });
       }
     }
-    return results;
+    results.sort((a, b) => compareHits(a, b, a.ts, b.ts));
+    return results.slice(0, pool);
   }
 
   /** The chunks counterpart of `likeDocs()`; see there for why this fallback exists. */
-  private likeChunks(
-    query: string,
-    scope: string,
-    floor: number,
-    limit: number,
-  ): { text: string; ts: number; conversation_id: string; entry_id: string }[] {
+  private likeChunks(query: string, scope: string, floor: number, limit: number): ChunkRow[] {
     const [first, second, third] = likeTokens(query);
     return cachedPrepare(
       this.db,
       `SELECT text, ts, conversation_id, entry_id FROM chunks
          WHERE bot_id = ? AND ts >= ?
            AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\' AND text LIKE ? ESCAPE '\\'
-         LIMIT ?`,
-    ).all(scope, floor, first, second, third, limit) as {
-      text: string;
-      ts: number;
-      conversation_id: string;
-      entry_id: string;
-    }[];
+         ORDER BY ts DESC LIMIT ?`,
+    ).all(scope, floor, first, second, third, limit) as ChunkRow[];
   }
 
   indexedEntries(conversationId: string): Set<string> {
@@ -550,7 +648,7 @@ export class MemoryDb {
     }
   }
 
-  /** Remove every chunk of a conversation (plus its watermark and index rows); used when a thread is forgotten. */
+  /** Remove every chunk of a conversation (plus its watermark, index rows and recall signals); used when a thread is forgotten. */
   private dropConversationChunks(conversationId: string): void {
     this.dropChunkRows(
       cachedPrepare(this.db, 'SELECT id, text FROM chunks WHERE conversation_id = ?').all(conversationId) as {
@@ -559,6 +657,10 @@ export class MemoryDb {
       }[],
     );
     cachedPrepare(this.db, 'DELETE FROM index_state WHERE key = ?').run(`${RECALL_SEED_HEAD_PREFIX}${conversationId}`);
+    // 召回账本里该会话的 chunk 行（key = `<conversationId>#<entryId>`）一并清掉，避免删会话/回收后留孤儿。
+    cachedPrepare(this.db, "DELETE FROM recall_signals WHERE kind = 'chunk' AND key LIKE ? ESCAPE '\\'").run(
+      `${escapeLikePattern(conversationId)}#%`,
+    );
   }
 
   forgetConversation(conversationId: string): void {
@@ -644,7 +746,37 @@ function rowToMemoryEvent(row: Record<string, unknown>): MemoryEvent {
     target: row.target === null || row.target === undefined ? null : String(row.target),
     undoesEventId: row.undoes_event_id === null || row.undoes_event_id === undefined ? null : Number(row.undoes_event_id),
     beforeExisted: beforeExistedOf(row.before_existed),
+    batchId: row.batch_id === null || row.batch_id === undefined ? null : String(row.batch_id),
   };
+}
+
+/** 候选池倍数：DB 只按 bm25/时间给出 `limit × 4` 候选，融合排序与截断在 service 层。 */
+const SEARCH_CANDIDATE_POOL_FACTOR = 4;
+/** 一个 key 最多记多少个不同查询的指纹（行大小有界）。 */
+const MAX_QUERY_HASHES = 64;
+
+/** 一行 `memory_docs` 原始列（FTS 带 `score`，LIKE 回退没有）。 */
+type DocRow = { path: string; text: string; updated_at: number; score?: number | null };
+/** 一行 `chunks` 原始列（FTS 带 `score`，LIKE 回退没有）。 */
+type ChunkRow = { text: string; ts: number; conversation_id: string; entry_id: string; score?: number | null };
+
+function parseQueryHashes(raw: string): string[] {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+/** FTS 行（bm25 升序，越负越相关）在前、LIKE 回退行（无 bm25）在后；同分或都无分时新的在前。 */
+function compareHits(a: { bm25: number | null }, b: { bm25: number | null }, aTime: number, bTime: number): number {
+  if (a.bm25 !== b.bm25) {
+    if (a.bm25 === null) return 1;
+    if (b.bm25 === null) return -1;
+    return a.bm25 - b.bm25;
+  }
+  return bTime - aTime;
 }
 
 /** `before_existed` 列（0 / 1 / NULL）→ `boolean | null`：NULL = 旧账本没记，撤销按原语义走。 */
