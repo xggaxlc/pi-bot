@@ -444,12 +444,12 @@ test('接线：两颗入口都在侧栏 Bot 菜单里，都走 React.lazy（不�
   assert.match(sidebar, /\{botToDelete \? \(\s*\n\s*<Suspense/, '删除弹窗要 `{botToDelete ? <Suspense>…` 条件挂载');
   assert.match(sidebar, /\{botToExport \? \(\s*\n\s*<Suspense/, '导出弹窗要 `{botToExport ? <Suspense>…` 条件挂载');
   assert.ok(
-    sidebar.includes('<ModalSkeleton label="正在加载删除确认…" />') ||
-      sidebar.includes("<ModalSkeleton label={t('sidebar.loading.delete')} />"),
+    sidebar.includes('<ModalSkeleton label="正在加载删除确认…" variant="sheet" />') ||
+      sidebar.includes('<ModalSkeleton label={t(\'sidebar.loading.delete\')} variant="sheet" />'),
   );
   assert.ok(
-    sidebar.includes('<ModalSkeleton label="正在准备导出…" />') ||
-      sidebar.includes("<ModalSkeleton label={t('sidebar.loading.export')} />"),
+    sidebar.includes('<ModalSkeleton label="正在准备导出…" variant="sheet" />') ||
+      sidebar.includes('<ModalSkeleton label={t(\'sidebar.loading.export\')} variant="sheet" />'),
   );
 });
 

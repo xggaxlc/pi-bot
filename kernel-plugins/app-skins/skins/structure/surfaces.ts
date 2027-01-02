@@ -57,6 +57,15 @@ ${s} [role='dialog'] {
   border: 1px solid var(--border-subtle) !important;
   box-shadow: var(--shadow-lg) !important;
 }
+@media (max-width: 639.9px) {
+  ${s} [role='dialog'][data-mobile-sheet='true'] {
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+  }
+  ${s} [role='dialog'][data-mobile-fullscreen='true'] {
+    border-radius: 0 !important;
+  }
+}
 ${s} [role='dialog'] > div.border-b {
   border-bottom-color: var(--border-subtle) !important;
 }

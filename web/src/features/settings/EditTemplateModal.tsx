@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Palette, Pencil, Plus, X } from 'lucide-react';
 import { api } from '../../lib/api';
-import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence, usePresenceValue } from '../../lib/usePresence';
 import type { BotTemplateDetail } from '../../types';
 import { AvatarColorPicker } from '../../components/AvatarColorPicker';
 import { DEFAULT_BOT_COLOR, DEFAULT_BOT_ICON } from '../../lib/botIcons';
@@ -21,8 +21,8 @@ export const EditTemplateModal: React.FC<EditTemplateModalProps> = ({
   onOpenChange,
   onSaved,
 }) => {
-  const { present, visible } = usePresence(open, 150);
-  const retainedTemplateId = usePresenceValue(open ? templateId : null, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const retainedTemplateId = usePresenceValue(open ? templateId : null, DIALOG_EXIT_MS);
   const activeTemplateId = open ? templateId : (retainedTemplateId.value ?? null);
   const isCreate = !activeTemplateId;
   const [loading, setLoading] = useState(false);

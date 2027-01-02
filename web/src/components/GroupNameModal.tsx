@@ -1,7 +1,8 @@
 import React, { useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { X, FolderPlus, Pencil } from 'lucide-react';
-import { usePresence } from '../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../lib/usePresence';
+import { useSheetSwipeDismiss } from '../lib/useSheetSwipeDismiss';
 import { type MessageKey, useI18n } from '../lib/i18n';
 
 /** `create` 与 `rename` 共用同一套表单 UI，只换标题、初始值和文案。 */
@@ -134,7 +135,11 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
   const { t } = useI18n();
   const copy = getGroupCopy(mode, t);
   const inputRef = useRef<HTMLInputElement>(null);
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const swipe = useSheetSwipeDismiss({
+    enabled: visible,
+    onDismiss: () => onOpenChange(false),
+  });
 
   if (!present) return null;
 
@@ -142,12 +147,18 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
     <Dialog.Root open={visible} onOpenChange={onOpenChange}>
       <Dialog.Portal forceMount>
         <Dialog.Overlay
+          ref={swipe.overlayRef}
           forceMount
           className="fixed inset-0 bg-black/40 backdrop-blur-[2px] z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
+          ref={swipe.sheetRef}
           forceMount
-          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[380px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 border border-[var(--border-subtle)] outline-none overflow-hidden data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
+          data-mobile-sheet="true"
+          onTouchStart={swipe.handleTouchStart}
+          onTouchEnd={swipe.handleTouchEnd}
+          onTouchCancel={swipe.handleTouchCancel}
+          className="fixed top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[94vw] sm:w-[90vw] max-w-[380px] bg-[var(--bg-elevated)] text-[var(--text-primary)] rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 border border-[var(--border-subtle)] outline-none overflow-hidden data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:border-b-0 max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
           onOpenAutoFocus={(event) => {
             // 打开即聚焦并全选，便于直接覆盖输入
             event.preventDefault();
@@ -155,7 +166,14 @@ export const GroupNameModal: React.FC<GroupNameModalProps> = ({
             inputRef.current?.select();
           }}
         >
-          <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--border-subtle)]">
+          <div
+            data-sheet-handle=""
+            aria-hidden="true"
+            className="sm:hidden flex justify-center pt-2 pb-1 flex-shrink-0 touch-none"
+          >
+            <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+          </div>
+          <div data-sheet-handle="" className="flex items-center justify-between px-5 py-4 max-sm:pt-2 border-b border-[var(--border-subtle)]">
             <Dialog.Title className="text-[15px] font-semibold text-[var(--text-primary)] flex items-center gap-2 tracking-[-0.01em]">
               {mode === 'rename' ? (
                 <Pencil className="w-4 h-4 text-[var(--accent-brand)]" />

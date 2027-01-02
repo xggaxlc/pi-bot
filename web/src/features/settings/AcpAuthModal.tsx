@@ -18,7 +18,7 @@ import {
   testAcpAgent,
 } from '../../lib/api';
 import { t as translate, useI18n } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type {
   AcpAgentStatus,
   AcpAuthAttemptView,
@@ -125,7 +125,7 @@ export const AcpAuthModalView: React.FC<AcpAuthModalViewProps> = ({
   const { t } = useI18n();
   const safeUrl = safeAcpAuthUrl(attempt?.authorizationUrl);
   const orderedMethods = sortAcpAuthMethods(methods);
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   if (!present) return null;
 
   return (

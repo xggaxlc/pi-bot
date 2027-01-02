@@ -16,7 +16,7 @@ import {
 } from '../../lib/api';
 import { useI18n } from '../../lib/i18n';
 import { resolveSafeHttpUrl } from '../../lib/safeUrl';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type { McpServerStatus } from '../../types';
 
 interface McpOAuthModalProps {
@@ -220,7 +220,7 @@ export const McpOAuthModal: React.FC<McpOAuthModalProps> = ({
     }
   };
 
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
 
   if (!present) return null;
 

@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import type { BackgroundJobView, LiveStateView } from '../../../types';
 import { BackgroundJobsPanel } from './BackgroundJobsPanel';
@@ -30,15 +31,23 @@ export function useChatBackgroundJobs(
     conversationId || liveState?.conversationId || null,
     liveState?.backgroundJobs,
   );
+  const logModalPresence = usePresenceValue(
+    bgJobs.modalProps.open ? bgJobs.modalProps.job : null,
+    DIALOG_HOST_EXIT_MS,
+  );
   const hasRunning = hasRunningBackgroundJobs(liveState?.backgroundJobs);
   return {
     panel: hasRunning ? (
       <BackgroundJobsPanel {...bgJobs.panelProps} key={`bg-${conversationId ?? ''}`} />
     ) : null,
-    modal: bgJobs.modalProps.open ? (
+    modal: logModalPresence.present && logModalPresence.value ? (
       <ErrorBoundary title="dialogs.eb.bgLog">
-        <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} />}>
-          <BackgroundJobLogModal {...bgJobs.modalProps} />
+        <Suspense fallback={<ModalSkeleton label={t('chat.bg.loadingLogModal')} variant="sheet" />}>
+          <BackgroundJobLogModal
+            {...bgJobs.modalProps}
+            open={logModalPresence.visible}
+            job={logModalPresence.value}
+          />
         </Suspense>
       </ErrorBoundary>
     ) : null,

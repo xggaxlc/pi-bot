@@ -3,7 +3,7 @@ import type { BotConfig } from '../../../types';
 import { ConfirmDialog } from '../../dialogs/ConfirmDialog';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
-import { usePresenceValue } from '../../../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import { useI18n } from '../../../lib/i18n';
 
 /*
@@ -77,10 +77,10 @@ export const ChatSessionModals: React.FC<ChatSessionModalsProps> = ({
   } = session;
 
   const queueEditIdleTarget = queueEditIdlePrompt?.open ? queueEditIdlePrompt : null;
-  const queueEditIdlePresence = usePresenceValue(queueEditIdleTarget, 160);
+  const queueEditIdlePresence = usePresenceValue(queueEditIdleTarget, DIALOG_HOST_EXIT_MS);
   const retainedQueueEditIdle = queueEditIdlePresence.value ?? null;
   const stopAllTarget = activeBot && stopAllOpen ? { bot: activeBot, conversationId: stopAllConversationId } : null;
-  const stopAllPresence = usePresenceValue(stopAllTarget, 160);
+  const stopAllPresence = usePresenceValue(stopAllTarget, DIALOG_HOST_EXIT_MS);
   const stopAllDialogOpen = stopAllPresence.present && stopAllPresence.value !== null;
   const retainedStopAll = stopAllPresence.value;
 
@@ -156,7 +156,7 @@ export const ChatSessionModals: React.FC<ChatSessionModalsProps> = ({
       {/* 全部停止（C1-c）：先列清单再确认，按需懒加载 */}
       {stopAllDialogOpen ? (
         <ErrorBoundary title="dialogs.eb.stopAll">
-          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingStopAll')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingStopAll')} variant="sheet" />}>
             <StopAllDialog
               open={stopAllPresence.visible}
               onOpenChange={onStopAllOpenChange}
@@ -172,7 +172,7 @@ export const ChatSessionModals: React.FC<ChatSessionModalsProps> = ({
 
       {/* 编辑排队消息期间智能体空闲、用户点取消时的去留确认弹窗 */}
       {queueEditIdlePresence.present && retainedQueueEditIdle && onQueueEditIdleOpenChange && onQueueEditIdleKeep && onQueueEditIdleDiscard ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingPrompt')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingPrompt')} variant="sheet" />}>
           <QueueEditIdleDialog
             open={queueEditIdlePresence.visible}
             onOpenChange={onQueueEditIdleOpenChange}

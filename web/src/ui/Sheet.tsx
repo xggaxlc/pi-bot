@@ -1,5 +1,6 @@
 import React from 'react';
-import { usePresence } from '../lib/usePresence';
+import { SHEET_EXIT_MS, usePresence } from '../lib/usePresence';
+import { useSheetSwipeDismiss } from '../lib/useSheetSwipeDismiss';
 import { cn } from '../lib/utils';
 
 export type SheetSide = 'left' | 'right' | 'bottom';
@@ -38,12 +39,20 @@ export const Sheet: React.FC<SheetProps> = ({
   overlayClassName,
   children,
 }) => {
-  const { present, visible } = usePresence(open, 170);
+  const { present, visible } = usePresence(open, SHEET_EXIT_MS);
+  const isBottom = side === 'bottom';
+  const swipe = useSheetSwipeDismiss({
+    enabled: isBottom && visible && Boolean(onClose),
+    onDismiss: () => onClose?.(),
+    mobileOnly: false,
+  });
+
   if (!present) return null;
 
   return (
     <div className={cn('fixed inset-0 z-50', !visible && 'pointer-events-none')}>
       <div
+        ref={isBottom ? swipe.overlayRef : undefined}
         className={cn(
           'fixed inset-0 bg-black/40 backdrop-blur-sm',
           visible ? 'animate-in fade-in' : 'animate-out fade-out pointer-events-none',
@@ -53,9 +62,15 @@ export const Sheet: React.FC<SheetProps> = ({
         aria-hidden="true"
       />
       <div
+        ref={isBottom ? swipe.sheetRef : undefined}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
+        data-sheet-open={visible ? 'true' : 'false'}
+        data-mobile-sheet={isBottom ? 'true' : undefined}
+        onTouchStart={isBottom ? swipe.handleTouchStart : undefined}
+        onTouchEnd={isBottom ? swipe.handleTouchEnd : undefined}
+        onTouchCancel={isBottom ? swipe.handleTouchCancel : undefined}
         className={cn(
           'fixed z-50 flex flex-col bg-[var(--bg-surface)] text-[var(--text-primary)] border-[var(--border-subtle)] shadow-[var(--shadow-lg)]',
           SIDE_BASE_CLASSES[side],
@@ -63,6 +78,15 @@ export const Sheet: React.FC<SheetProps> = ({
           className,
         )}
       >
+        {isBottom && (
+          <div
+            data-sheet-handle=""
+            aria-hidden="true"
+            className="flex justify-center pt-2 pb-1 flex-shrink-0 touch-none"
+          >
+            <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+          </div>
+        )}
         {children}
       </div>
     </div>

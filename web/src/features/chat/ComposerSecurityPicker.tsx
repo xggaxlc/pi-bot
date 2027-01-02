@@ -13,7 +13,7 @@ import {
 import { setBots } from '../../app/appStore';
 import { api } from '../../lib/api';
 import { useI18n, type MessageKey } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { POPOVER_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode, BotConfig, SecurityPreset } from '../../types';
 
 const PRESET_ORDER: readonly SecurityPreset[] = ['readonly', 'strict', 'standard', 'open'];
@@ -101,7 +101,7 @@ export const ComposerSecurityPicker: React.FC<ComposerSecurityPickerProps> = ({
   const { t } = useI18n();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
-  const { present, visible } = usePresence(open, 120);
+  const { present, visible } = usePresence(open, POPOVER_EXIT_MS);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);

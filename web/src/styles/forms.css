@@ -3,6 +3,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+button,
+a,
+[role="button"],
+summary {
+  touch-action: manipulation;
+}
+
 body.pibot-dragging,
 body.pibot-dragging * {
   cursor: grabbing !important;

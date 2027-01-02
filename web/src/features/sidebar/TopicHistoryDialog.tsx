@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../lib/api';
 import { t, useI18n } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { alignSendFileEntries, buildFoldedProcessLayout, getToolLabel } from '../../lib/processGroup';
 import { cutTopicEntries } from '../../lib/topicBoundary';
@@ -180,7 +180,7 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
     () => buildFoldedProcessLayout(visible, { showThinking, showTools }),
     [visible, showThinking, showTools, locale, toolLabelsVersion],
   );
-  const { present, visible: dialogVisible } = usePresence(open, 150);
+  const { present, visible: dialogVisible } = usePresence(open, DIALOG_EXIT_MS);
   const handleSelectBot = onSelectBot ?? NOOP_SELECT_BOT;
 
   if (!present) return null;
@@ -195,11 +195,13 @@ export const TopicHistoryDialog: React.FC<TopicHistoryDialogProps> = ({
         {/* 移动端整屏覆盖（100dvh），桌面居中卡片 */}
         <Dialog.Content
           forceMount
+          data-mobile-fullscreen="true"
           className={cn(
             'fixed inset-0 z-50 flex h-[100dvh] w-full flex-col bg-[var(--bg-elevated)] text-[var(--text-primary)] outline-none',
             'sm:inset-auto sm:top-1/2 sm:left-1/2 sm:h-auto sm:max-h-[85dvh] sm:w-[92vw] sm:max-w-3xl',
             'sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-[var(--radius-xl)] sm:border sm:border-[var(--border-subtle)] sm:shadow-lg',
             'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
+            'max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
           )}
         >
           <div className="flex items-start justify-between gap-3 px-4 pt-[calc(0.75rem_+_env(safe-area-inset-top,0px))] pb-3 sm:px-5 sm:pt-4 border-b border-[var(--border-subtle)]">

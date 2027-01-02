@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarClock, MoreHorizontal, PanelRight, Square, Zap } from 'lucide-react';
 import { ContextRing, formatTokens } from '../../../components/ContextRing';
-import { usePresence } from '../../../lib/usePresence';
+import { POPOVER_EXIT_MS, usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
 import { useI18n } from '../../../lib/i18n';
 import { resolvePluginText, usePluginPanels } from '../../../plugins/workbenchRegistry';
@@ -72,7 +72,7 @@ export const ChatHeaderMoreMenu: React.FC<ChatHeaderMoreMenuProps> = ({
   const headerPluginPanels = pluginPanels.panels.filter((p) => p.showInHeader);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
-  const { present, visible } = usePresence(open, 120);
+  const { present, visible } = usePresence(open, POPOVER_EXIT_MS);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 

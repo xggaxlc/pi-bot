@@ -8,6 +8,7 @@ import {
 } from '../../../lib/processGroup';
 import { getCachedProcessRange, processRangeCacheKey } from '../../../lib/processRangeCache';
 import { getToolInputSummary } from '../../../lib/toolDisplay';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import type { BotConfig, ThreadEntry } from '../../../types';
 import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
@@ -69,6 +70,7 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
   useToolLabelsVersion();
   const [open, setOpen] = useState(defaultOpen);
   const [zoomIndex, setZoomIndex] = useState<number | null>(null);
+  const zoomPresence = usePresenceValue(zoomIndex, DIALOG_HOST_EXIT_MS);
   const [visibleCount, setVisibleCount] = useState(STEP_PAGE_INITIAL);
 
   useEffect(() => {
@@ -388,11 +390,11 @@ export const ProcessStepGroup: React.FC<ProcessStepGroupProps> = ({
         </CollapsibleContent>
       )}
 
-      {zoomIndex !== null && (
+      {zoomPresence.present && zoomPresence.value !== null && (
         <ProcessStepDetailDialog
-          open
+          open={zoomPresence.visible}
           items={allItems}
-          initialIndex={zoomIndex}
+          initialIndex={zoomPresence.value}
           onOpenChange={(next) => {
             if (!next) setZoomIndex(null);
           }}

@@ -9,6 +9,7 @@ import {
 } from '../../lib/toolDisplay';
 import { api } from '../../lib/api';
 import { entryContentPath } from '../../lib/entryThinking';
+import { DIALOG_HOST_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { patchEntryText } from '../../app/appStore';
 import { StatusTag, ToolInvocationPanel, ToolStepIcon } from './ToolInvocationPanel';
 import { ProcessStepDetailDialog } from './ProcessStepDetailDialog';
@@ -48,6 +49,7 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
   useToolLabelsVersion();
   const [open, setOpen] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
+  const zoomPresence = usePresence(zoomOpen, DIALOG_HOST_EXIT_MS);
   const [fetchedText, setFetchedText] = useState<string | null>(null);
   const [fetchedArgs, setFetchedArgs] = useState<Record<string, unknown> | null>(null);
   const [loading, setLoading] = useState(false);
@@ -207,9 +209,9 @@ export const ToolExecutionCard: React.FC<ToolExecutionCardProps> = ({
         )}
       </div>
 
-      {zoomOpen && (
+      {zoomPresence.present && (
         <ProcessStepDetailDialog
-          open={zoomOpen}
+          open={zoomPresence.visible}
           onOpenChange={setZoomOpen}
           items={[
             {

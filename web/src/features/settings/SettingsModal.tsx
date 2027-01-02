@@ -4,7 +4,7 @@ import { ChevronLeft, X } from 'lucide-react';
 import { useKeyedSlotEntries } from '../../plugins';
 import type { BotConfig, BotTemplateSummary } from '../../types';
 import { useI18n } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { ThemeSwitcher } from '../../ui/ThemeSwitcher';
 import { TABS, TAB_GROUPS, TABS_WITHOUT_FOOTER, type TabId } from './modal/tabs';
@@ -56,7 +56,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const { t, locale } = useI18n();
   const copy = getSettingsCopy(locale);
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   const form = useSettingsForm({ open, initialTab, activeBot, allBots, onTabChange });
   const { tab, setTab } = form;
   const pluginTabs = useKeyedSlotEntries('app.settings.tab');
@@ -65,12 +65,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [mobileGroupId, setMobileGroupId] = React.useState<string | null>(() =>
     initialGroupIdFor(initialTab),
   );
+  const [mobileNavDir, setMobileNavDir] = React.useState<'none' | 'push' | 'pop'>('none');
 
   const prevOpenRef = React.useRef(false);
   React.useEffect(() => {
     // 只在「关闭 → 打开」边沿初始化手机一级分组；open 期间的 tab 变化绝不能把详情页弹回列表。
     if (open && !prevOpenRef.current) {
       setMobileGroupId(initialGroupIdFor(initialTab));
+      setMobileNavDir('none');
       setActivePluginTabId(null);
     } else if (!open) {
       setActivePluginTabId(null);
@@ -200,6 +202,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         />
         <Dialog.Content
           forceMount
+          data-mobile-fullscreen="true"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
           }}
@@ -209,7 +212,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               event.preventDefault();
             }
           }}
-          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-surface)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col sm:flex-row overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none"
+          className="fixed inset-0 sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 w-full h-[100dvh] sm:w-[min(96vw,1080px)] sm:h-[min(92dvh,840px)] bg-[var(--bg-surface)] text-[var(--text-primary)] sm:rounded-[var(--radius-xl)] shadow-[var(--shadow-lg)] z-50 flex flex-col sm:flex-row overflow-hidden sm:border sm:border-[var(--border-subtle)] outline-none overscroll-contain data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out"
         >
           <Dialog.Title className="sr-only">{t('settings.title')}</Dialog.Title>
           <Dialog.Description className="sr-only">{t('settings.desc')}</Dialog.Description>
@@ -268,12 +271,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           {/* 手机端第一屏：一级分组列表 */}
           {mobileGroupId === null && (
-            <div className="sm:hidden flex-1 min-h-0 flex flex-col">
+            <div
+              className={`sm:hidden flex-1 min-h-0 flex flex-col ${
+                mobileNavDir === 'pop' ? 'max-sm:animate-view-pop' : ''
+              }`}
+            >
               <MobileSettingsHome
                 title={t('settings.title')}
                 groups={navGroups}
                 onClose={() => onOpenChange(false)}
                 onOpenGroup={(group) => {
+                  setMobileNavDir('push');
                   setMobileGroupId(group.id);
                   const target =
                     group.entries.find((entry) => entry.key === activeKey) ?? group.entries[0];
@@ -286,7 +294,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {/* 详情内容区：桌面始终显示；手机仅在进入分组详情后显示 */}
           <div
             className={`relative flex-1 min-w-0 min-h-0 flex-col bg-[var(--bg-surface)] ${
-              mobileGroupId === null ? 'hidden sm:flex' : 'flex'
+              mobileGroupId === null
+                ? 'hidden sm:flex'
+                : `flex ${mobileNavDir === 'push' ? 'max-sm:animate-view-push' : ''}`
             }`}
           >
             {/* 手机端详情页顶栏：‹ 返回 + 当前页标题 + 关闭 */}
@@ -295,6 +305,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="button"
                 onClick={() => {
                   pendingLocalTabsRef.current.clear();
+                  setMobileNavDir('pop');
                   setMobileGroupId(null);
                 }}
                 className="inline-flex items-center gap-0.5 h-8 pl-1 pr-2.5 rounded-[var(--radius-sm)] text-[13px] font-medium text-[var(--accent-brand)] hover:bg-[var(--bg-hover)] active:scale-[0.98] transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"

@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../../types';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
+import { SmoothCollapse } from '../../../ui/SmoothCollapse';
 
 /*
  * 排队行是「有排队消息才出现」的，所以同样搬出首屏。它比弹窗敏感：用户刚敲完回车就要看到自己的
@@ -73,13 +74,27 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   const { t } = useI18n();
   if (!queue || queue.length === 0) return null;
   const hasMultiQueue = queue.length > 2;
-  const displayedQueue = hasMultiQueue && !expanded ? queue.slice(-2) : queue;
+  const overflowQueue = hasMultiQueue ? queue.slice(0, -2) : [];
+  const alwaysVisibleQueue = hasMultiQueue ? queue.slice(-2) : queue;
   const hiddenCount = queue.length - 2;
+
+  const queueRowProps = {
+    allBots,
+    onSteerQueue,
+    onInterruptQueue,
+    onCancelQueue,
+    onStartEdit: onStartEditQueue,
+    editDisabled: editQueueDisabled,
+    onSaveEdit: onEditQueue,
+    onOpenLightbox,
+    onPreviewFullText,
+    allowBotQueueActions,
+  };
 
   return (
     <div className="mb-2 space-y-1.5">
       {hasMultiQueue && expanded && (
-        <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)] font-medium select-none">
+        <div className="flex items-center justify-between px-1 text-[11px] text-[var(--text-secondary)] font-medium select-none animate-banner-in">
           <span className="flex items-center gap-1.5">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
             <span>{t('chat.queue.panelHeader', { count: queue.length })}</span>
@@ -117,26 +132,28 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
           expanded ? 'max-h-36 sm:max-h-48 overflow-y-auto pr-0.5' : ''
         }`}
       >
+        {hasMultiQueue && (
+          <SmoothCollapse open={expanded}>
+            <div className="space-y-1.5">
+              <Suspense
+                fallback={overflowQueue.map((item) => (
+                  <QueuedRowSkeleton key={item.id} text={item.text} />
+                ))}
+              >
+                {overflowQueue.map((item) => (
+                  <QueuedMessageRow key={item.id} item={item} {...queueRowProps} />
+                ))}
+              </Suspense>
+            </div>
+          </SmoothCollapse>
+        )}
         <Suspense
-          fallback={displayedQueue.map((item) => (
+          fallback={alwaysVisibleQueue.map((item) => (
             <QueuedRowSkeleton key={item.id} text={item.text} />
           ))}
         >
-          {displayedQueue.map((item) => (
-            <QueuedMessageRow
-              key={item.id}
-              item={item}
-              allBots={allBots}
-              onSteerQueue={onSteerQueue}
-              onInterruptQueue={onInterruptQueue}
-              onCancelQueue={onCancelQueue}
-              onStartEdit={onStartEditQueue}
-              editDisabled={editQueueDisabled}
-              onSaveEdit={onEditQueue}
-              onOpenLightbox={onOpenLightbox}
-              onPreviewFullText={onPreviewFullText}
-              allowBotQueueActions={allowBotQueueActions}
-            />
+          {alwaysVisibleQueue.map((item) => (
+            <QueuedMessageRow key={item.id} item={item} {...queueRowProps} />
           ))}
         </Suspense>
       </div>

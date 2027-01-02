@@ -24,7 +24,7 @@ const e = React.createElement;
 
 /** 落成一个普通元素；`tag === null` 时只渲染 children（`Root` / `Portal` 这类纯结构组件）。 */
 function passthrough(tag) {
-  const Component = (props) => {
+  const Component = React.forwardRef((props, ref) => {
     const {
       children,
       asChild,
@@ -38,8 +38,9 @@ function passthrough(tag) {
       ...rest
     } = props ?? {};
     if (asChild) return React.Children.count(children) === 1 ? children : e(React.Fragment, null, children);
-    return tag ? e(tag, rest, children) : e(React.Fragment, null, children);
-  };
+    if (!tag) return e(React.Fragment, null, children);
+    return e(tag, ref != null ? { ...rest, ref } : rest, children);
+  });
   Component.displayName = `PassthroughDialog(${tag ?? 'Fragment'})`;
   return Component;
 }
@@ -51,10 +52,11 @@ export const Content = passthrough('div');
 export const Title = passthrough('h2');
 export const Description = passthrough('p');
 export const Trigger = passthrough('button');
-export const Close = (props) => {
+export const Close = React.forwardRef((props, ref) => {
   const { children, asChild, ...rest } = props ?? {};
   if (asChild) return React.Children.count(children) === 1 ? children : e(React.Fragment, null, children);
-  return e('button', rest, children);
-};
+  return e('button', ref != null ? { ...rest, ref } : rest, children);
+});
+Close.displayName = 'PassthroughDialogClose';
 export const WarningProvider = ({ children }) => children;
 export const Dialog = { Root, Trigger, Portal, Overlay, Content, Title, Description, Close };

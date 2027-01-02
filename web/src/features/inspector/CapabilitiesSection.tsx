@@ -4,6 +4,7 @@ import type { BotConfig, SkillCatalog, SkillEntry } from '../../types';
 import { api } from '../../lib/api';
 import { cn } from '../../lib/utils';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
+import { DIALOG_HOST_EXIT_MS, usePresence, usePresenceValue } from '../../lib/usePresence';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { SKILL_INDEX_NAME_ONLY_ABOVE } from '../settings/SkillRow';
 import type { SkillsFilter } from '../dialogs/BotSkillsModal';
@@ -52,11 +53,16 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
   const [memory, setMemory] = useState<MemoryData | null>(initialMemory);
   const [memoryLoading, setMemoryLoading] = useState(false);
   const [memoryModalOpen, setMemoryModalOpen] = useState(false);
+  const memoryModalPresence = usePresence(memoryModalOpen, DIALOG_HOST_EXIT_MS);
   const [skillsModalState, setSkillsModalState] = useState<{
     open: boolean;
     filter: SkillsFilter;
     selectedSkill: { source: SkillEntry['source']; name: string } | null;
   }>({ open: false, filter: 'all', selectedSkill: null });
+  const skillsModalPresence = usePresenceValue(
+    skillsModalState.open ? skillsModalState : null,
+    DIALOG_HOST_EXIT_MS,
+  );
 
   // 1. 获取技能列表
   useEffect(() => {
@@ -342,11 +348,11 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         </div>
       </InspectorSection>
 
-      {memoryModalOpen ? (
+      {memoryModalPresence.present ? (
         <ErrorBoundary title="dialogs.eb.memoryModal">
-          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingMemory')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingMemory')} variant="sheet" />}>
             <MemoryManagerModal
-              open={memoryModalOpen}
+              open={memoryModalPresence.visible}
               onOpenChange={setMemoryModalOpen}
               activeBot={activeBot}
               conversationId={conversationId ?? null}
@@ -359,18 +365,18 @@ export const CapabilitiesSection: React.FC<CapabilitiesSectionProps> = ({
         </ErrorBoundary>
       ) : null}
 
-      {skillsModalState.open ? (
+      {skillsModalPresence.present && skillsModalPresence.value ? (
         <ErrorBoundary title="dialogs.eb.skillsModal">
-          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingSkills')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('ws.cap.loadingSkills')} variant="sheet" />}>
             <BotSkillsModal
-              open={skillsModalState.open}
+              open={skillsModalPresence.visible}
               onOpenChange={(open) =>
                 setSkillsModalState((prev) => ({ ...prev, open }))
               }
               activeBot={activeBot}
               initialCatalog={skills}
-              initialFilter={skillsModalState.filter}
-              initialSelectedSkill={skillsModalState.selectedSkill}
+              initialFilter={skillsModalPresence.value.filter}
+              initialSelectedSkill={skillsModalPresence.value.selectedSkill}
               onCatalogLoaded={(next) => setSkills(next)}
             />
           </Suspense>
