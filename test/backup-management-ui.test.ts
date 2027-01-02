@@ -24,6 +24,8 @@ const { DataTab } = await importWeb<{ DataTab: any }>('features/settings/modal/D
 const { SETTINGS } = await import('../src/domain/settings.js');
 const { setLocalePreference, getActiveLocale } = await importWeb<typeof import('../web/src/lib/i18n')>('lib/i18n');
 const { DIALOG_EXIT_MS } = await importWeb<{ DIALOG_EXIT_MS: number }>('lib/usePresence');
+const { ConfirmDialog } = await importWeb<{ ConfirmDialog: any }>('features/dialogs/ConfirmDialog');
+const React = requireFromWeb('react') as typeof import('react');
 
 function nodeText(n: any): string {
   if (n === null || n === undefined || typeof n === 'boolean') return '';
@@ -187,6 +189,163 @@ test('备份列表交互：单份删除先弹确认；删非最近一份无额�
   await hctl.click(hctl.rowButtons()[0]);
   await hctl.click(hctl.footerButton('删除'));
   assert.deepEqual(hctl.calls, [{ type: 'daily', timestamp: '2026-12-29T03-00-00-000Z' }]);
+});
+
+test('ConfirmDialog 下拉关闭被 busy 拒绝后回弹复位，busy 结束后接受关闭走正常退场且卸载干净', async (t) => {
+  const prevLocale = getActiveLocale();
+  setLocalePreference('zh-Hans');
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevElement = globals.Element;
+  const prevHTMLElement = globals.HTMLElement;
+
+  class MockNode {
+    parentElement: MockNode | null = null;
+    dataset: Record<string, string> = {};
+    style: Record<string, string> = {};
+    scrollHeight = 100;
+    clientHeight = 100;
+    scrollTop = 0;
+    listeners = new Map<string, Set<(ev: any) => void>>();
+    closest() {
+      return null;
+    }
+    getBoundingClientRect() {
+      return { height: 480, top: 0, bottom: 480, left: 0, right: 390, width: 390 };
+    }
+    addEventListener(type: string, fn: (ev: any) => void) {
+      if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+      this.listeners.get(type)!.add(fn);
+    }
+    removeEventListener(type: string, fn: (ev: any) => void) {
+      this.listeners.get(type)?.delete(fn);
+    }
+    emit(type: string, ev: any) {
+      for (const fn of Array.from(this.listeners.get(type) ?? [])) fn(ev);
+    }
+  }
+
+  globals.Element = MockNode;
+  globals.HTMLElement = MockNode;
+  globals.window = {
+    innerWidth: 390,
+    getComputedStyle: () => ({ overflowY: 'visible' }),
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  const mockPairs: Array<{ el: any; node: MockNode }> = [];
+  const createNodeMock = (el: any) => {
+    const node = new MockNode();
+    mockPairs.push({ el, node });
+    return node;
+  };
+  const findMock = (pred: (el: any) => boolean) => {
+    const found = mockPairs.filter((pair) => pred(pair.el)).pop();
+    assert.ok(found, 'createNodeMock 已生成目标节点');
+    return found.node;
+  };
+
+  const onOpenChangeArgs: boolean[] = [];
+  function Host({ busy }: { busy: boolean }) {
+    const [open, setOpen] = React.useState(true);
+    return h(ConfirmDialog, {
+      open,
+      loading: busy,
+      onOpenChange: (next: boolean) => {
+        onOpenChangeArgs.push(next);
+        if (!next && !busy) setOpen(false);
+      },
+      title: '删除备份？',
+      description: '确认删除该备份',
+      onConfirm: async () => {},
+    });
+  }
+
+  let tree: ReturnType<typeof create> | undefined;
+  t.after(async () => {
+    if (tree) await act(async () => tree!.unmount());
+    setLocalePreference(prevLocale);
+    globals.window = prevWindow;
+    globals.Element = prevElement;
+    globals.HTMLElement = prevHTMLElement;
+  });
+
+  await act(async () => {
+    tree = create(h(Host, { busy: true }), { createNodeMock });
+  });
+
+  const findContentEl = () =>
+    tree!.root.findAll(
+      (n: any) => n.type === 'div' && n.props?.['data-mobile-sheet'] === 'true',
+    );
+  assert.equal(findContentEl().length, 1, '初始挂载后移动端 sheet 已打开');
+
+  const contentMock = findMock((el) => el.props?.['data-mobile-sheet'] === 'true');
+  const overlayMock = findMock(
+    (el) => typeof el.props?.className === 'string' && el.props.className.includes('bg-black/40'),
+  );
+  const bodyTarget = new MockNode();
+  bodyTarget.parentElement = contentMock;
+
+  const swipeDown = async () => {
+    const contentEl = findContentEl()[0];
+    assert.ok(contentEl, '滑动时弹窗处于挂载状态');
+    await act(async () => {
+      contentEl.props.onTouchStart({ touches: [{ clientX: 50, clientY: 100 }], target: bodyTarget });
+    });
+    await act(async () => {
+      contentMock.emit('touchmove', {
+        touches: [{ clientX: 50, clientY: 320 }],
+        cancelable: true,
+        preventDefault() {},
+      });
+    });
+    assert.equal(contentMock.dataset.sheetDragging, 'true');
+    await act(async () => {
+      findContentEl()[0]?.props.onTouchEnd({});
+    });
+  };
+
+  // 1. busy=true 时父组件拒绝 onOpenChange(false)
+  await swipeDown();
+  assert.deepEqual(onOpenChangeArgs, [false]);
+  assert.equal(findContentEl().length, 1, '父组件拒绝关闭时弹窗仍挂载且 open=true');
+
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  assert.notEqual(contentMock.style.translate, '0 100%', '不能停在屏外');
+  assert.equal(contentMock.dataset.swipeDismissing, undefined);
+  assert.equal(contentMock.dataset.sheetDragging, undefined);
+  assert.equal(contentMock.style.translate, '0 0', '父组件拒绝后弹窗回弹到原位');
+
+  await act(async () => {
+    contentMock.emit('transitionend', { propertyName: 'translate' });
+  });
+  assert.equal(contentMock.style.translate, '');
+  assert.equal(contentMock.style.transition, '');
+  assert.equal(overlayMock.style.opacity, '');
+
+  // 2. busy 结束后再次下拉 -> 父组件接受，open 变 false 驱动正常退场并在 DIALOG_EXIT_MS 后卸载
+  await act(async () => {
+    tree!.update(h(Host, { busy: false }));
+  });
+  await swipeDown();
+  assert.deepEqual(onOpenChangeArgs, [false, false]);
+  assert.equal(contentMock.style.translate, '', '接受关闭后立即交还内联样式给 CSS 退场动画');
+  assert.equal(contentMock.style.transition, '');
+  assert.equal(overlayMock.style.opacity, '');
+  assert.equal(contentMock.dataset.sheetDragging, undefined);
+
+  // 退出窗口内保持 present 以播放退场，窗口到期后卸载
+  assert.equal(findContentEl().length, 1);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, DIALOG_EXIT_MS + 60));
+  });
+  assert.equal(findContentEl().length, 0, '退场动画结束后弹窗彻底卸载');
+  assert.deepEqual(onOpenChangeArgs, [false, false], '退场与卸载过程不再触发额外 onDismiss');
 });
 
 test('备份删除失败（如 409 正在备份）：原因显示在弹窗里且弹窗不关闭', async (t) => {

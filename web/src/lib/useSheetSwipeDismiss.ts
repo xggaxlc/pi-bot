@@ -17,7 +17,10 @@ export interface UseSheetSwipeDismissResult {
 }
 
 const INTERACTIVE_EXCLUDE_SELECTOR =
-  'input, textarea, select, [contenteditable="true"], [data-no-sheet-drag]';
+  'input, textarea, select, button, a, [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="menuitem"], [role="option"], [contenteditable="true"], [contenteditable=""], [data-no-sheet-drag]';
+
+/** Finger-up velocity is ignored once the last touchmove is older than this. */
+const VELOCITY_STALE_MS = 80;
 
 function getScrollableAncestor(target: EventTarget | null, boundary: HTMLElement): HTMLElement | null {
   if (typeof window === 'undefined' || !target || !(target instanceof Element)) return null;
@@ -63,8 +66,12 @@ export function useSheetSwipeDismiss({
   const overlayRef = useRef<HTMLDivElement>(null);
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
 
   const snapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snapCleanupRef = useRef<(() => void) | null>(null);
   const removeMoveListenerRef = useRef<(() => void) | null>(null);
   const gestureRef = useRef<{
     active: boolean;
@@ -99,6 +106,13 @@ export function useSheetSwipeDismiss({
     }
   }, []);
 
+  const clearDismissTimer = useCallback(() => {
+    if (dismissTimerRef.current !== null) {
+      globalThis.clearTimeout(dismissTimerRef.current);
+      dismissTimerRef.current = null;
+    }
+  }, []);
+
   const detachMoveListener = useCallback(() => {
     if (removeMoveListenerRef.current) {
       removeMoveListenerRef.current();
@@ -110,36 +124,106 @@ export function useSheetSwipeDismiss({
     const g = gestureRef.current;
     g.active = false;
     g.dragging = false;
+    g.velocityY = 0;
+    g.currentDy = 0;
     g.scrollEl = null;
   }, []);
 
-  // Clear stale gesture flags and inline styles when the sheet opens.
-  useEffect(() => {
-    if (!enabled) return;
-    clearSnapTimer();
+  const clearInlineStyles = useCallback(() => {
     const sheet = sheetRef.current;
     const overlay = overlayRef.current;
+    if (sheet) {
+      if (sheet.dataset) {
+        delete sheet.dataset.sheetDragging;
+        delete sheet.dataset.swipeDismissing;
+      }
+      if (sheet.style) {
+        sheet.style.transition = '';
+        sheet.style.translate = '';
+      }
+    }
+    if (overlay) {
+      if (overlay.dataset) delete overlay.dataset.sheetDragging;
+      if (overlay.style) {
+        overlay.style.transition = '';
+        overlay.style.opacity = '';
+      }
+    }
+  }, []);
+
+  const cancelSnapBack = useCallback(() => {
+    snapCleanupRef.current?.();
+    clearSnapTimer();
+  }, [clearSnapTimer]);
+
+  const resetSession = useCallback(() => {
+    detachMoveListener();
+    clearDismissTimer();
+    cancelSnapBack();
+    resetGestureState();
+    clearInlineStyles();
+  }, [cancelSnapBack, clearDismissTimer, clearInlineStyles, detachMoveListener, resetGestureState]);
+
+  // Reset drag/inline state whenever enabled flips (open, close exit handoff, or unmount).
+  useEffect(() => {
+    resetSession();
+    if (!enabled) return;
+    const sheet = sheetRef.current;
     if (sheet?.dataset) {
       delete sheet.dataset.sheetInteracted;
-      delete sheet.dataset.sheetDragging;
-      delete sheet.dataset.swipeDismissing;
     }
-    if (sheet?.style) {
-      sheet.style.transition = '';
-      sheet.style.translate = '';
-    }
-    if (overlay?.style) {
-      overlay.style.transition = '';
-      overlay.style.opacity = '';
-    }
-  }, [enabled, clearSnapTimer]);
+    return resetSession;
+  }, [enabled, resetSession]);
 
-  useEffect(() => {
-    return () => {
-      detachMoveListener();
+  const snapBack = useCallback(() => {
+    cancelSnapBack();
+    const sheet = sheetRef.current;
+    const overlay = overlayRef.current;
+    if (!sheet) {
+      clearInlineStyles();
+      return;
+    }
+
+    delete sheet.dataset.sheetDragging;
+    delete sheet.dataset.swipeDismissing;
+    sheet.style.transition = 'translate 300ms cubic-bezier(0.32, 0.72, 0, 1)';
+    sheet.style.translate = '0 0';
+    if (overlay) {
+      // Keep CSS enter animation suppressed on the overlay until inline fade-back completes.
+      if (overlay.dataset) overlay.dataset.sheetDragging = 'true';
+      overlay.style.transition = 'opacity 260ms cubic-bezier(0.22, 1, 0.36, 1)';
+      overlay.style.opacity = '1';
+    }
+
+    const cleanupInline = () => {
+      if (snapCleanupRef.current === cleanupInline) {
+        snapCleanupRef.current = null;
+      } else {
+        return;
+      }
       clearSnapTimer();
+      sheet.removeEventListener?.('transitionend', onEnd);
+      if (sheet.style) {
+        sheet.style.transition = '';
+        sheet.style.translate = '';
+      }
+      if (overlay) {
+        if (overlay.dataset) delete overlay.dataset.sheetDragging;
+        if (overlay.style) {
+          overlay.style.transition = '';
+          overlay.style.opacity = '';
+        }
+      }
     };
-  }, [detachMoveListener, clearSnapTimer]);
+    const onEnd = (ev: Event) => {
+      if ((ev as TransitionEvent).propertyName === 'translate') {
+        cleanupInline();
+      }
+    };
+    sheet.addEventListener?.('transitionend', onEnd);
+    snapCleanupRef.current = cleanupInline;
+    snapTimerRef.current = globalThis.setTimeout(cleanupInline, 350);
+  }, [cancelSnapBack, clearInlineStyles, clearSnapTimer]);
 
   const finishGesture = useCallback(
     (cancelled: boolean) => {
@@ -147,7 +231,8 @@ export function useSheetSwipeDismiss({
       const g = gestureRef.current;
       const wasDragging = g.dragging;
       const dy = g.currentDy;
-      const velocityY = g.velocityY;
+      const lastMoveAt = g.lastTime;
+      const velocityY = Date.now() - lastMoveAt > VELOCITY_STALE_MS ? 0 : g.velocityY;
       const sheetHeight = g.sheetHeight;
       resetGestureState();
 
@@ -158,47 +243,49 @@ export function useSheetSwipeDismiss({
 
       delete sheet.dataset.sheetDragging;
       const threshold = Math.min(120, Math.max(48, sheetHeight * 0.25));
-      const shouldDismiss = !cancelled && (dy > threshold || (dy > 28 && velocityY > 0.45));
+      const shouldDismiss =
+        !cancelled && enabledRef.current && (dy > threshold || (dy > 28 && velocityY > 0.45));
 
       if (shouldDismiss) {
-        sheet.dataset.swipeDismissing = 'true';
-        sheet.style.transition = 'translate 220ms cubic-bezier(0.32, 0.72, 0, 1)';
-        sheet.style.translate = '0 100%';
+        // Do not push the sheet offscreen or set swipeDismissing before the parent accepts:
+        // busy guards may keep open=true. Hold at the current pull position and let open=false
+        // drive the normal CSS exit animation once accepted.
+        cancelSnapBack();
+        clearDismissTimer();
+        sheet.style.transition = 'none';
+        sheet.style.translate = `0 ${Math.max(0, dy)}px`;
         if (overlay) {
-          overlay.style.transition = 'opacity 200ms cubic-bezier(0.32, 0.72, 0, 1)';
-          overlay.style.opacity = '0';
+          if (overlay.dataset) overlay.dataset.sheetDragging = 'true';
+          overlay.style.transition = 'none';
+          const progress = Math.min(1, Math.max(0, dy / Math.max(1, sheetHeight)));
+          overlay.style.opacity = String(1 - progress * 0.85);
         }
+
         onDismissRef.current();
+
+        dismissTimerRef.current = globalThis.setTimeout(() => {
+          dismissTimerRef.current = null;
+          if (!enabledRef.current) return;
+          const currentSheet = sheetRef.current;
+          if (!currentSheet) return;
+          if (currentSheet.dataset.state === 'closed' || currentSheet.dataset.sheetOpen === 'false') {
+            return;
+          }
+          // Parent rejected onOpenChange(false): snap back so the still-open modal stays onscreen.
+          snapBack();
+        }, 0);
+        return;
+      }
+
+      if (!enabledRef.current) {
+        clearInlineStyles();
         return;
       }
 
       // Snap back while keeping data-sheet-interacted="true" so the enter animation does not replay.
-      clearSnapTimer();
-      sheet.style.transition = 'translate 300ms cubic-bezier(0.32, 0.72, 0, 1)';
-      sheet.style.translate = '0 0';
-      if (overlay) {
-        overlay.style.transition = 'opacity 260ms cubic-bezier(0.22, 1, 0.36, 1)';
-        overlay.style.opacity = '';
-      }
-
-      const cleanupInline = () => {
-        clearSnapTimer();
-        sheet.removeEventListener?.('transitionend', onEnd);
-        sheet.style.transition = '';
-        sheet.style.translate = '';
-        if (overlay) {
-          overlay.style.transition = '';
-        }
-      };
-      const onEnd = (ev: Event) => {
-        if ((ev as TransitionEvent).propertyName === 'translate') {
-          cleanupInline();
-        }
-      };
-      sheet.addEventListener?.('transitionend', onEnd);
-      snapTimerRef.current = globalThis.setTimeout(cleanupInline, 350);
+      snapBack();
     },
-    [clearSnapTimer, detachMoveListener, resetGestureState],
+    [cancelSnapBack, clearDismissTimer, clearInlineStyles, detachMoveListener, resetGestureState, snapBack],
   );
 
   const handleTouchStart = useCallback(
@@ -214,7 +301,10 @@ export function useSheetSwipeDismiss({
       const scrollEl = handle ? null : getScrollableAncestor(e.target, sheet);
       if (scrollEl && scrollEl.scrollTop > 1) return;
 
-      clearSnapTimer();
+      // Settle any previous snap-back (removes its transitionend listener and inline styles) first.
+      cancelSnapBack();
+      clearDismissTimer();
+      clearInlineStyles();
       detachMoveListener();
 
       const touch = e.touches[0]!;
@@ -235,7 +325,7 @@ export function useSheetSwipeDismiss({
 
       const onTouchMove = (moveEvent: Event) => {
         const te = moveEvent as TouchEvent;
-        if (!g.active) return;
+        if (!g.active || !enabledRef.current) return;
         if (te.touches.length !== 1) {
           finishGesture(true);
           return;
@@ -270,8 +360,10 @@ export function useSheetSwipeDismiss({
           sheet.dataset.sheetInteracted = 'true';
           sheet.dataset.sheetDragging = 'true';
           sheet.style.transition = 'none';
-          if (overlayRef.current) {
-            overlayRef.current.style.transition = 'none';
+          const overlay = overlayRef.current;
+          if (overlay) {
+            if (overlay.dataset) overlay.dataset.sheetDragging = 'true';
+            overlay.style.transition = 'none';
           }
         }
 
@@ -302,7 +394,16 @@ export function useSheetSwipeDismiss({
         sheet.removeEventListener?.('touchmove', onTouchMove);
       };
     },
-    [enabled, mobileOnly, clearSnapTimer, detachMoveListener, finishGesture, resetGestureState],
+    [
+      enabled,
+      mobileOnly,
+      cancelSnapBack,
+      clearDismissTimer,
+      clearInlineStyles,
+      detachMoveListener,
+      finishGesture,
+      resetGestureState,
+    ],
   );
 
   const handleTouchEnd = useCallback(

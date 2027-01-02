@@ -22,6 +22,10 @@ export const SHEET_EXIT_MS = 260;
 export const SHEET_HOST_EXIT_MS = 280;
 export const POPOVER_EXIT_MS = 140;
 export const COLLAPSE_EXIT_MS = 240;
+/** Matches --pb-dur-toast-out (160ms) with margin before unmount. */
+export const TOAST_EXIT_MS = 180;
+/** Matches --pb-dur-banner-out (140ms) with margin before unmount. */
+export const BANNER_EXIT_MS = 160;
 
 /**
  * Delays unmount for `exitMs` when `open` transitions from true to false so CSS

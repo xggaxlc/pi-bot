@@ -1,7 +1,7 @@
 import React from 'react';
 import { X } from 'lucide-react';
 import { useI18n } from '../lib/i18n';
-import { usePresenceValue } from '../lib/usePresence';
+import { TOAST_EXIT_MS, usePresenceValue } from '../lib/usePresence';
 import { clearActionNotice, useActionNotice } from './actionNoticeStore';
 
 /**
@@ -11,7 +11,7 @@ import { clearActionNotice, useActionNotice } from './actionNoticeStore';
 export const AppActionNotice: React.FC<{ stacked?: boolean }> = ({ stacked = false }) => {
   const { t } = useI18n();
   const noticeState = useActionNotice();
-  const presence = usePresenceValue(noticeState, 130);
+  const presence = usePresenceValue(noticeState, TOAST_EXIT_MS);
   const notice = presence.value;
   if (!notice) return null;
 

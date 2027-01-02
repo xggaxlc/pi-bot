@@ -22,7 +22,7 @@ import {
 } from '../lib/api';
 import { useAuthState } from '../lib/auth';
 import { toggleRightPanelOpenShared, useRightPanelOpen } from '../features/chat/area/useInspectorPanel';
-import { usePresenceValue } from '../lib/usePresence';
+import { TOAST_EXIT_MS, usePresenceValue } from '../lib/usePresence';
 import { useHashRoute } from './useHashRoute';
 import { useI18n } from '../lib/i18n';
 import { markBotsRead, store } from '../store/state';
@@ -67,7 +67,7 @@ export default function App(): React.ReactElement {
   const { handleRecordRecentVisit } = sidebarShell;
   const rightPanelOpen = useRightPanelOpen();
   const [vscodeOpenNoticeState, setVscodeOpenNotice] = useState<{ tone: 'error' | 'info'; text: string } | null>(null);
-  const vscodeOpenNoticePresence = usePresenceValue(vscodeOpenNoticeState, 130);
+  const vscodeOpenNoticePresence = usePresenceValue(vscodeOpenNoticeState, TOAST_EXIT_MS);
   const vscodeOpenNotice = vscodeOpenNoticePresence.value;
 
   const activeBot = bots.find((b) => b.id === activeBotId) || null;

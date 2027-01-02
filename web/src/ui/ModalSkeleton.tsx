@@ -33,10 +33,11 @@ export const ModalSkeleton: React.FC<ModalSkeletonProps> = ({ label, variant = '
       <div
         className={cn(
           'flex w-[min(22rem,90vw)] flex-col gap-3 rounded-[var(--radius-xl)] border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 shadow-lg',
+          // 移动端骨架卡片不再单独滑入（保留遮罩淡入），避免 chunk 到达后真弹窗再滑一次形成接力重复。
           isSheet
-            ? 'animate-dialog-in max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:border-b-0 max-sm:pt-2 max-sm:pb-[calc(1.25rem_+_env(safe-area-inset-bottom,0px))] max-sm:animate-sheet-bottom'
+            ? 'animate-dialog-in max-sm:w-full max-sm:rounded-b-none max-sm:rounded-t-[var(--radius-xl)] max-sm:border-b-0 max-sm:pt-2 max-sm:pb-[calc(1.25rem_+_env(safe-area-inset-bottom,0px))] max-sm:animate-none'
             : isFullscreen
-              ? 'animate-dialog-in max-sm:w-full max-sm:h-[100dvh] max-sm:rounded-none max-sm:border-0 max-sm:animate-sheet-bottom'
+              ? 'animate-dialog-in max-sm:w-full max-sm:h-[100dvh] max-sm:rounded-none max-sm:border-0 max-sm:animate-none'
               : 'animate-dialog-in',
         )}
       >

@@ -23,6 +23,8 @@ export interface DialogShellProps {
   ariaLabel?: string;
   /** Explicitly opt into mobile bottom-sheet presentation (auto-inferred when `contentClassName` includes `max-sm:animate-sheet-bottom`). */
   mobileSheet?: boolean;
+  /** Allow pull-down swipe-to-dismiss on mobile sheets. Disable for approval/prompt dialogs. Defaults to true. */
+  swipeDismiss?: boolean;
 }
 
 export const DialogShell: React.FC<DialogShellProps> = ({
@@ -41,12 +43,14 @@ export const DialogShell: React.FC<DialogShellProps> = ({
   hideCloseButton = false,
   ariaLabel,
   mobileSheet,
+  swipeDismiss = true,
 }) => {
   const { t } = useI18n();
   const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   const hasMobileSheet = mobileSheet ?? Boolean(contentClassName?.includes('max-sm:animate-sheet-bottom'));
+  const canSwipeDismiss = hasMobileSheet && swipeDismiss;
   const swipe = useSheetSwipeDismiss({
-    enabled: hasMobileSheet && visible,
+    enabled: canSwipeDismiss && visible,
     onDismiss: () => onOpenChange(false),
   });
 
@@ -65,9 +69,9 @@ export const DialogShell: React.FC<DialogShellProps> = ({
           forceMount
           aria-label={title === undefined ? ariaLabel : undefined}
           data-mobile-sheet={hasMobileSheet ? 'true' : undefined}
-          onTouchStart={hasMobileSheet ? swipe.handleTouchStart : undefined}
-          onTouchEnd={hasMobileSheet ? swipe.handleTouchEnd : undefined}
-          onTouchCancel={hasMobileSheet ? swipe.handleTouchCancel : undefined}
+          onTouchStart={canSwipeDismiss ? swipe.handleTouchStart : undefined}
+          onTouchEnd={canSwipeDismiss ? swipe.handleTouchEnd : undefined}
+          onTouchCancel={canSwipeDismiss ? swipe.handleTouchCancel : undefined}
           {...(description === undefined ? { 'aria-describedby': undefined } : {})}
           className={cn(
             'fixed left-1/2 top-1/2 z-50 w-[min(92vw,34rem)] -translate-x-1/2 -translate-y-1/2',
@@ -75,7 +79,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
             'data-[state=open]:animate-dialog-in data-[state=closed]:animate-dialog-out data-[state=closed]:pointer-events-none',
             hasMobileSheet &&
               'max-sm:top-auto max-sm:bottom-0 max-sm:left-0 max-sm:right-0 max-sm:translate-x-0 max-sm:translate-y-0 max-sm:w-full max-sm:max-w-none max-sm:rounded-t-[var(--radius-xl)] max-sm:rounded-b-none max-sm:border-b-0 max-sm:data-[state=open]:animate-sheet-bottom max-sm:data-[state=closed]:animate-sheet-bottom-out',
-            // 移动端底部 sheet 没有 footer 时，由内容区自己让出底部安全区（有 footer 时由调用方的 footerClassName 处理）。
+            // 移动端底部 sheet 没有 footer 时，由内容区自己让出底部安全区（有 footer 时由 footer 的安全区类处理）。
             hasMobileSheet &&
               footer === undefined &&
               'max-sm:pb-[env(safe-area-inset-bottom,0px)]',
@@ -134,6 +138,7 @@ export const DialogShell: React.FC<DialogShellProps> = ({
             <div
               className={cn(
                 'flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3 rounded-b-[var(--radius-xl)] flex-shrink-0',
+                hasMobileSheet && 'max-sm:rounded-b-none max-sm:pb-[calc(0.75rem_+_env(safe-area-inset-bottom,0px))]',
                 footerClassName && /(?:^|\s)bg-/.test(footerClassName) ? undefined : 'bg-[var(--bg-surface)]',
                 footerClassName,
               )}

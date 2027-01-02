@@ -736,6 +736,7 @@ test('McpElicitationModal renders DialogShell layout, enum option button group, 
     assert.ok(html.includes('1 / 2'), 'expected queue badge');
     assert.match(html, /<strong[^>]*class="font-semibold"[^>]*>This will be recoverable for 30 days\.<\/strong>/, 'InlineMarkdown must render **...** as bold');
     assert.ok(html.includes('bg-[var(--bg-elevated)]'), 'DialogShell elevated bg token');
+    assert.ok(html.includes('data-mobile-sheet="true"'), 'MCP 征询弹窗保留移动端底部 sheet 外观');
     assert.ok(html.includes('bg-[var(--bg-surface)]'), 'surface token for message card / controls');
     assert.ok(html.includes('rounded-[var(--radius-md)]'), 'radius-md token');
     assert.ok(html.includes('p-3'), 'message card p-3');
@@ -929,6 +930,28 @@ test('McpElicitationModal keeps Confirm clickable when required enum is unselect
       });
       assert.equal(calls.length, 1);
       assert.deepEqual(calls[0].body, { action: 'cancel' });
+    },
+  );
+});
+
+test('McpElicitationModal 禁用移动端下滑关闭（避免误滑直接向服务端提交 cancel）', async () => {
+  await withMountedElicitationModal(
+    {
+      id: 'elicit-no-swipe',
+      serverName: 'drive',
+      message: 'Confirm without swipe dismiss',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    },
+    async ({ root, calls }) => {
+      const shell = root.find((node: any) => typeof node.props?.onOpenChange === 'function' && node.props?.open === true);
+      assert.equal(shell.props.swipeDismiss, false, 'DialogShell 显式 swipeDismiss={false}');
+      const sheets = root.findAll((node: any) => node.type === 'div' && node.props?.['data-mobile-sheet'] === 'true');
+      assert.equal(sheets.length, 1, '保留 data-mobile-sheet 样式钩子');
+      assert.equal(sheets[0].props.onTouchStart, undefined, '不挂载下滑手势 onTouchStart');
+      assert.equal(sheets[0].props.onTouchEnd, undefined, '不挂载下滑手势 onTouchEnd');
+      assert.equal(sheets[0].props.onTouchCancel, undefined, '不挂载下滑手势 onTouchCancel');
+      assert.equal(calls.length, 0, '不会误发 cancel 请求');
     },
   );
 });
