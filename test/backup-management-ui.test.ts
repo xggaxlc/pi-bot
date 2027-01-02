@@ -23,6 +23,7 @@ const { BackupManageSection } = await importWeb<{ BackupManageSection: any }>('f
 const { DataTab } = await importWeb<{ DataTab: any }>('features/settings/modal/DataTab');
 const { SETTINGS } = await import('../src/domain/settings.js');
 const { setLocalePreference, getActiveLocale } = await importWeb<typeof import('../web/src/lib/i18n')>('lib/i18n');
+const { DIALOG_EXIT_MS } = await importWeb<{ DIALOG_EXIT_MS: number }>('lib/usePresence');
 
 function nodeText(n: any): string {
   if (n === null || n === undefined || typeof n === 'boolean') return '';
@@ -164,7 +165,7 @@ test('备份列表交互：单份删除先弹确认；删非最近一份无额�
   // 取消：不发删除、弹窗关闭。
   await hctl.click(hctl.footerButton('取消'));
   await act(async () => {
-    await new Promise((r) => setTimeout(r, 180));
+    await new Promise((r) => setTimeout(r, DIALOG_EXIT_MS + 60));
   });
   assert.equal(hctl.calls.length, 0);
   assert.doesNotMatch(hctl.dialogText(), /删除这份备份？/);
