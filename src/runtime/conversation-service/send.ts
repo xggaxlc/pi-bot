@@ -18,7 +18,6 @@ import type {
 } from '../../media/inbound-attachments.js';
 import type { BotConfig } from '../../domain/types.js';
 import { buildUserModelText } from '../user-message-format.js';
-import { expandAcpSlashCommandWithMeta } from '../../domain/acp-config.js';
 import { expandSkillCommandWithMeta, parseSkillCommand } from '../../domain/skills.js';
 import { skillIndexCache } from '../../domain/skills-cache.js';
 import { runWithLogContext } from '../../log.js';
@@ -111,8 +110,6 @@ export async function sendUserMessage(state: ConversationServiceState, input: {
         reply,
         input.stagedUploads ?? [],
         {
-          skipModelExpansion: isAcpDirect,
-          skipAcpSlashExpansion: isAcpDirect,
           existingAttachments: input.existingAttachments,
           clientSubmissionId,
           ...(activeSwarmNote ? { extraPrefix: activeSwarmNote } : {}),
@@ -229,8 +226,6 @@ export async function prepareUserInput(
   reply?: MessageReply,
   stagedUploads: readonly string[] = [],
   options: {
-    skipModelExpansion?: boolean;
-    skipAcpSlashExpansion?: boolean;
     existingAttachments?: readonly ExistingAttachmentRef[];
     clientSubmissionId?: string;
     extraPrefix?: string;
@@ -268,16 +263,11 @@ export async function prepareUserInput(
   }
   const saved = [...savedExisting, ...savedDirect, ...savedStaged];
   let expandedText = text;
-  let slashCommand: { kind: 'skill' | 'acp'; name: string; label?: string; raw: string } | undefined;
-  const expandSkill = !options.skipModelExpansion || options.skipAcpSlashExpansion === true;
-  if (expandSkill && parseSkillCommand(text)) {
-    const result = expandSkillCommandWithMeta(skillIndexCache.indexFor(botId), text);
-    expandedText = result.expanded;
-    slashCommand = result.slashCommand;
-  } else if (!options.skipModelExpansion) {
-    // `/skill:<name> ...` 与 `/<acpAgentId> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入，
+  let slashCommand: { kind: 'skill'; name: string; label?: string; raw: string } | undefined;
+  if (parseSkillCommand(text)) {
+    // `/skill:<name> ...` 在发给模型前展开；聊天记录里仍保留用户原始输入，
     // 同时写入结构化 `slashCommand` 供视图层剥离指令前缀并以徽章展示。
-    const result = expandAcpSlashCommandWithMeta(text);
+    const result = expandSkillCommandWithMeta(skillIndexCache.indexFor(botId), text);
     expandedText = result.expanded;
     slashCommand = result.slashCommand;
   }

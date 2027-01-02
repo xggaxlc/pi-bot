@@ -2,7 +2,7 @@
   "slow": [
     "test/acp-codebuddy.test.ts", "test/acp-first-class.test.ts", "test/acp-load-timeout.test.ts",
     "test/acp-manager.test.ts", "test/acp-model-pin-subagent.test.ts", "test/acp-queue-actions.test.ts",
-    "test/acp-routes-and-plugin.test.ts", "test/acp-routine-subagent.test.ts", "test/acp-run-background-e2e.test.ts",
+    "test/acp-routes-and-plugin.test.ts", "test/acp-routine-subagent.test.ts",
     "test/acp-steering.test.ts", "test/acp-timeout.test.ts", "test/auth-password-change.test.ts",
     "test/bash-timeout.test.ts", "test/bot-transfer-e2e.test.ts", "test/bot-transfer-import.test.ts",
     "test/card-turn-terminate.test.ts", "test/cli-update.test.ts", "test/daily-backup.test.ts",

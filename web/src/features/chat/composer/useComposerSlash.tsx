@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useMemo, useRef } from 'react';
 import { Clock, OctagonX, RotateCcw, Settings2 } from 'lucide-react';
-import type { AcpAgentStatus, SendMode, SkillEntry } from '../../../types';
+import type { SendMode, SkillEntry } from '../../../types';
 import { writeDraft } from '../lib/drafts';
 import {
   applySlashInsert,
@@ -41,7 +41,6 @@ export function useComposerSlash(params: {
   onSlashStopAll?: (ctx: SlashActionContext) => void;
   onSlashSchedule?: () => void;
   onSlashSettings?: () => void;
-  acpAgents: readonly AcpAgentStatus[];
   slashSkills: readonly SkillEntry[];
   slashSkillsLoading: boolean;
   onSlashMenuOpen?: () => void;
@@ -85,7 +84,6 @@ export function useComposerSlash(params: {
     onSlashStopAll,
     onSlashSchedule,
     onSlashSettings,
-    acpAgents,
     slashSkills,
     slashSkillsLoading,
     onSlashMenuOpen,
@@ -143,11 +141,10 @@ export function useComposerSlash(params: {
       filterSlashMenuItems({
         query: slashQuery,
         actions: slashActionItems,
-        acpAgents,
         skills: slashSkills,
         skillsLoading: slashSkillsLoading,
       }),
-    [slashQuery, slashActionItems, acpAgents, slashSkills, slashSkillsLoading],
+    [slashQuery, slashActionItems, slashSkills, slashSkillsLoading],
   );
 
   const slashOpen = !slashDismissed && filteredSlashItems.length > 0;
@@ -271,10 +268,6 @@ export function useComposerSlash(params: {
     }
     if (item.kind === 'skill-prefix') {
       insertSlashText('/skill:');
-      return;
-    }
-    if (item.kind === 'acp-agent') {
-      insertSlashText(item.command, { dismissMenu: true, trailingSpace: true });
       return;
     }
     if (trigger === 'enter') {

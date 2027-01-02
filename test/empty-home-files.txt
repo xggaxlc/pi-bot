@@ -28,8 +28,6 @@ test/acp-queue-actions.test.ts
 test/acp-remote-bash-async.test.ts
 test/acp-routes-and-plugin.test.ts
 test/acp-routine-subagent.test.ts
-test/acp-run-background-e2e.test.ts
-test/acp-run-wallclock.test.ts
 test/acp-security-launch-alignment.test.ts
 test/acp-todos.test.ts
 test/acp-wave2-adversarial.test.ts
@@ -37,7 +35,6 @@ test/approval-secrets-shell.test.ts
 test/approvals.test.ts
 test/assignment-reconcile.test.ts
 test/auth-password-change.test.ts
-test/background-acp-jobs.test.ts
 test/background-approval-policy.test.ts
 test/background-jobs-local-exec.test.ts
 test/background-jobs.test.ts

@@ -247,10 +247,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
 
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const globalSecurityPreset = useSlice((state) => state.session.globalSecurityPolicy.preset);
-  const enabledAcpAgents = useMemo(
-    () => acpAgents.filter((agent) => agent.enabled !== false),
-    [acpAgents],
-  );
   const isAcpDirectBot = Boolean(activeBot?.acpAgentId);
   const linkedAcpAgent = useMemo(
     () =>
@@ -335,7 +331,6 @@ export const ChatInputBar: React.FC<ChatInputBarProps> = React.memo(({
         slashSkills={visibleSkills}
         slashSkillsLoading={visibleSkillsLoading}
         onSlashMenuOpen={refreshSlashSkills}
-        acpAgents={isAcpDirectBot ? undefined : enabledAcpAgents}
         modelSelector={
           isAcpDirectBot && activeBot ? (
             <AcpDirectControls

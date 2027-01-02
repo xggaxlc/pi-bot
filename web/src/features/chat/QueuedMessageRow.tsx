@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../types';
-import { Bot, Clock, Pencil, Sparkles, X, Zap } from 'lucide-react';
+import { Clock, Pencil, Sparkles, X, Zap } from 'lucide-react';
 import { stripStoredUserSlashCommand } from '../../../../src/contracts/thread.js';
 import { Hint } from '../../components/Tooltip';
 import { queuedRowLead } from '../../lib/botMessageKind';
@@ -298,11 +298,7 @@ export const QueuedMessageRow: React.FC<QueuedMessageRowProps> = React.memo(({
                     data-queued-slash-command={slashCommand.kind}
                     className="inline-flex items-center gap-1 shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-2)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
                   >
-                    {slashCommand.kind === 'acp' ? (
-                      <Bot className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-                    ) : (
-                      <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-                    )}
+                    <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
                     <span>{slashCommand.label || slashCommand.name}</span>
                   </span>
                   {stripped.body ? <span className="truncate">{stripped.body}</span> : null}

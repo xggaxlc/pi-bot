@@ -10,7 +10,6 @@ import {
   resolveLocalBackgroundShell,
 } from './local-exec.js';
 import {
-  ACP_JOB_STOP_GRACE_MS,
   BG_JOB_MAX_TIMEOUT_SEC,
   BG_JOB_MAX_WAIT_SEC,
   MAX_RUNNING_BG_JOBS_PER_BOT,
@@ -25,12 +24,8 @@ const bgCtx: Context = BACKGROUND_CONTEXT;
 
 export const STOP_GRACE_MS = 3500;
 
-export function jobNoun(kind: BackgroundJobRecord['kind'] | undefined): string {
-  return kind === 'acp' ? '外部智能体任务' : '后台命令';
-}
-
 /**
- * Timeout / `waitSec` / per-conversation & per-bot quota checks shared by shell and delegated-agent jobs.
+ * Timeout / `waitSec` / per-conversation & per-bot quota checks for background shell jobs.
  */
 export function resolveBackgroundJobLimits(
   db: BackgroundJobServiceDeps['db'],
@@ -68,7 +63,7 @@ export function resolveBackgroundJobLimits(
     return {
       ok: false,
       code: 'quota_exceeded',
-      message: `当前对话已有 ${convRunning} 个运行中的后台命令/外部智能体任务（合计上限 ${MAX_RUNNING_BG_JOBS_PER_CONVERSATION}），${input.quotaHint}`,
+      message: `当前对话已有 ${convRunning} 个运行中的后台命令（上限 ${MAX_RUNNING_BG_JOBS_PER_CONVERSATION}），${input.quotaHint}`,
     };
   }
   const botRunning = db.countRunningBackgroundJobs({ botId: input.botId });
@@ -76,7 +71,7 @@ export function resolveBackgroundJobLimits(
     return {
       ok: false,
       code: 'quota_exceeded',
-      message: `当前 Bot 已有 ${botRunning} 个运行中的后台命令/外部智能体任务（合计，全局上限 ${MAX_RUNNING_BG_JOBS_PER_BOT}），请稍后再试或先终止部分任务。`,
+      message: `当前 Bot 已有 ${botRunning} 个运行中的后台命令（全局上限 ${MAX_RUNNING_BG_JOBS_PER_BOT}），请稍后再试或先终止部分任务。`,
     };
   }
 
@@ -248,8 +243,4 @@ export async function runCommandJobExecution(input: RunCommandJobExecInput): Pro
     }
     input.resolveDone(settledRow);
   }
-}
-
-export function stopGraceMsForKind(kind: BackgroundJobRecord['kind'] | undefined): number {
-  return kind === 'acp' ? ACP_JOB_STOP_GRACE_MS : STOP_GRACE_MS;
 }

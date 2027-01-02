@@ -88,7 +88,7 @@ test('接缝1：同一个路径，文件工具与 shell 的归属判定必须一
   }
 });
 
-test('接缝1：命中后的能力分类稳定（文件读 / 文件写 / 发文件 / 委派 / shell 各一档，未知工具不误判）', () => {
+test('接缝1：命中后的能力分类稳定（文件读 / 文件写 / 发文件 / shell 各一档，未知工具不误判）', () => {
   const hit = path.join(PATHS.secrets, 'slack.token');
   const table: Array<[string, Record<string, unknown>, string | undefined]> = [
     ['read', { path: hit }, 'fs.read.outside'],
@@ -98,10 +98,6 @@ test('接缝1：命中后的能力分类稳定（文件读 / 文件写 / 发文�
     ['write', { path: hit, content: 'x' }, 'fs.write.outside'],
     ['edit', { path: hit, edits: [] }, 'fs.write.outside'],
     ['send_file', { path: hit }, 'bot.message'],
-    ['acp_run', { cwd: hit }, 'acp.delegate'],
-    // 空 cwd 等同没给：不参与这条硬规则（`allowed` 由普通策略判）
-    ['acp_run', { cwd: '   ' }, undefined],
-    ['acp_run', {}, undefined],
     // shell 一律 shell.dangerous，不是 fs.read.outside —— 能力档位决定它压过 preset open
     ['bash', { command: `cat ${hit}` }, 'shell.dangerous'],
     ['secret_bash', { command: `cat ${hit}` }, 'shell.dangerous'],

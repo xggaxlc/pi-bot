@@ -16,7 +16,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'kernel/capabilities-routine-list',
   'kernel/conversation',
   'kernel/repo-rules',
-  'kernel/acp',
   'kernel/mcp',
   'kernel/peers',
   'kernel/recent-work',
@@ -177,8 +176,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/browser_har',
   'tools/browser_emulate',
   'tools/browser_eval',
-  // 外部智能体后台任务的完成通知（按 kind 区分文案）
-  'events/bg-acp-job-done',
   // 功能扩展自建与管理延迟工具
   'tools/ext_inspect',
   'tools/ext_save',
@@ -187,7 +184,6 @@ export const PROMPT_NAMES: readonly string[] = [
   'tools/ext_manage',
   // 外部 ACP 智能体延迟工具
   'tools/acp_list',
-  'tools/acp_run',
   // Swarm 有界协作房间（原生 Bot + 同 Bot 命名分身）
   'thread/swarm-member',
   'thread/swarm-coordinator',

@@ -45,7 +45,6 @@ export {
 export {
   resolvePromptIdleTimeoutMs,
   resolvePromptTimeoutSec,
-  resolveAcpRunWallClockSec,
 } from '../turn-watchdog.js';
 
 export type {

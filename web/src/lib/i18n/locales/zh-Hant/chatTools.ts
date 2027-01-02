@@ -80,7 +80,6 @@ export const zhHantChatTools = {
   'chat.tool.extApply': "啟用功能擴充",
   'chat.tool.extManage': "管理功能擴充",
   'chat.tool.acpList': "檢視外部智能體",
-  'chat.tool.acpRun': "委派外部智能體",
   'chat.tool.acpStep': "執行智能體步驟",
   'chat.tool.acpPlan': "更新執行步驟",
   'chat.tool.acpCompact': "壓縮上下文",

@@ -1513,15 +1513,13 @@ test('协调者运行摘要：queued/cancelled wake 不掩盖最近 failed', asy
   );
 });
 
-test('P1-1: 5 newly blocked coordinator tool families + skill_promote refused in swc:/sw: and omitted from capability/ACP lists', async () => {
+test('P1-1: newly blocked coordinator tool families + skill_promote refused in swc:/sw: and omitted from capability/ACP lists', async () => {
   const { allowedToolsForKind } = await import('../src/runtime/acp-platform-bridge/formatting.js');
   const { createPlatformPlugin } = await import('../src/plugins/platform.js');
   const { createExtensionsMgmtPlugin } = await import('../src/plugins/extensions-mgmt.js');
-  const { createAcpPlugin } = await import('../src/plugins/acp.js');
   const { createFollowUpPlugin } = await import('../src/plugins/followup.js');
   const { createSkillsPlugin } = await import('../src/plugins/skills.js');
   const {
-    SWARM_COORDINATOR_ACP_REFUSAL,
     SWARM_COORDINATOR_EXT_REFUSAL,
     SWARM_COORDINATOR_FOLLOWUP_REFUSAL,
     SWARM_COORDINATOR_PLATFORM_REFUSAL,
@@ -1541,7 +1539,7 @@ test('P1-1: 5 newly blocked coordinator tool families + skill_promote refused in
     assert.equal(acpAllowed.has(name), false, `${name} must be omitted from ACP swarm_coordinator allowlist`);
   }
 
-  // 2) Runtime guards reject the 5 newly blocked families in swc: (and skill_promote in both sw: & swc:).
+  // 2) Runtime guards reject the newly blocked families in swc: (and skill_promote in both sw: & swc:).
   const apiFor = (cid: string) => ({
     conversationId: cid,
     snapshot: async (_doc: unknown, id: string) => {
@@ -1568,11 +1566,6 @@ test('P1-1: 5 newly blocked coordinator tool families + skill_promote refused in
     assert.equal(res.isError, true, `${name} must be blocked in swc:`);
     assert.equal((res.output[0] as any).text, SWARM_COORDINATOR_EXT_REFUSAL);
   }
-
-  const acpRunTool = createAcpPlugin(fakeServices).tools!.find((t: any) => t.name === 'acp_run')!;
-  const acpRes = await acpRunTool.execute({ agent: 'codex', prompt: 'hi' }, apiFor(workCid) as any, {} as any);
-  assert.equal(acpRes.isError, true);
-  assert.equal((acpRes.output[0] as any).text, SWARM_COORDINATOR_ACP_REFUSAL);
 
   const followTools = createFollowUpPlugin(fakeServices).tools!;
   for (const [name, args] of [

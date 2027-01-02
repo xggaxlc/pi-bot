@@ -1,7 +1,7 @@
 export const enWorkspacePanels = {
   'ws.bg.stopFailed': "Failed to stop background job",
   'ws.bg.title': "Background jobs",
-  'ws.bg.subtitle': "Platform-managed long-running commands and external agent tasks · notifies on completion",
+  'ws.bg.subtitle': "Platform-managed long-running commands · notifies on completion",
   'ws.bg.runningCount': "{count} running",
   'ws.bg.recentCount': "{count} recent",
   'ws.bg.runningBadge': "{count} running",

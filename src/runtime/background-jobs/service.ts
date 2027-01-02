@@ -8,7 +8,6 @@ import type {
   BackgroundJobView,
 } from '../../contracts/background-jobs.js';
 import {
-  ACP_JOB_STOP_GRACE_MS,
   BG_JOB_RETENTION_MS,
   BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC,
   BG_JOB_DEFAULT_TIMEOUT_SEC,
@@ -18,12 +17,10 @@ import {
   toBackgroundJobView,
   type ActiveJob,
   type BackgroundJobServiceDeps,
-  type StartAcpJobInput,
   type StartBackgroundJobInput,
   type StartBackgroundJobResult,
 } from './types.js';
 export {
-  ACP_JOB_STOP_GRACE_MS,
   BG_JOB_DAEMON_DEFAULT_TIMEOUT_SEC,
   BG_JOB_DEFAULT_TIMEOUT_SEC,
   BG_JOB_MAX_TIMEOUT_SEC,
@@ -32,10 +29,7 @@ export {
   MAX_RUNNING_BG_JOBS_PER_BOT,
   MAX_RUNNING_BG_JOBS_PER_CONVERSATION,
   toBackgroundJobView,
-  type AcpJobRunContext,
-  type AcpJobRunResult,
   type BackgroundJobServiceDeps,
-  type StartAcpJobInput,
   type StartBackgroundJobInput,
   type StartBackgroundJobResult,
 } from './types.js';
@@ -44,7 +38,6 @@ import { isLocalEnvId } from '../conversation-env.js';
 import { errorMessage } from '../errors.js';
 import {
   STOP_GRACE_MS,
-  jobNoun,
   resolveBackgroundJobLimits,
   runCommandJobExecution,
 } from './command-runner.js';
@@ -53,7 +46,6 @@ import { buildJobLabel, deliverBackgroundJobCompletion } from './delivery.js';
 import { prepareBackgroundJobExecution } from './exec-prep.js';
 import { createJobLogWriter, safeUnlinkJobLog } from './log-writer.js';
 import { reconcileStaleBackgroundJobs } from './reconcile.js';
-import { startAcpJobImpl, type AcpJobHost } from './start-acp.js';
 import { awaitSyncWindow, type SyncWindowHost } from './sync-window.js';
 
 const log = createLogger('bg-jobs');
@@ -259,32 +251,6 @@ export class BackgroundJobService {
     return await this.awaitSyncWindow(activeJob, waitMs, input.callerSignal);
   }
 
-  /** Start one delegated external-agent job (background mode of `acp_run`). */
-  async startAcpJob(input: StartAcpJobInput): Promise<StartBackgroundJobResult> {
-    return await startAcpJobImpl(this.acpJobHost(), input);
-  }
-
-  private acpJobHost(): AcpJobHost {
-    return {
-      deps: this.deps,
-      bgJobsDir: this.bgJobsDir,
-      now: () => this.now(),
-      isStopping: () => this.stopping,
-      resolveStartLimits: (limits) => this.resolveStartLimits(limits),
-      emitChanged: (botId, conversationId) => this.emitChanged(botId, conversationId),
-      appendOutput: (activeJob, chunk) => this.appendOutput(activeJob, chunk),
-      activate: (activeJob) => {
-        this.active.set(activeJob.record.id, activeJob);
-      },
-      deactivate: (id) => {
-        this.active.delete(id);
-      },
-      awaitSyncWindow: (activeJob, waitMs, callerSignal) =>
-        awaitSyncWindow(this.syncWindowHost(), activeJob, waitMs, callerSignal),
-      deliverCompletion: (row) => this.deliverCompletion(row),
-    };
-  }
-
   private syncWindowHost(): SyncWindowHost {
     return {
       db: this.deps.db,
@@ -392,14 +358,6 @@ export class BackgroundJobService {
     if (interrupted.length > 0) {
       this.pendingBootNotifications.push(...interrupted);
     }
-    for (const row of interrupted) {
-      if (row.kind !== 'acp' || !row.acpAgent || !row.acpSessionId || !this.deps.evictAcpSession) continue;
-      try {
-        await this.deps.evictAcpSession(row.acpAgent, row.acpSessionId);
-      } catch (error) {
-        log.warn(`evict acp session ${row.acpAgent}/${row.acpSessionId} after boot reconcile failed`, error);
-      }
-    }
     this.pruneFinished(now);
     return interrupted;
   }
@@ -426,9 +384,7 @@ export class BackgroundJobService {
   async stopAllOnShutdown(): Promise<void> {
     this.stopping = true;
     const handles = [...this.active.values()];
-    const graceMs = handles.some((handle) => handle.record.kind === 'acp')
-      ? ACP_JOB_STOP_GRACE_MS
-      : STOP_GRACE_MS;
+    const graceMs = STOP_GRACE_MS;
     for (const handle of handles) {
       if (handle.progressTimer) {
         clearTimeout(handle.progressTimer);
@@ -457,7 +413,7 @@ export class BackgroundJobService {
         exitCode: null,
         outputBytes: handle.logWriter.stats().outputBytes,
         tailPreview: handle.logWriter.tailPreview(),
-        error: `${jobNoun(handle.record.kind)}已中断：服务正在停止`,
+        error: '后台命令已中断：服务正在停止',
         finishedAt: this.now(),
       });
     }

@@ -4,7 +4,7 @@ import { BotAvatarIcon } from '../../../components/BotAvatarIcon';
 import { MessageRenderer } from '../MessageRenderer';
 import { AttachmentList } from '../AttachmentList';
 import { MessageCopyButton } from '../MessageCopyButton';
-import { AlertCircle, Bot, Reply, Sparkles } from 'lucide-react';
+import { AlertCircle, Reply, Sparkles } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { EntryTimestamp } from '../../../components/EntryTimestamp';
 import {
@@ -125,18 +125,14 @@ export const MessageBubbleRow: React.FC<MessageBubbleRowProps> = ({
     const slashBadge = slashCommand ? (
       <span
         data-user-slash-command={slashCommand.kind}
-        title={slashCommand.kind === 'acp' ? t('chat.row.extDelegatePrefix') + slashCommand.raw : t('chat.row.skillPrefix') + slashCommand.raw}
+        title={t('chat.row.skillPrefix') + slashCommand.raw}
         className={
           displayText
             ? 'inline-flex items-center gap-1 max-w-full align-middle mr-1.5 rounded-full border border-[color-mix(in_srgb,var(--accent-brand)_28%,transparent)] bg-[color-mix(in_srgb,var(--accent-brand)_12%,transparent)] px-2 py-px text-[12px] font-medium leading-[1.35] text-[var(--text-user-bubble,var(--text-primary))] select-none'
             : 'inline-flex items-center gap-1.5 max-w-[var(--user-bubble-max-w,min(85%,600px))] rounded-full border border-[var(--border-user-bubble,var(--border-subtle))] bg-[var(--bg-surface-2)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)] select-none'
         }
       >
-        {slashCommand.kind === 'acp' ? (
-          <Bot className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-        ) : (
-          <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
-        )}
+        <Sparkles className="w-3 h-3 shrink-0 text-[var(--accent-brand)]" aria-hidden="true" />
         <span className="truncate">{slashCommand.label || slashCommand.name}</span>
       </span>
     ) : null;

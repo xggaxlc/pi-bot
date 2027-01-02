@@ -17,13 +17,11 @@ import type { MemoryStore } from '../../memory/store.js';
 import type { BotConfig, ModelRef, ThinkingLevel, ThreadKind } from '../../domain/types.js';
 import { AppSkills, AppThread } from '../../domain/docs.js';
 import { conversationIdOf } from '../../domain/conversation-id.js';
-import { loadAcpConfig } from '../../domain/acp-config.js';
 import { loadEnvironments } from '../../domain/environments.js';
 import { loadMcpConfig } from '../../domain/mcp-config.js';
 import { renderPrompt } from '../../prompts/render.js';
 import { FallbackMarks, fallbackNoteText } from '../model-fallback.js';
 import {
-  renderAcpAgentsPrompt,
   renderMcpServersPrompt,
   renderRemoteEnvironmentsPrompt,
   type PromptFacts,
@@ -201,7 +199,6 @@ export class ThreadService {
       peers: peers ? [renderPrompt('kernel/peers'), peers].join('\n') : '',
       remote: renderRemoteEnvironmentsPrompt(loadEnvironments()),
       mcp: renderMcpServersPrompt(loadMcpConfig()),
-      acp: renderAcpAgentsPrompt(loadAcpConfig()),
       extensions: this.userExtensions?.renderFrozenPromptForBot(bot.id) ?? '',
     };
   }
@@ -295,13 +292,12 @@ export class ThreadService {
       // live for that one time. Every later run reads the copy.
       const doc = await this.harness.snapshot(AppThread, conversationIdOf(conversationId), this.background);
       const frozen: PromptFacts | undefined =
-        doc?.frozenAt && doc.frozenAcp !== undefined
+        doc?.frozenAt
           ? {
               peers: doc.frozenPeers ?? '',
               remote: doc.frozenRemote ?? '',
               mcp: doc.frozenMcp ?? '',
               extensions: doc.frozenExtensions ?? '',
-              acp: doc.frozenAcp ?? '',
             }
           : undefined;
       const facts = frozen ?? this.liveFacts(bot);
@@ -390,7 +386,6 @@ export class ThreadService {
           threadDoc.frozenPeers = facts.peers;
           threadDoc.frozenRemote = facts.remote;
           threadDoc.frozenMcp = facts.mcp ?? '';
-          threadDoc.frozenAcp = facts.acp ?? '';
           threadDoc.frozenExtensions = facts.extensions ?? '';
           threadDoc.frozenAt = Date.now();
         }

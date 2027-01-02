@@ -1,4 +1,4 @@
-import type { AcpAgentStatus, SkillCatalog, SkillEntry } from '../../../types';
+import type { SkillCatalog, SkillEntry } from '../../../types';
 import { t } from '../../../lib/i18n';
 
 export interface SlashActionSpec {
@@ -15,15 +15,6 @@ export type SlashMenuItem<A extends SlashActionSpec = SlashActionSpec> =
       label: string;
       description: string;
       action: A;
-    }
-  | {
-      kind: 'acp-agent';
-      key: string;
-      command: string;
-      label: string;
-      description: string;
-      needsAuth: boolean;
-      agent: AcpAgentStatus;
     }
   | {
       kind: 'skill-prefix';
@@ -150,23 +141,6 @@ function makeSkillItem<A extends SlashActionSpec>(skill: SkillEntry): SlashMenuI
   };
 }
 
-function makeAcpAgentItem<A extends SlashActionSpec>(
-  agent: AcpAgentStatus,
-  reservedCommands: ReadonlySet<string>,
-): Extract<SlashMenuItem<A>, { kind: 'acp-agent' }> {
-  const bareCommand = `/${agent.id}`;
-  const command = reservedCommands.has(bareCommand.toLowerCase()) ? `/acp:${agent.id}` : bareCommand;
-  return {
-    kind: 'acp-agent',
-    key: `acp:${agent.id}`,
-    command,
-    label: agent.name,
-    description: agent.description || t('chat.slash.acpDesc', { name: agent.name }),
-    needsAuth: Boolean(agent.needsAuth),
-    agent,
-  };
-}
-
 function rankSkillMatches(skills: readonly SkillEntry[], needle: string, includeDescription: boolean): SkillEntry[] {
   if (!needle) return [...skills];
   const prefix: SkillEntry[] = [];
@@ -190,15 +164,9 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   actions: readonly A[];
   skills: readonly SkillEntry[];
   skillsLoading?: boolean;
-  acpAgents?: readonly AcpAgentStatus[];
 }): SlashMenuItem<A>[] {
-  const { query, actions, skills, skillsLoading = false, acpAgents = [] } = params;
+  const { query, actions, skills, skillsLoading = false } = params;
   if (query === null) return [];
-
-  const reservedCommands = new Set(actions.map((action) => action.command.toLowerCase()));
-  const enabledAcpItems = acpAgents
-    .filter((agent) => agent.enabled !== false)
-    .map((agent) => makeAcpAgentItem<A>(agent, reservedCommands));
 
   const toActionItem = (action: A): SlashMenuItem<A> => ({
     kind: 'action',
@@ -210,10 +178,7 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   });
 
   if (query === '/') {
-    const out: SlashMenuItem<A>[] = [
-      ...actions.map(toActionItem),
-      ...enabledAcpItems,
-    ];
+    const out: SlashMenuItem<A>[] = actions.map(toActionItem);
     if (skills.length > 0 || skillsLoading) {
       out.push(makePrefixItem(skills.length, skillsLoading));
     }
@@ -241,28 +206,6 @@ export function filterSlashMenuItems<A extends SlashActionSpec>(params: {
   const out: SlashMenuItem<A>[] = actions
     .filter((action) => action.command.startsWith(query) || action.label.toLowerCase().includes(q))
     .map(toActionItem);
-
-  for (const item of enabledAcpItems) {
-    const acpPrefixMatch =
-      q.startsWith('acp:') &&
-      (() => {
-        const rest = q.slice(4);
-        return (
-          !rest ||
-          item.agent.id.toLowerCase().includes(rest) ||
-          item.label.toLowerCase().includes(rest)
-        );
-      })();
-    if (
-      item.command.toLowerCase().startsWith(query) ||
-      item.agent.id.toLowerCase().includes(q) ||
-      item.label.toLowerCase().includes(q) ||
-      'acp'.startsWith(q) ||
-      acpPrefixMatch
-    ) {
-      out.push(item);
-    }
-  }
 
   if ((skills.length > 0 || skillsLoading) && '/skill:'.startsWith(query)) {
     out.push(makePrefixItem(skills.length, skillsLoading));
