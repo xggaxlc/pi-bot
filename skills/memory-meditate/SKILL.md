@@ -9,7 +9,7 @@ description: 深度整理记忆与校准技能：对照 MEMORY.md、topics、私
 
 ## 1. 盘点（先读后动）
 
-- `memory` action=view 读 bot 与 user 两个作用域的 MEMORY.md（注意每条的 `m:`/`src:`/`pin` 标记）。
+- `memory` action=view 读 bot 与 user 两个作用域的 MEMORY.md：条目行尾带 `（pin）` 的是**固定条目**（用户明确要求记住的），没带的是普通条目。`m:` / `src:` 这类元数据 view 看不到。
 - 逐个 `memory_files` command=view 读 `topics/*.md`；MEMORY.md 里的 topics 索引与实际文件对照，找出孤儿条目与失效索引。
 - `skill_list` + `skill_read` 读自己的私有技能，列出技能清单。
 
@@ -23,7 +23,7 @@ description: 深度整理记忆与校准技能：对照 MEMORY.md、topics、私
 
 - 重复/同主题条目：合并成一条（`memory` replace），细节多的簇归档进 topics（`memory_files` create/str_replace 写入，再 remove 旧条），MEMORY.md 留一句索引。
 - 矛盾条目：能核实孰对孰错的直接改；**核实不了或涉及用户口径的，进决定卡，不擅自删改**。
-- **pin 条目绝不自动删改**；用户作用域只放换到任何项目都成立的事实，项目相关一律 bot 作用域。
+- **pin 条目绝不自动删改**（view 输出里行尾带 `（pin）` 的那些）；用户作用域只放换到任何项目都成立的事实，项目相关一律 bot 作用域。
 - 容量 ≥80% 时只做 replace/归档，不 add；一条一个事实，短而具体；密钥/令牌/一次性进度绝不入库。
 
 ## 4. 技能校准与拍板
