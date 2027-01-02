@@ -89,7 +89,7 @@ export async function readExtendedImage(
         {
           severity: 'info',
           code: 'image',
-          message: [`Read image file [${prepared.mimeType}].`, ...notes].join(' '),
+          message: [`Read image file ${rawPath} [${prepared.mimeType}].`, ...notes].join(' '),
         },
       ],
     };

@@ -1,9 +1,10 @@
 /**
- * The patch in `patches/@earendil-works+pi-env+1.10.0.patch` keeps every `ssh` / `ssh-keygen` child process hidden on
- * Windows (P1, 2026-12-04): `spawn()` without `windowsHide: true` allocates a new console window for each console
- * program, so every remote command, every probe of a remote environment and every long-lived daemon connection popped
- * up a black `C:\WINDOWS\System32\OpenSSH\ssh.exe` window. Closing such a window killed the daemon connection, and the
- * next remote command reconnected — one more window.
+ * The patch in `patches/@earendil-works+pi-env+1.12.0.patch` keeps `ABORT_GRACE_MS = 5000` (M1, 2026-12-05) so a slow
+ * daemon can still return its `spillPath` after `CANCEL`.
+ *
+ * Historically this patch also added `windowsHide: true` to `ssh` / `ssh-keygen` / daemon `spawn()` calls on Windows
+ * (P1, 2026-12-04). Upstream merged those three `windowsHide: true` calls in `@earendil-works/pi-env` 1.12.0 (#13537),
+ * so the patch file no longer carries them — the assertions below stay as a regression guard.
  *
  * `patch-package` matches a patch by package version: on a newer version it does not fail, it simply does not apply —
  * the platform would ship without `windowsHide` and the windows would silently come back. This script is the
@@ -16,7 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const EXPECTED_VERSION = '1.10.0';
+const EXPECTED_VERSION = '1.12.0';
 const root = process.argv[2] ?? process.cwd();
 const failures = [];
 

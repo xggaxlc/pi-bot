@@ -221,7 +221,7 @@ test('path-normalize helpers preserve Unicode spaces and keep local vs remote @ 
   const canonical = resolveCanonicalToolPath(fullwidthDir, 'notes.txt');
   assert.equal(canonical.ok, true);
   if (canonical.ok) {
-    assert.equal(canonical.path, path.join(fullwidthDir, 'notes.txt'));
+    assert.equal(canonical.path, fs.realpathSync.native(path.join(fullwidthDir, 'notes.txt')));
   }
 
   // Security check: leading NBSP before secrets path must remain denied.

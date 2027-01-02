@@ -40,8 +40,14 @@ export function withEnv<T extends { env?: ExecutionEnv }>(api: T, env: Execution
 }
 
 /**
- * Wrap `env` so upstream `@earendil-works/pi-durable` file tools (`read`/`write`/`edit`) cannot corrupt Unicode spaces
- * or remote leading `@` characters when calling `env.absolutePath(normalizeToolPath(args.path))`.
+ * Wrap `env` so upstream `@earendil-works/pi-durable` file tools (`read`/`write`/`edit`) always resolve to the exact
+ * `abs` already verified by `resolveExactToolPath`.
+ *
+ * In 1.10.0 and earlier, upstream called `env.absolutePath(normalizeToolPath(args.path))`, folding Unicode spaces and
+ * stripping leading `@`. In 1.11.0+, upstream passes `args.path` verbatim. Matching `upstreamArgPath`, `expected`
+ * (the legacy normalized spelling), and `abs` keeps local leading-`@` stripping and remote/Unicode-space path handling
+ * strictly aligned with `expandToolPath`, `resolveRemoteFsScope`, and `approvals.ts` without falling back to an ASCII
+ * sibling directory.
  */
 export function withExactToolPathEnv(env: ExecutionEnv, abs: string, upstreamArgPath: string): ExecutionEnv {
   const expected = normalizeToolPath(upstreamArgPath);
@@ -49,7 +55,7 @@ export function withExactToolPathEnv(env: ExecutionEnv, abs: string, upstreamArg
     get(target, prop, receiver) {
       if (prop === 'absolutePath') {
         return async (pathArg: string, context: Context) => {
-          if (pathArg === expected || pathArg === abs) {
+          if (pathArg === upstreamArgPath || pathArg === expected || pathArg === abs) {
             return { ok: true as const, value: abs };
           }
           return target.absolutePath(pathArg, context);
