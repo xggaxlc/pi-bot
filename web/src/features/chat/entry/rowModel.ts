@@ -512,7 +512,7 @@ export function shouldRenderChatEntry(
 /**
  * 用户气泡「复制全文」要复制的**原始输入**（#639）。
  *
- * 展示层把 `/skill:<name>` / `/acp:<id>` 从正文里剥出去画成徽章（`entry.slashCommand`），`entry.text` 只剩正文。
+ * 展示层把 `/skill:<name>` 从正文里剥出去画成徽章（`entry.slashCommand`），`entry.text` 只剩正文。
  * 复制要给回**可直接重新提交**的那一行：指令 + 一个空格 + 正文；正文为空（或只有空白）时只给指令。
  * 没有指令的普通消息原样返回正文（连首尾空白都不动，保持既有语义）。
  */

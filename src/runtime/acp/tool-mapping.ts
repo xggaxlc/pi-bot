@@ -324,8 +324,7 @@ function extractBuiltinOrMcpToolName(raw?: string, allowWrapperTitle = false): s
 }
 
 /**
- * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名
- * （直聊外部智能体自身的步骤不再误兜底成 `acp_run`「委派外部智能体」）。
+ * 将 ACP `ToolKind`、内置工具名或平台 MCP 工具名映射到已在 `TOOL_LABELS` 注册的中文工具名。
  */
 function mapResolvedAcpToolKindToRegisteredName(
   kind: string | undefined,

@@ -1,8 +1,6 @@
 import {
   ACP_DEFAULT_TIMEOUT_SEC,
   ACP_MAX_TIMEOUT_SEC,
-  ACP_MAX_TURN_WALL_CLOCK_SEC,
-  ACP_RUN_DEFAULT_WALL_CLOCK_SEC,
 } from '../../domain/acp-config.js';
 
 export interface AcpTurnActivityControl {
@@ -130,7 +128,7 @@ export function createTurnTimeoutWatchdog(
 }
 
 /**
- * The effective prompt timeout: the caller's value (possibly model-supplied via `acp_run.timeout`) clamped to
+ * The effective prompt timeout: the caller's value clamped to
  * `1..ACP_MAX_TIMEOUT_SEC`; the agent's configured timeout is only the default.
  */
 export function resolvePromptTimeoutSec(
@@ -200,24 +198,4 @@ export function resolveTurnWatchdogBounds(input: {
       ? Math.min(idleTimeoutMs, maxWallClockMs)
       : idleTimeoutMs;
   return { effectiveIdleTimeoutMs, maxWallClockMs };
-}
-
-/**
- * Hard wall-clock ceiling for `acp_run`:
- * - When caller explicitly provides `maxDuration`, clamp to `1..ACP_MAX_TURN_WALL_CLOCK_SEC` (4h).
- * - Otherwise default to `ACP_RUN_DEFAULT_WALL_CLOCK_SEC` (1h), at least `idleTimeoutSec`,
- *   so an actively streaming external agent is not killed at the idle window (e.g. 600s).
- */
-export function resolveAcpRunWallClockSec(
-  requestedMaxDurationSec: number | undefined,
-  idleTimeoutSec?: number,
-): number {
-  if (requestedMaxDurationSec !== undefined && Number.isFinite(requestedMaxDurationSec)) {
-    return Math.min(ACP_MAX_TURN_WALL_CLOCK_SEC, Math.max(1, Math.floor(requestedMaxDurationSec)));
-  }
-  const idleFloor = idleTimeoutSec !== undefined && Number.isFinite(idleTimeoutSec) ? Math.floor(idleTimeoutSec) : 0;
-  return Math.min(
-    ACP_MAX_TURN_WALL_CLOCK_SEC,
-    Math.max(ACP_RUN_DEFAULT_WALL_CLOCK_SEC, idleFloor),
-  );
 }

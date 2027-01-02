@@ -1,5 +1,5 @@
 import React from 'react';
-import { Bot, Sparkles } from 'lucide-react';
+import { Sparkles } from 'lucide-react';
 import type { SkillEntry } from '../../../types';
 import { POPOVER_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import {
@@ -100,8 +100,6 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
           const icon =
             item.kind === 'action' ? (
               item.action.icon
-            ) : item.kind === 'acp-agent' ? (
-              <Bot className="w-3.5 h-3.5 text-[var(--accent-brand)]" />
             ) : (
               <Sparkles className="w-3.5 h-3.5" />
             );
@@ -154,24 +152,6 @@ export const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
                   )}
                   <span className="text-[11px] text-[var(--text-muted)] truncate">
                     {item.skill.description || t('chat.slash.noDescription')}
-                  </span>
-                </>
-              ) : item.kind === 'acp-agent' ? (
-                <>
-                  <span className="text-xs font-medium text-[var(--text-primary)] shrink-0">
-                    {item.label}
-                  </span>
-                  <span
-                    className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                      item.needsAuth
-                        ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
-                        : 'bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]'
-                    }`}
-                  >
-                    {item.needsAuth ? t('chat.slash.needsAuth') : t('chat.slash.externalAcp')}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)] truncate">
-                    {item.description}
                   </span>
                 </>
               ) : (

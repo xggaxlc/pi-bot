@@ -38,8 +38,6 @@ export type ThreadDoc = {
   frozenRemote: string;
   /** 冻结点记录的已配置 MCP 服务摘要（可选，旧版文档无此键视为空串）。 */
   frozenMcp?: string;
-  /** 冻结点记录的已启用外部 ACP 智能体摘要（可选，旧版文档缺省 `undefined` 时触发一次补冻）。 */
-  frozenAcp?: string;
   /** 冻结点记录的已启用功能扩展摘要（可选，旧版文档无此键视为空串）。 */
   frozenExtensions?: string;
   /** ACP 直连智能体会话对应的外部 sessionId（可选）。 */

@@ -194,8 +194,6 @@ export function isHiddenInternalEntry(
 }
 
 const SKILL_OPEN_TAG_RE = /<skill\s+name="([^"]+)"/i;
-const ACP_EXPANDED_PREFIX_RE = /用户通过快捷指令要求将以下任务委派给外部 ACP 智能体 "([^"]+)"（([^）]+)）执行。/;
-const BARE_ACP_SLASH_RE = /^(\/([a-zA-Z0-9][a-zA-Z0-9._-]{0,63}))\s+([\s\S]+)$/;
 
 function resolveUserDisplay(
   rawText: string,
@@ -213,48 +211,13 @@ function resolveUserDisplay(
   if (options.kind === 'app.chat') {
     if (options.modelText !== undefined) {
       const parsed = parseExplicitUserSlashCommand(cleaned);
-      if (parsed) {
-        if (parsed.command.kind === 'skill' && options.modelText.includes('<skill name="')) {
-          const tagMatch = SKILL_OPEN_TAG_RE.exec(options.modelText);
-          if (tagMatch) {
-            const canonicalName = tagMatch[1]?.trim() || parsed.command.name;
-            return {
-              text: parsed.body,
-              slashCommand: { ...parsed.command, name: canonicalName },
-            };
-          }
-        } else if (parsed.command.kind === 'acp') {
-          const acpMatch = ACP_EXPANDED_PREFIX_RE.exec(options.modelText);
-          if (acpMatch && acpMatch[1] === parsed.command.name) {
-            const displayName = acpMatch[2]?.trim() || parsed.command.name;
-            return {
-              text: parsed.body,
-              slashCommand: {
-                kind: 'acp',
-                name: parsed.command.name,
-                ...(displayName !== parsed.command.name ? { label: displayName } : {}),
-                raw: parsed.command.raw,
-              },
-            };
-          }
-        }
-      }
-      const bareMatch = BARE_ACP_SLASH_RE.exec(cleaned.trim());
-      if (bareMatch) {
-        const raw = bareMatch[1]!;
-        const agentId = bareMatch[2]!;
-        const body = (bareMatch[3] ?? '').trim();
-        const acpMatch = ACP_EXPANDED_PREFIX_RE.exec(options.modelText);
-        if (acpMatch && acpMatch[1] === agentId && body) {
-          const displayName = acpMatch[2]?.trim() || agentId;
+      if (parsed && parsed.command.kind === 'skill' && options.modelText.includes('<skill name="')) {
+        const tagMatch = SKILL_OPEN_TAG_RE.exec(options.modelText);
+        if (tagMatch) {
+          const canonicalName = tagMatch[1]?.trim() || parsed.command.name;
           return {
-            text: body,
-            slashCommand: {
-              kind: 'acp',
-              name: agentId,
-              ...(displayName !== agentId ? { label: displayName } : {}),
-              raw,
-            },
+            text: parsed.body,
+            slashCommand: { ...parsed.command, name: canonicalName },
           };
         }
       }

@@ -210,7 +210,6 @@ export const EXPECTED_REMOVE: Record<string, string[]> = {
     'swarm_status',
   ],
   sw: [
-    'acp_run',
     'assign_task',
     'cancel_subagent',
     'cancel_task',
@@ -240,7 +239,6 @@ export const EXPECTED_REMOVE: Record<string, string[]> = {
     'stop_all_work',
   ],
   swc: [
-    'acp_run',
     'assign_task',
     'cancel_subagent',
     'cancel_task',

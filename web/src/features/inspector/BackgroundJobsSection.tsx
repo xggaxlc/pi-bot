@@ -7,11 +7,7 @@ import type { BackgroundJobView } from '../../types';
 import { ModalSkeleton } from '../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../components/ErrorBoundary';
 import {
-  bgJobKind,
-  bgJobPrimaryLabel,
   bgJobStatusMeta,
-  BgJobKindBadge,
-  BgJobKindIcon,
   formatBgJobBytes,
   formatBgJobClock,
   formatBgJobElapsed,
@@ -182,9 +178,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
             );
             const envTag = item.envId === 'local' || !item.envId ? t('ws.bg.local') : `ssh:${item.envId}`;
             const itemBusy = pendingId === item.id;
-            const kind = bgJobKind(item);
-            const isAcp = kind === 'acp';
-            const primary = bgJobPrimaryLabel(item);
+            const primary = item.label;
 
             return (
               <div
@@ -252,14 +246,7 @@ export const BackgroundJobsSection: React.FC<BackgroundJobsSectionProps> = ({
                 </div>
 
                 <p className="flex items-center gap-1 text-xs font-medium text-[var(--text-primary)] leading-snug min-w-0" title={item.label}>
-                  <BgJobKindIcon
-                    kind={kind}
-                    className={cn(
-                      'w-3 h-3 shrink-0',
-                      isAcp ? 'text-violet-600 dark:text-violet-400' : 'text-[var(--text-muted)]',
-                    )}
-                  />
-                  {isAcp ? <BgJobKindBadge /> : null}
+                  <Terminal className="w-3 h-3 shrink-0 text-[var(--text-muted)]" />
                   <span data-bg-job-primary={item.id} className="truncate">
                     {primary}
                   </span>

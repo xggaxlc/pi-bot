@@ -168,22 +168,16 @@ test('1. Skills：skill_* 桥接工具、skill_promote 审批/Swarm 拒绝、系
   assert.equal(promRes.isError, undefined, promRes.text);
   assert.equal(approvals.length, 0);
 
-  // ACP Bot 发送 /skill:demo-skill 应展开且保留 slashCommand 元数据；/<acp> 不展开
+  // /skill:demo-skill 应展开且保留 slashCommand 元数据；/<acp> 不展开
   const fakeSvc = { deps: { activeSwarmDmNote: () => '' } };
-  const skillPrepared = await prepareUserInput(fakeSvc as never, bot.id, '/skill:demo-skill 跑一下', [], undefined, [], {
-    skipModelExpansion: true,
-    skipAcpSlashExpansion: true,
-  });
+  const skillPrepared = await prepareUserInput(fakeSvc as never, bot.id, '/skill:demo-skill 跑一下', [], undefined, []);
   assert.ok(skillPrepared.expandedText?.includes('请按 1-2-3 执行。'), '应展开 /skill: 正文');
   assert.equal((skillPrepared.entry as { slashCommand?: { kind: string } }).slashCommand?.kind, 'skill');
   const sendInput = buildAcpDirectSendInput(fakeSvc as never, conv as never, conv.id, bot, '/skill:demo-skill 跑一下', skillPrepared);
   assert.match(sendInput.modelPrompt, /请按 1-2-3 执行。/);
 
-  const acpCmdPrepared = await prepareUserInput(fakeSvc as never, bot.id, '/codex 帮我查一下', [], undefined, [], {
-    skipModelExpansion: true,
-    skipAcpSlashExpansion: true,
-  });
-  assert.equal(acpCmdPrepared.expandedText, undefined, 'ACP Bot 不应展开 /<acpAgentId>');
+  const acpCmdPrepared = await prepareUserInput(fakeSvc as never, bot.id, '/codex 帮我查一下', [], undefined, []);
+  assert.equal(acpCmdPrepared.expandedText, undefined, '不应展开 /<acpAgentId>');
 
   db.close();
 });
@@ -463,6 +457,8 @@ test('4. External MCP 代理：platform_mcp_list + platform_mcp_call 审批/包�
       return { status: 'deferred' as const, approval: row };
     },
     releaseApprovals: (cid: string) => db.releasePendingApprovalsForConversation(cid),
+    // Match PlatformServices' `waitForApprovalDecision` contract deterministically so Node 22 doesn't exit on `awaitApprovalDecision`'s unref'd fallback poll timer.
+    waitForApprovalDecision: async () => ({ kind: 'timeout' as const }),
   };
 
   const deps = {
@@ -541,6 +537,7 @@ test('4. External MCP 代理：platform_mcp_list + platform_mcp_call 审批/包�
   );
   assert.equal(askRes.isError, true);
   assert.equal(approvals.length, 1);
+  assert.notEqual(db.getApproval(approvals[0]!)?.status, 'pending', '超时后应撤回挂起审批');
 
   // 错误脱敏：不得泄漏 MCP 凭据
   oneShot.record(

@@ -305,7 +305,6 @@ test('ACP 运行中提醒/待办/后台任务跨流式帧、空闲帧、取消/�
       id: 'bg_acp_live_1',
       botId: botA.id,
       conversationId: convA,
-      kind: 'shell',
       label: '后台构建',
       command: 'echo hi',
       envId: 'local',
@@ -658,7 +657,7 @@ test('原生 liveFrom 与 mergeLiveState 语义保持一致（缺字段清空 fo
         : [],
     backgroundJobsOf: (cid: string) =>
       cid === '1'
-        ? [{ id: 'bg1', botId: 'b1', conversationId: '1', kind: 'shell', acpAgent: '', acpSessionId: '', label: 'l', command: 'c', envId: 'local', daemon: false, status: 'running', exitCode: null, outputBytes: 0, tailPreview: '', error: '', createdAt: 1, startedAt: 1, finishedAt: null }]
+        ? [{ id: 'bg1', botId: 'b1', conversationId: '1', label: 'l', command: 'c', envId: 'local', daemon: false, status: 'running', exitCode: null, outputBytes: 0, tailPreview: '', error: '', createdAt: 1, startedAt: 1, finishedAt: null }]
         : [],
   } as unknown as Parameters<typeof createLiveView>[0]);
 

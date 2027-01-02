@@ -372,8 +372,8 @@ test('F2/F3/F5/F7/F9/F13/F16/F17/F18: swarm review fixes end-to-end', async () =
   assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: { wake: true } }), true);
   assert.equal(isHiddenInternalEntry({ kind: 'app.swarm-kickoff', data: {} }), false);
 
-  // F18: capability view omits followup_*, platform, ext_*, acp_run, skill_promote (acp_list stays read-only allowed).
-  for (const name of ['followup_set', 'followup_cancel', 'followup_list', 'platform', 'ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage', 'cancel_task', 'cancel_subagent', 'request_secret', 'acp_run', 'skill_promote']) {
+  // F18: capability view omits followup_*, platform, ext_*, skill_promote (acp_list stays read-only allowed).
+  for (const name of ['followup_set', 'followup_cancel', 'followup_list', 'platform', 'ext_inspect', 'ext_save', 'ext_test', 'ext_apply', 'ext_manage', 'cancel_task', 'cancel_subagent', 'request_secret', 'skill_promote']) {
     assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has(name), true, `expected ${name} omitted`);
   }
   assert.equal(SWARM_MEMBER_CAPABILITY_VIEW.omit?.has('acp_list'), false, 'acp_list（只读）保留');

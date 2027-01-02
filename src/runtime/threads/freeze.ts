@@ -60,7 +60,6 @@ export async function refreshMemory(state: ThreadServiceState, conversationId: s
     threadDoc.frozenPeers = facts.peers;
     threadDoc.frozenRemote = facts.remote;
     threadDoc.frozenMcp = facts.mcp ?? '';
-    threadDoc.frozenAcp = facts.acp ?? '';
     threadDoc.frozenExtensions = facts.extensions ?? '';
     threadDoc.frozenAt = Date.now();
     // A reset / compaction / settings change is one of the moments the prompt changes anyway, so
