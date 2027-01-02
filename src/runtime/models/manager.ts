@@ -18,6 +18,7 @@ import {
   SubscriptionUnavailableError,
   type AuthOperation,
 } from './errors.js';
+import { RuntimeDisposer, trackAuth } from './retire.js';
 
 const log = createLogger('models');
 
@@ -120,6 +121,7 @@ export class ModelManager {
   }
   private runtime: ModelRuntime | undefined;
   private baseRuntime: ModelRuntime | undefined;
+  private readonly disposer = new RuntimeDisposer();
   private disposed = false;
   private disposePromise: Promise<void> | undefined;
   private initialized = false;
@@ -291,18 +293,9 @@ export class ModelManager {
     const config = path.join(dir, 'models.json');
     try { fs.writeFileSync(config, '{}', { flag: 'wx', mode: 0o600 }); }
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
-    const direct = await ModelRuntime.create({ modelsPath: config,
-      authPath: path.join(dir, 'auth.json'), modelsStorePath: path.join(dir, 'models-store.json') });
+    const direct = trackAuth(await ModelRuntime.create({ modelsPath: config,
+      authPath: path.join(dir, 'auth.json'), modelsStorePath: path.join(dir, 'models-store.json') }));
     return new DirectConnection(direct);
-  }
-
-  private async disposeRuntime(runtime: ModelRuntime | undefined, label: string): Promise<void> {
-    if (!runtime) return;
-    try {
-      await runtime.dispose();
-    } catch (error) {
-      log.warn(`failed to dispose ${label}`, error);
-    }
   }
 
   /**
@@ -316,7 +309,7 @@ export class ModelManager {
     return (this.disposePromise ??= (() => {
       const [prevBase, prevDirect] = [this.baseRuntime, this.directConnection];
       this.runtime = this.baseRuntime = this.directConnection = undefined;
-      return this.disposePair(prevBase, prevDirect, 'active');
+      return this.disposer.shutdown(prevBase, prevDirect);
     })());
   }
 
@@ -328,16 +321,16 @@ export class ModelManager {
     modelsPath: string | null,
     connection?: DirectConnection,
   ): Promise<{ runtime: ModelRuntime; base: ModelRuntime; directConnection: DirectConnection }> {
-    const base = await ModelRuntime.create({
+    const base = trackAuth(await ModelRuntime.create({
       modelsPath,
       authPath: path.join(DATA_DIR, 'model-runtime', 'auth.json'),
       modelsStorePath: path.join(DATA_DIR, 'model-runtime', 'models-store.json'),
-    });
+    }));
     let directConnection: DirectConnection;
     try {
       directConnection = connection ?? await this.createDirectConnection();
     } catch (error) {
-      await this.disposeRuntime(base, 'orphan base runtime');
+      await this.disposer.dispose(base, 'orphan base runtime');
       throw error;
     }
     return {
@@ -367,31 +360,24 @@ export class ModelManager {
     }
   }
 
-  private async disposePair(base: ModelRuntime | undefined, direct: DirectConnection | undefined, label: string): Promise<void> {
-    await Promise.all([
-      this.disposeRuntime(base, `${label} base runtime`),
-      this.disposeRuntime(direct?.runtime, `${label} direct runtime`),
-    ]);
-  }
-
   private async swapRuntime(modelsPath: string | null, reuseDirect: boolean, label: string): Promise<boolean> {
     const prevBase = this.baseRuntime;
     const prevDirect = this.directConnection;
     const created = await this.createRuntime(modelsPath, reuseDirect ? prevDirect : undefined);
     const createdDirect = created.directConnection !== prevDirect ? created.directConnection : undefined;
     if (this.disposed) {
-      await this.disposePair(created.base, createdDirect, `post-dispose ${label}`);
+      await this.disposer.disposePair(created.base, createdDirect, `post-dispose ${label}`);
       return false;
     }
     let available: readonly Model<Api>[];
     try {
       available = await this.authenticatedCatalog(created.runtime);
     } catch (error) {
-      await this.disposePair(created.base, createdDirect, `failed ${label}`);
+      await this.disposer.disposePair(created.base, createdDirect, `failed ${label}`);
       throw error;
     }
     if (this.disposed) {
-      await this.disposePair(created.base, createdDirect, `post-dispose ${label}`);
+      await this.disposer.disposePair(created.base, createdDirect, `post-dispose ${label}`);
       return false;
     }
     this.runtime = created.runtime;
@@ -400,7 +386,7 @@ export class ModelManager {
     this.authenticatedModels = available;
     this.modelsJsonCache = null;
     this._catalogVersion += 1;
-    await this.disposePair(prevBase, createdDirect ? prevDirect : undefined, `retired ${label}`);
+    await this.disposer.retirePair(prevBase, createdDirect ? prevDirect : undefined, `retired ${label}`);
     return true;
   }
 
@@ -441,7 +427,7 @@ export class ModelManager {
       }
     }
     if (this.disposed) {
-      if (created) await this.disposePair(created.base, created.directConnection, 'post-dispose init');
+      if (created) await this.disposer.disposePair(created.base, created.directConnection, 'post-dispose init');
       return;
     }
     if (created) {
@@ -456,7 +442,7 @@ export class ModelManager {
       } catch (error) {
         const [failedBase, failedDirect] = [this.baseRuntime, this.directConnection];
         this.runtime = this.baseRuntime = this.directConnection = undefined;
-        await this.disposePair(failedBase, failedDirect, 'failed init');
+        await this.disposer.disposePair(failedBase, failedDirect, 'failed init');
         throw error;
       }
       if (this.disposed) return;

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import test, { after } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'model-isolation-'));
@@ -191,4 +193,90 @@ test('concurrent dispose() awaits settlement and post-dispose refresh/sync no-op
 
   await manager.refreshDirect();
   assert.deepEqual(await manager.syncRemoteCatalogs(), { modelCount: 0 });
+});
+
+/** Serves one OpenAI-compatible answer per request. */
+async function startAnswerServer(): Promise<{ baseUrl: string; close: () => void }> {
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 1, model: 'm', choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return { baseUrl: `http://127.0.0.1:${port}/v1`, close: () => { server.closeAllConnections(); server.close(); } };
+}
+
+/** Hold the first base runtime's getAuth() until `release()`, as a slow OAuth refresh does. */
+function gateFirstBaseAuth(t: TestContext) {
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const state = { entered: false, disposed: false, release: () => release() };
+  let gated = false;
+  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+    const instance = await create(options);
+    if (gated || options?.authPath?.includes(`${path.sep}direct${path.sep}`)) return instance;
+    gated = true;
+    const getAuth = instance.getAuth.bind(instance) as (...args: unknown[]) => ReturnType<ModelRuntime['getAuth']>;
+    instance.getAuth = (async (...args: unknown[]) => {
+      state.entered = true;
+      await gate;
+      return getAuth(...args);
+    }) as ModelRuntime['getAuth'];
+    const dispose = instance.dispose.bind(instance);
+    instance.dispose = async () => { state.disposed = true; await dispose(); };
+    return instance;
+  });
+  return state;
+}
+
+const writeServerConfig = (baseUrl: string) => fs.writeFileSync(modelsPath, JSON.stringify({ providers: {
+  local: { api: 'openai-completions', baseUrl, apiKey: 'mock-config-key', models: [{ id: 'm' }] },
+} }));
+const userTurn = { messages: [{ role: 'user' as const, content: 'hi', timestamp: 1 }] };
+
+test('reload lets a request that is still resolving auth on the old runtime finish', async (t) => {
+  const server = await startAnswerServer();
+  try {
+    writeServerConfig(server.baseUrl);
+    const old = gateFirstBaseAuth(t);
+    const manager = new ModelManager();
+    await manager.init();
+    const before = manager.models;
+    const answer = before.completeSimple(before.getModel('local', 'm')!, userTurn, { maxRetries: 0 });
+    while (!old.entered) await new Promise((r) => setImmediate(r));
+
+    const reloading = manager.reload();
+    while (manager.models === before) await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(old.disposed, false, 'the retired runtime must outlive the auth resolution in flight');
+    old.release();
+    const message = await answer;
+    assert.equal(message.stopReason, 'stop', message.errorMessage);
+    await reloading;
+    assert.equal(old.disposed, true, 'and is disposed once that settled');
+    await manager.dispose();
+  } finally { server.close(); }
+});
+
+test('shutdown does not wait for a retired runtime to drain', async (t) => {
+  const server = await startAnswerServer();
+  try {
+    writeServerConfig(server.baseUrl);
+    const old = gateFirstBaseAuth(t);
+    const manager = new ModelManager();
+    await manager.init();
+    const before = manager.models;
+    const answer = before.completeSimple(before.getModel('local', 'm')!, userTurn, { maxRetries: 0 });
+    while (!old.entered) await new Promise((r) => setImmediate(r));
+    const reloading = manager.reload();
+    while (manager.models === before) await new Promise((r) => setImmediate(r));
+
+    await manager.dispose();
+    assert.equal(old.disposed, true, 'dispose() must cover the runtime that is still draining');
+    await reloading;
+    old.release();
+    assert.equal((await answer).stopReason, 'error');
+  } finally { server.close(); }
 });
