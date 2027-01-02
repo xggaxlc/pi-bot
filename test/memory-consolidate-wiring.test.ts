@@ -163,6 +163,8 @@ fs.writeFileSync(
     },
   }),
 );
+// 显式把目录钉到本测试自己的假厂商目录（不走用户 HOME，也不走 hermetic-models 夹具）。
+process.env.PI_MODELS_PATH = path.join(home, '.pi', 'agent', 'models.json');
 
 const { platform } = await import('../src/server.js');
 const { createTaskDefinitions } = await import('../src/runtime/platform-boot.js');

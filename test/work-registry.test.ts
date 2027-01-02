@@ -87,6 +87,7 @@ test('注册表：4 个旧任务定义已退休，只保留蒸馏任务、app.wo
     [
       'p.memoryDistillTask',
       'p.dmDistillTask',
+      'p.memoryConsolidateTask',
       'p.workTask',
       'p.scheduler.routineTask',
       'p.cardHold.task',

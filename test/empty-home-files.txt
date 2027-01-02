@@ -23,8 +23,8 @@ test/acp-platform-browser.test.ts
 test/acp-platform-security.test.ts
 test/acp-platform-skills-mcp-events.test.ts
 test/acp-platform-swarm.test.ts
-test/acp-quota-status.test.ts
 test/acp-queue-actions.test.ts
+test/acp-quota-status.test.ts
 test/acp-remote-bash-async.test.ts
 test/acp-routes-and-plugin.test.ts
 test/acp-routine-subagent.test.ts
@@ -143,6 +143,8 @@ test/mcp-stateless.test.ts
 test/mcp-vars-oauth.test.ts
 test/memory-capacity.test.ts
 test/memory-closing-audit.test.ts
+test/memory-consolidate-wiring.test.ts
+test/memory-consolidate.test.ts
 test/memory-distill.test.ts
 test/memory-entry-meta.test.ts
 test/memory-events.test.ts
