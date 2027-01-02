@@ -20,7 +20,7 @@ import { conversationKey } from '../domain/conversation-id.js';
 import type { PluginServices } from '../runtime/services.js';
 import { applyShellIsolation } from '../runtime/shell-isolation.js';
 import { formatBackgroundStartWakeHint, resolveBackgroundSessionPolicy } from './background-session.js';
-import { defaultBashTimeoutSec, timeoutText } from './tool-timeout.js';
+import { defaultBashTimeoutSec, parseUpstreamTimeoutExited, timeoutText } from './tool-timeout.js';
 import { renderPrompt } from '../prompts/render.js';
 import {
   attachHeadTailToResult,
@@ -717,7 +717,7 @@ export function createShellBashTool(
           context.abortSignal?.aborted === true ||
           (error !== null && typeof error === 'object' && 'code' in error && (error as { code?: unknown }).code === 'aborted');
         const rawMessage = isTimeout
-          ? timeoutText(seconds)
+          ? timeoutText(seconds, undefined, error instanceof Error ? parseUpstreamTimeoutExited(error.message) : undefined)
           : error instanceof Error
             ? error.message
             : error && typeof error === 'object' && 'message' in error

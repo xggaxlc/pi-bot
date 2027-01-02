@@ -15,7 +15,7 @@ const { NodeExecutionEnv } = await import('@earendil-works/pi-durable/env/node')
 const { getSpec, resolveSettings, writeGlobalSettings } = await import('../src/domain/settings.js');
 const { saveEnvironments } = await import('../src/domain/environments.js');
 const { createShellBashTool, createShellPlugin } = await import('../src/plugins/shell.js');
-const { defaultBashTimeoutSec, timeoutText } = await import('../src/plugins/tool-timeout.js');
+const { defaultBashTimeoutSec, parseUpstreamTimeoutExited, timeoutText } = await import('../src/plugins/tool-timeout.js');
 const { createRemoteTools } = await import('../src/plugins/remote-tools.js');
 
 after(() => {
@@ -108,6 +108,21 @@ test('timeoutText names the limit, the process group, and the way out', () => {
     '超时 600s，已终止进程组（命令及其子进程一起被杀）。需要更长时间请显式传 timeout 参数。',
   );
   assert.ok(timeoutText(600, 'ssh:dev-vps').startsWith('[ssh:dev-vps] 超时 600s，已终止进程组'));
+  assert.equal(
+    timeoutText(10, 'ssh:dev-vps', { exitCode: 3, afterSeconds: 0.2 }),
+    '[ssh:dev-vps] 超时 10s，已终止进程组（命令及其子进程一起被杀）。主 shell 已在 0.2s 时以退出码 3 退出，但后台子进程持续占用输出直至超时。需要更长时间请显式传 timeout 参数。',
+  );
+  assert.deepEqual(
+    parseUpstreamTimeoutExited(
+      'Command timed out after 2 seconds. The shell exited with code 3 after 0.2 seconds, but background processes it started kept writing output until the timeout.',
+    ),
+    { exitCode: 3, afterSeconds: 0.2 },
+  );
+  assert.deepEqual(
+    parseUpstreamTimeoutExited('The shell exited with code -1 after 1 second'),
+    { exitCode: -1, afterSeconds: 1 },
+  );
+  assert.equal(parseUpstreamTimeoutExited('Command timed out after 2 seconds'), undefined);
 });
 
 // ----------------------------------------------------------------------------- local bash
@@ -214,6 +229,29 @@ test('bash: aborting a command kills its whole process group, background childre
   );
 });
 
+test('bash: timeout after shell already exited surfaces exit code and cleans up background child', async () => {
+  writeGlobalSettings({ 'tools.bashTimeoutSec': 2 });
+  const tool = createShellBashTool(undefined);
+  const { api } = fakeApi(new NodeExecutionEnv({ cwd: data }));
+
+  await assert.rejects(
+    () =>
+      (tool as { execute: (a: unknown, b: unknown, c: unknown) => Promise<unknown> }).execute(
+        { command: `bash -c '(while true; do echo tick99997; sleep 0.05; done) & exit 3'`, timeout: 2 },
+        api,
+        ctx,
+      ),
+    (error: Error) => {
+      assert.match(error.message, /超时 2s，已终止进程组/);
+      assert.match(error.message, /退出码 3/);
+      assert.match(error.message, /后台子进程/);
+      return true;
+    },
+  );
+
+  assert.equal(await waitUntilGone('tick99997'), '');
+});
+
 test('shell plugin still registers exactly one bash tool', () => {
   const plugin = createShellPlugin();
   assert.deepEqual(
@@ -272,4 +310,38 @@ test('remote_bash: no timeout in the call → the setting, the machine in the er
   assert.equal(nonsense.isError, true);
   assert.match(nonsense.output[0].text, /timeout 需要是正的秒数/);
   assert.equal(seen.length, 2, 'a refused timeout must not reach the machine');
+});
+
+test('remote_bash: timeout with exited metadata includes shell exit code and runtime', async () => {
+  saveEnvironments({
+    'mock-box': {
+      id: 'mock-box',
+      name: 'Mock 机器',
+      description: '',
+      host: '127.0.0.1',
+      port: 22,
+      user: 'test',
+      cwd: '/home/test/app',
+    },
+  });
+
+  const mockRemoteEnv = {
+    exec: async (_command: string, options: { timeout?: number }) => ({
+      ok: false as const,
+      error: { code: 'timeout', message: `timeout:${options.timeout}`, exited: { exitCode: 7, afterMs: 240 } },
+    }),
+  };
+  const tools = createRemoteTools({
+    environmentsPool: { getRemoteExecutionEnv: () => mockRemoteEnv },
+    botIdOf: () => undefined,
+  } as never);
+  const { api } = fakeApi(undefined);
+  const results = tools.remoteBash as unknown as {
+    execute: (a: unknown, b: unknown, c: unknown) => Promise<{ isError?: true; output: Array<{ text: string }> }>;
+  };
+
+  const res = await results.execute({ machine: 'mock-box', command: 'bg & exit 7', timeout: 2 }, api, ctx);
+  assert.equal(res.isError, true);
+  assert.match(res.output[0].text, /^\[ssh:mock-box\] 超时 2s，已终止进程组/);
+  assert.match(res.output[0].text, /0\.2s 时以退出码 7 退出/);
 });
