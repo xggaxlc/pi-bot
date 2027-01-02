@@ -31,6 +31,9 @@ const { useSheetSwipeDismiss } = await importWeb<
 const { DialogShell } = await importWeb<typeof import('../web/src/ui/DialogShell.js')>('ui/DialogShell');
 const { Sheet } = await importWeb<typeof import('../web/src/ui/Sheet.js')>('ui/Sheet');
 const { SmoothCollapse } = await importWeb<typeof import('../web/src/ui/SmoothCollapse.js')>('ui/SmoothCollapse');
+const { QueuedMessagesPanel } = await importWeb<
+  typeof import('../web/src/features/chat/area/QueuedMessagesPanel.js')
+>('features/chat/area/QueuedMessagesPanel');
 const { ModalSkeleton } = await importWeb<typeof import('../web/src/ui/ModalSkeleton.js')>('ui/ModalSkeleton');
 const { RightTaskPanel } = await importWeb<
   typeof import('../web/src/features/board/RightTaskPanel.js')
@@ -1147,6 +1150,82 @@ test('SmoothCollapse：SSR 渲染与关闭延迟卸载对齐 COLLAPSE_EXIT_MS', 
       timers.flushAll();
     });
     assert.equal(tree!.root.findAllByType('span').length, 0);
+  } finally {
+    act(() => {
+      tree?.unmount();
+    });
+    timers.restore();
+  }
+});
+
+test('QueuedMessagesPanel：收起退出窗口内保留高度上限与滚动，退出结束后才撤掉（#1296）', () => {
+  const timers = installExitTimers();
+  let tree: ReturnType<typeof create> | undefined;
+  const queue = Array.from({ length: 6 }, (_, index) => ({
+    id: `sub-${index + 1}`,
+    text: `排队消息 ${index + 1}`,
+    mode: 'followUp',
+  }));
+  const renderPanel = (expanded: boolean) =>
+    h(QueuedMessagesPanel, { queue, expanded, onExpandedChange: () => {}, allBots: [] });
+  const findList = () => {
+    const matches = tree!.root.findAll(
+      (node: any) => node.type === 'div' && node.props['data-queue-list'] !== undefined,
+    );
+    assert.equal(matches.length, 1, '排队列表容器应唯一');
+    return matches[0];
+  };
+  const findCollapse = () =>
+    tree!.root.findAll(
+      (node: any) =>
+        node.type === 'div' &&
+        typeof node.props.className === 'string' &&
+        node.props.className.split(/\s+/).includes('pibot-collapse'),
+    );
+
+  // 最小几何模型：排队行最小高度 ≥ py-1.5(12) + border(2) + text-xs/leading-relaxed(≈20) ≈ 34px；
+  // 6 行 + 5×space-y-1.5(6px) ≈ 234px，超过 max-h-36 展开上限 144px——没有上限时首帧必然撑高聊天区。
+  const EXPANDED_CAP_PX = 144;
+  const naturalHeightPx = 6 * 34 + 5 * 6;
+  const heightCapFromClass = (className: string): number | undefined =>
+    className.split(/\s+/).includes('max-h-36') ? EXPANDED_CAP_PX : undefined;
+
+  try {
+    act(() => {
+      tree = create(renderPanel(true));
+    });
+    const expandedList = findList();
+    assert.match(expandedList.props.className, /max-h-36/);
+    assert.match(expandedList.props.className, /sm:max-h-48/);
+    assert.match(expandedList.props.className, /overflow-y-auto/);
+    assert.equal(findCollapse().length, 1);
+
+    act(() => {
+      tree!.update(renderPanel(false));
+    });
+
+    // 收起首帧：SmoothCollapse 仍保留折叠区做 1fr → 0fr 退场，外层必须继续带高度上限。
+    const exitingList = findList();
+    assert.match(exitingList.props.className, /max-h-36/, '收起退出窗口内不得撤掉高度上限');
+    assert.match(exitingList.props.className, /sm:max-h-48/);
+    assert.match(exitingList.props.className, /overflow-y-auto/);
+    assert.equal(findCollapse().length, 1, '退出窗口内 SmoothCollapse 仍应挂载');
+    assert.ok(timers.pending().some((item) => item.delay === COLLAPSE_EXIT_MS));
+
+    const exitingCap = heightCapFromClass(exitingList.props.className);
+    assert.ok(naturalHeightPx > EXPANDED_CAP_PX, '自然高度应超过展开上限，才存在首帧撑高风险');
+    const firstFrameHeight = exitingCap === undefined ? naturalHeightPx : Math.min(naturalHeightPx, exitingCap);
+    assert.ok(
+      firstFrameHeight <= EXPANDED_CAP_PX,
+      `收起首帧高度 ${firstFrameHeight}px 超过展开上限 ${EXPANDED_CAP_PX}px`,
+    );
+
+    act(() => {
+      timers.flushAll();
+    });
+    const settledList = findList();
+    assert.doesNotMatch(settledList.props.className, /max-h-36|sm:max-h-48|overflow-y-auto/);
+    assert.equal(findCollapse().length, 0, '退出结束后折叠区应卸载');
   } finally {
     act(() => {
       tree?.unmount();
