@@ -117,7 +117,11 @@ export class MemoryStore {
   private writeDirty: Map<string, { scope: MemoryScope; owner: string }> | null = null;
   private activeBatchId: string | null = null;
 
-  /** Tag every `memory_events` row written inside `fn` with the same `batchId` (used by auto-consolidation). */
+  /**
+   * Tag every `memory_events` row written inside `fn` with the same `batchId` (used by auto-consolidation).
+   * `fn` **must be synchronous**: `activeBatchId` only covers `fn`'s synchronous execution, so writes after an
+   * `await` (or from an async callback) lose the batch tag (or borrow an unrelated batch).
+   */
   withBatch<T>(batchId: string, fn: () => T): T {
     const prev = this.activeBatchId;
     this.activeBatchId = batchId;

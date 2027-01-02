@@ -5,6 +5,9 @@ import { appendJournalLine, MAX_JOURNAL_LINE_CHARS } from './journal.js';
 /** Cooldown between automatic consolidations for the same bot (and daily cap: at most once per 24h). */
 export const CONSOLIDATE_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 
+/** Backoff after a failed consolidation (model output rejected / model call failed / apply rolled back) before retrying. */
+export const CONSOLIDATE_FAILURE_BACKOFF_MS = 60 * 60 * 1000;
+
 /** Stale TTL for an in-flight/queued reservation so a hard crash cannot wedge scheduling forever. */
 export const CONSOLIDATE_PENDING_TTL_MS = 15 * 60 * 1000;
 
@@ -40,6 +43,10 @@ export function consolidateBriefingKey(botId: string): string {
   return `consolidate:briefing:${botId}`;
 }
 
+export function consolidateFailureAtKey(botId: string): string {
+  return `consolidate:last_failure_at:${botId}`;
+}
+
 /** `autoReview` = `'flush'` or `'both'` enables background memory consolidation. */
 export const isConsolidateEnabled = isConsolidateAutoReviewEnabled;
 
@@ -60,15 +67,37 @@ export function bumpConsolidationActivity(memoryDb: MemoryDb, botId: string, del
   return next;
 }
 
-export function resetConsolidationActivity(memoryDb: MemoryDb, botId: string): void {
-  if (!botId) return;
-  memoryDb.setState(consolidateActivityKey(botId), '0');
+/**
+ * Subtract the activity that existed when a run started, keeping anything added while it was in flight
+ * (floored at 0). Used instead of zeroing so concurrent journal lines are not swallowed by a finishing run.
+ */
+export function reduceConsolidationActivity(memoryDb: MemoryDb, botId: string, delta: number): number {
+  if (!botId) return 0;
+  const current = readConsolidationActivity(memoryDb, botId);
+  const step = Number.isFinite(delta) && delta > 0 ? Math.floor(delta) : 0;
+  if (step === 0) return current;
+  const next = Math.max(0, current - step);
+  memoryDb.setState(consolidateActivityKey(botId), String(next));
+  return next;
 }
 
 export function readLastConsolidateAt(memoryDb: MemoryDb, botId: string): number {
   const raw = memoryDb.state(consolidateLastAtKey(botId));
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+export function readLastConsolidateFailureAt(memoryDb: MemoryDb, botId: string): number {
+  const parsed = Number(memoryDb.state(consolidateFailureAtKey(botId)));
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+}
+
+export function setLastConsolidateFailureAt(memoryDb: MemoryDb, botId: string, at: number): void {
+  memoryDb.setState(consolidateFailureAtKey(botId), String(Math.floor(at)));
+}
+
+export function clearLastConsolidateFailureAt(memoryDb: MemoryDb, botId: string): void {
+  memoryDb.setState(consolidateFailureAtKey(botId), '0');
 }
 
 export function setLastConsolidateAt(memoryDb: MemoryDb, botId: string, at: number): void {
@@ -107,6 +136,33 @@ export function readLastConsolidateBriefing(memoryDb: MemoryDb, botId: string): 
   } catch {
     return undefined;
   }
+}
+
+/** Render the full structured briefing (including pending conflicts and skill suggestions) for the `memory` tool. */
+export function formatConsolidateBriefing(briefing: ConsolidateBriefing): string {
+  const when = Number.isFinite(briefing.at) ? new Date(briefing.at).toISOString() : '未知时间';
+  const lines: string[] = [`最近一次记忆整合简报（${briefing.batchId}，${when}）`];
+  const summary = briefing.summary.trim();
+  if (summary) lines.push(`摘要：${summary}`);
+  const section = (label: string, items: readonly string[], always = false): void => {
+    if (items.length === 0) {
+      if (always) lines.push(`${label}：无`);
+      return;
+    }
+    lines.push(`${label}（${items.length}）：`);
+    for (const item of items) lines.push(`- ${item}`);
+  };
+  section('新增', briefing.added);
+  section('合并', briefing.merged);
+  section('晋升', briefing.promoted);
+  section('归档', briefing.archived);
+  section('删除', briefing.removed);
+  section('待确认冲突', briefing.pendingConflicts, true);
+  section('技能建议', briefing.skillSuggestions, true);
+  if (briefing.eventIds.length > 0) {
+    lines.push(`写入事件：${briefing.eventIds.length} 条（同一批次 ${briefing.batchId}）`);
+  }
+  return lines.join('\n');
 }
 
 export function formatBriefingJournalLine(briefing: ConsolidateBriefing): string {

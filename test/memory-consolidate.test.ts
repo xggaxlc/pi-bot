@@ -14,6 +14,12 @@
  * 9. Fail-closed on malformed JSON / bad schema / invalid index / duplicate target index
  * 10. Full batch rollback (`rollbackConsolidationBatch`) including multi-target L1+topic undo, post-batch write guard, external-edit guard, double-rollback guard, and cross-bot guard
  * 11. Distill activity hook (`distill.ts` / `distill-dm.ts` bump activity on `applied` and invoke `onConsolidationActivity`)
+ * 12. Failure backoff (`consolidate:last_failure_at` blocks scheduling for 1h; success clears it) and activity
+ *     decrement (activity added during the model call survives the run)
+ * 13. Briefing outlet: `memory` tool `action: 'briefing'` (native tool + ACP bridge) shows structured `pendingConflicts`
+ *     / `skillSuggestions` details, and a friendly message when never consolidated
+ * 14. Rollback guards: external disk edit and broken internal event chain refuse the whole batch
+ * 15. `archive_to_topic` skips no-op topic writes; briefing stats never claim ops skipped by pin or left unchanged
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -33,6 +39,7 @@ const { PATHS, botMemoryDir } = await import('../src/config.js');
 const { appendJournalLine, journalFile } = await import('../src/memory/journal.js');
 const {
   CONSOLIDATE_COOLDOWN_MS,
+  CONSOLIDATE_FAILURE_BACKOFF_MS,
   CONSOLIDATE_MAX_OUTPUT_TOKENS,
   MEMORY_CONSOLIDATE_TASK_NAME,
   bumpConsolidationActivity,
@@ -44,8 +51,11 @@ const {
   readConsolidationActivity,
   readLastConsolidateAt,
   readLastConsolidateBriefing,
+  readLastConsolidateFailureAt,
   rollbackConsolidationBatch,
 } = await import('../src/memory/consolidate.js');
+const { saveConsolidateBriefing } = await import('../src/memory/consolidate-state.js');
+const { runMemoryTool } = await import('../src/runtime/acp-platform-bridge/tool-dispatch/memory.js');
 const { applyDmDistillDecision } = await import('../src/memory/distill.js');
 
 after(async () => {
@@ -58,7 +68,7 @@ interface CapturedCall {
   options: { maxTokens?: number; reasoning?: string } | undefined;
 }
 
-function makeStubModels(replyQueue: string[], captured: CapturedCall[]) {
+function makeStubModels(replyQueue: string[], captured: CapturedCall[], onComplete?: () => void) {
   const stubModel: Model<Api> = {
     id: 'stub-1',
     name: 'Stub 1',
@@ -80,6 +90,7 @@ function makeStubModels(replyQueue: string[], captured: CapturedCall[]) {
         input: { messages: Message[] },
         options?: { maxTokens?: number; reasoning?: string },
       ): Promise<AssistantMessage> => {
+        onComplete?.();
         captured.push({ messages: input.messages, options });
         const text = replyQueue.shift() ?? '{"ops":[],"briefing":{"summary":"无变化"}}';
         return {
@@ -124,6 +135,27 @@ function messageText(msg: Message): string {
   return msg.content
     .map((part) => (part && typeof part === 'object' && 'text' in part ? String((part as { text?: unknown }).text ?? '') : ''))
     .join('\n');
+}
+
+type ToolResult = { output: { text: string }[]; isError?: boolean };
+interface MemoryTool {
+  name: string;
+  execute: (args: unknown, api: unknown, context: unknown) => Promise<ToolResult>;
+}
+
+function memoryToolFromPlatform(): MemoryTool {
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: MemoryTool[] }> }).extensions;
+  const found = (extensions.get('memory')?.tools ?? []).find((tool) => tool.name === 'memory');
+  assert.ok(found, 'memory 工具在 memory 扩展里');
+  return found;
+}
+
+async function callBriefingTool(bot: { id: string }): Promise<string> {
+  const dm = await platform.ensureDmThread(bot.id);
+  const api = { conversationId: dm.id, snapshot: async () => ({ botId: bot.id }) };
+  const res = await memoryToolFromPlatform().execute({ action: 'briefing' }, api, BACKGROUND_CONTEXT);
+  assert.ok(!res.isError, res.output[0]?.text);
+  return res.output[0]!.text;
 }
 
 function createDeps(
@@ -234,7 +266,7 @@ test('double-gate scheduling: autoReview mode, >=24h cooldown, activity >= revie
 });
 
 // ---------------------------------------------------------------- 2. normal consolidation + batchId + briefing
-test('normal consolidation writes bot memory with source=flush, shared batchId, briefing & journal, resets activity', async () => {
+test('normal consolidation writes bot memory with source=flush, shared batchId, briefing & journal, decrements activity', async () => {
   const bot = makeBot('NormalBot', { autoReview: 'both', reviewEvery: 2 });
   await platform.ensureDmThread(bot.id);
   const nowRef = { value: Date.parse('2027-01-02T14:00:00Z') };
@@ -315,8 +347,16 @@ test('normal consolidation writes bot memory with source=flush, shared batchId, 
   }
   assert.equal(readLastConsolidateAt(platform.memoryDb, bot.id), nowRef.value);
   assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 0);
+  assert.equal(readLastConsolidateFailureAt(platform.memoryDb, bot.id), 0, 'a successful run clears any failure backoff');
   const journalContent = fs.readFileSync(journalFile(bot.id, nowRef.value), 'utf-8');
   assert.match(journalContent, /记忆整合简报/);
+
+  // Briefing outlet: `memory` tool action='briefing' shows structured details incl. skillSuggestions.
+  const briefingText = await callBriefingTool(bot);
+  assert.match(briefingText, /最近一次记忆整合简报/);
+  assert.ok(briefingText.includes(briefing.batchId));
+  assert.match(briefingText, /技能建议（1）：[\s\S]*- 可将 npm ci 补丁校验沉淀为检查 skill/);
+  assert.match(briefingText, /待确认冲突：无/);
 
   // Cooldown guard: immediate second run skips with 'cooldown'.
   const secondOutcome = await consolidateBotMemory(bot.id, deps, BACKGROUND_CONTEXT);
@@ -346,6 +386,8 @@ test('pinned entries are never deleted/replaced/archived; conflicts go to briefi
     ],
     briefing: {
       summary: '尝试清理旧条目',
+      merged: ['普通条目已整理'],
+      removed: ['删除受保护红线'],
       pendingConflicts: ['模型备注冲突'],
     },
   });
@@ -361,6 +403,15 @@ test('pinned entries are never deleted/replaced/archived; conflicts go to briefi
   assert.ok(briefing);
   assert.equal(briefing.pendingConflicts.length, 2);
   assert.match(briefing.pendingConflicts[1]!, /pin/);
+  // The pin-skipped remove never executed: its claim is dropped from the briefing stats.
+  assert.deepEqual(briefing.removed, [], 'pin-skipped remove must not be reported as removed');
+  assert.deepEqual(briefing.merged, ['普通条目已整理'], 'executed replace stays in the briefing');
+
+  // The briefing outlet shows the pendingConflicts details (not just counts).
+  const briefingText = await callBriefingTool(bot);
+  assert.match(briefingText, /待确认冲突（2）：/);
+  assert.match(briefingText, /模型备注冲突/);
+  assert.match(briefingText, /已跳过受保护\(pin\)条目/);
 
   // Explicit scope: 'user' fails closed without touching USER.md.
   const badPlan = parseConsolidatePlan(
@@ -607,4 +658,224 @@ test('input prompt enforces budget ceiling and renders topRecallSignals without 
     conversationId: 'conv-test',
   });
   assert.deepEqual(dmOutcome, { status: 'applied', action: 'journal' });
+});
+
+// ---------------------------------------------------------------- 7. briefing outlet
+
+test('memory tool action=briefing: friendly message before any run; native and ACP bridge expose structured details', async () => {
+  const bot = makeBot('BriefingBot', { autoReview: 'both' });
+  const emptyText = await callBriefingTool(bot);
+  assert.match(emptyText, /还没有运行过后台记忆整合/);
+
+  saveConsolidateBriefing(platform.memoryDb, {
+    batchId: 'consolidate-brief123',
+    botId: bot.id,
+    at: Date.parse('2027-01-02T19:00:00Z'),
+    summary: '整理摘要',
+    added: ['新增条目 A'],
+    merged: ['合并条目 B'],
+    promoted: [],
+    archived: [],
+    removed: [],
+    pendingConflicts: ['冲突明细 X'],
+    skillSuggestions: ['技能建议 Y'],
+    eventIds: [11, 12],
+  });
+
+  const nativeText = await callBriefingTool(bot);
+  assert.match(nativeText, /最近一次记忆整合简报（consolidate-brief123/);
+  assert.match(nativeText, /新增（1）：[\s\S]*- 新增条目 A/);
+  assert.match(nativeText, /合并（1）：[\s\S]*- 合并条目 B/);
+  assert.match(nativeText, /待确认冲突（1）：[\s\S]*- 冲突明细 X/);
+  assert.match(nativeText, /技能建议（1）：[\s\S]*- 技能建议 Y/);
+  assert.match(nativeText, /写入事件：2 条/);
+
+  const services = {
+    memory: platform.memory,
+    lastUserMessage: async () => '',
+    lastConsolidateBriefing: (botId: string) => readLastConsolidateBriefing(platform.memoryDb, botId),
+  } as unknown as import('../src/runtime/services.js').PluginServices;
+  const dm = await platform.ensureDmThread(bot.id);
+  const bridged = await runMemoryTool(services, platform.store.getBot(bot.id)!, dm.id, { action: 'briefing' });
+  assert.ok(!bridged.isError, bridged.text);
+  assert.equal(bridged.text, nativeText, 'ACP bridge returns the same briefing text as the native tool');
+});
+
+// ---------------------------------------------------------------- 8. failure backoff & activity decrement
+
+test('failure backoff: failed runs set consolidate:last_failure_at and block scheduling for 1h; success clears it', async () => {
+  const bot = makeBot('BackoffBot', { autoReview: 'both', reviewEvery: 2 });
+  await platform.ensureDmThread(bot.id);
+  const nowRef = { value: Date.parse('2027-01-02T20:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '退避测试条目' }, bot, { botId: bot.id, source: 'tool' });
+
+  let createdTasks = 0;
+  const fakeHarness = {
+    commit: async (fn: (tx: { createTask: (...args: unknown[]) => Promise<void> }) => Promise<void>) => {
+      await fn({
+        createTask: async () => {
+          createdTasks += 1;
+        },
+      });
+    },
+  };
+  const stubModels = makeStubModels(['not valid json', '{"ops":[],"briefing":{"summary":"ok"}}'], []);
+  const deps = createDeps(stubModels, nowRef);
+  const scheduleDeps = {
+    db: platform.db,
+    store: platform.store,
+    memoryDb: platform.memoryDb,
+    harness: () => fakeHarness as unknown as typeof platform.harnessInstance,
+    memoryConsolidateTask: () => deps.memoryConsolidateTask(),
+    now: () => nowRef.value,
+  };
+  bumpConsolidationActivity(platform.memoryDb, bot.id, 2);
+
+  const failed = await consolidateBotMemory(bot.id, deps, BACKGROUND_CONTEXT);
+  assert.deepEqual(failed, { status: 'skipped', reason: 'not_json' });
+  assert.equal(readLastConsolidateFailureAt(platform.memoryDb, bot.id), nowRef.value);
+  assert.equal(readLastConsolidateAt(platform.memoryDb, bot.id), 0);
+
+  // 1h backoff blocks scheduling even though activity >= reviewEvery and there is no cooldown.
+  assert.equal(await maybeScheduleMemoryConsolidate(scheduleDeps, bot.id), false);
+  assert.equal(createdTasks, 0);
+  nowRef.value += CONSOLIDATE_FAILURE_BACKOFF_MS - 1_000;
+  assert.equal(await maybeScheduleMemoryConsolidate(scheduleDeps, bot.id), false);
+  assert.equal(createdTasks, 0);
+
+  // Once the backoff expires the scheduler may enqueue again; a success clears the failure marker.
+  nowRef.value += 2_000;
+  assert.equal(await maybeScheduleMemoryConsolidate(scheduleDeps, bot.id), true);
+  assert.equal(createdTasks, 1);
+  clearConsolidatePending(platform.memoryDb, bot.id);
+
+  const ok = await consolidateBotMemory(bot.id, deps, BACKGROUND_CONTEXT);
+  assert.deepEqual(ok, { status: 'none' });
+  assert.equal(readLastConsolidateFailureAt(platform.memoryDb, bot.id), 0);
+  assert.equal(readLastConsolidateAt(platform.memoryDb, bot.id), nowRef.value);
+});
+
+test('activity added while the model call is in flight survives the run (decrement by start value, not zero)', async () => {
+  const bot = makeBot('ActivityBot', { autoReview: 'both', reviewEvery: 2 });
+  const nowRef = { value: Date.parse('2027-01-02T21:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '并发活动测试条目' }, bot, { botId: bot.id, source: 'tool' });
+  bumpConsolidationActivity(platform.memoryDb, bot.id, 2);
+  const models = makeStubModels(['{"ops":[],"briefing":{"summary":"ok"}}'], [], () => {
+    bumpConsolidationActivity(platform.memoryDb, bot.id, 1);
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(models, nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'none' });
+  assert.equal(readLastConsolidateAt(platform.memoryDb, bot.id), nowRef.value);
+  assert.equal(readConsolidationActivity(platform.memoryDb, bot.id), 1, 'in-flight activity must be preserved');
+});
+
+// ---------------------------------------------------------------- 9. briefing stats reconcile & no-op topic write
+
+test('briefing stats reconcile with executed ops: unchanged replace is a no-op (no event, claim dropped, noted)', async () => {
+  const bot = makeBot('NoopReplaceBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T22:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '保持不变的条目' }, bot, { botId: bot.id, source: 'tool' });
+  const reply = JSON.stringify({
+    ops: [{ action: 'replace', index: 1, content: '保持不变的条目' }],
+    briefing: { summary: '看似合并', merged: ['合并了保持不变条目'], added: ['虚报新增'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'none' });
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  assert.deepEqual(briefing.eventIds, [], 'unchanged replace must not write an event');
+  assert.deepEqual(briefing.merged, [], 'claim for the skipped replace is dropped');
+  assert.deepEqual(briefing.added, [], 'claims with no matching executed op are dropped');
+  assert.match(briefing.pendingConflicts.join('\n'), /内容未变化的 replace 操作（条目 \[1\]）/);
+  assert.match(platform.memory.read('bot', bot).text, /保持不变的条目/);
+});
+
+test('archive_to_topic skips the topic write when the body is already present (no before===after event)', async () => {
+  const bot = makeBot('DupTopicBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-02T23:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '待归档条目甲' }, bot, { botId: bot.id, source: 'tool' });
+  const topicBefore = '# 已有主题\n\n- 已经在主题里的内容\n';
+  platform.memory.writeTopic('bot', 'dup-topic.md', topicBefore, bot, { botId: bot.id, source: 'ui' });
+  const reply = JSON.stringify({
+    ops: [
+      {
+        action: 'archive_to_topic',
+        topic: 'dup-topic',
+        title: '已有主题',
+        indices: [1],
+        content: '- 已经在主题里的内容',
+      },
+    ],
+    briefing: { summary: '归档到已有主题', archived: ['dup-topic.md'] },
+  });
+  const outcome = await consolidateBotMemory(bot.id, createDeps(makeStubModels([reply], []), nowRef), BACKGROUND_CONTEXT);
+  assert.deepEqual(outcome, { status: 'applied', action: 'consolidate' });
+  assert.equal(platform.memory.readTopic('bot', 'dup-topic.md', bot), topicBefore, 'topic content stays untouched');
+  const briefing = readLastConsolidateBriefing(platform.memoryDb, bot.id)!;
+  const events = platform.memoryDb.eventsByBatch(briefing.batchId);
+  assert.equal(events.some((ev) => ev.op.startsWith('topic:')), false, 'no topic event for an unchanged topic');
+  assert.equal(events.every((ev) => ev.before !== ev.after), true);
+  assert.doesNotMatch(platform.memory.read('bot', bot).text, /待归档条目甲/);
+});
+
+// ---------------------------------------------------------------- 10. rollback guards (external edit / broken chain)
+
+test('rollback guards: external disk edit and broken internal event chain refuse the whole batch', async () => {
+  // --- external edit after the batch
+  const editBot = makeBot('ExternalEditBot', { autoReview: 'both' });
+  const nowRef = { value: Date.parse('2027-01-03T01:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '外部修改守卫条目' }, editBot, { botId: editBot.id, source: 'tool' });
+  const editReply = JSON.stringify({
+    ops: [{ action: 'replace', index: 1, content: '外部修改守卫条目已改' }],
+    briefing: { summary: '改一下' },
+  });
+  assert.deepEqual(
+    await consolidateBotMemory(editBot.id, createDeps(makeStubModels([editReply], []), nowRef), BACKGROUND_CONTEXT),
+    { status: 'applied', action: 'consolidate' },
+  );
+  const editBrief = readLastConsolidateBriefing(platform.memoryDb, editBot.id)!;
+  fs.appendFileSync(platform.memory.fileFor('bot', editBot), '\n\n外部手工改写');
+  const refusedExternal = rollbackConsolidationBatch(
+    platform.memory,
+    platform.memoryDb,
+    editBrief.batchId,
+    { botId: editBot.id, source: 'ui' },
+    { expect: { scope: 'bot', owner: editBot.id }, bot: editBot },
+  );
+  assert.equal(refusedExternal.ok, false);
+  assert.match(refusedExternal.message, /已被外部修改/);
+  assert.deepEqual(refusedExternal.undoneEventIds, []);
+  assert.match(platform.memory.read('bot', editBot).text, /外部手工改写/);
+
+  // --- broken internal chain (two L1 events in one batch; tamper the second event's `before`)
+  const chainBot = makeBot('ChainBreakBot', { autoReview: 'both' });
+  nowRef.value += 60_000;
+  platform.memory.apply('bot', { action: 'add', content: '链断裂条目' }, chainBot, { botId: chainBot.id, source: 'tool' });
+  const chainReply = JSON.stringify({
+    ops: [
+      { action: 'replace', index: 1, content: '链断裂条目已替换' },
+      { action: 'add', content: '链断裂新增条目' },
+    ],
+    briefing: { summary: '两次 L1 写入' },
+  });
+  assert.deepEqual(
+    await consolidateBotMemory(chainBot.id, createDeps(makeStubModels([chainReply], []), nowRef), BACKGROUND_CONTEXT),
+    { status: 'applied', action: 'consolidate' },
+  );
+  const chainBrief = readLastConsolidateBriefing(platform.memoryDb, chainBot.id)!;
+  const chainEvents = platform.memoryDb.eventsByBatch(chainBrief.batchId);
+  assert.equal(chainEvents.length, 2);
+  platform.memoryDb.db.prepare('UPDATE memory_events SET before = ? WHERE id = ?').run('被篡改的-before', chainEvents[1]!.id);
+  const refusedChain = rollbackConsolidationBatch(
+    platform.memory,
+    platform.memoryDb,
+    chainBrief.batchId,
+    { botId: chainBot.id, source: 'ui' },
+    { expect: { scope: 'bot', owner: chainBot.id }, bot: chainBot },
+  );
+  assert.equal(refusedChain.ok, false);
+  assert.match(refusedChain.message, /内部事件链路断裂/);
+  assert.deepEqual(refusedChain.undoneEventIds, []);
+  const chainText = platform.memory.read('bot', chainBot).text;
+  assert.match(chainText, /链断裂条目已替换/);
+  assert.match(chainText, /链断裂新增条目/);
 });

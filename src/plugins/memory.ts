@@ -3,6 +3,7 @@ import { obj, opt, str } from '@earendil-works/pi-schema';
 import { AppMemory, AppThread } from '../domain/docs.js';
 import type { PluginServices } from '../runtime/services.js';
 import { formatFrozenMemoryNote, parseBoundedCount, parseUndoEventId } from '../memory/ledger.js';
+import { formatConsolidateBriefing } from '../memory/consolidate-state.js';
 import { bodyLength, renderUsage, stripEntryMeta } from '../memory/store.js';
 import type { MemoryOp, MemoryScope } from '../memory/store.js';
 import type { MemoryConfig } from '../memory/config.js';
@@ -37,12 +38,20 @@ export function createMemoryPlugin(services: PluginServices) {
       const thread = await api.snapshot(AppThread, api.conversationId, ctx);
       if (!thread?.botId) return { output: [{ type: 'text' as const, text: 'Error: 无法确定当前 Bot' }], isError: true };
       const { bot } = await services.whoIs(conversationKey(api.conversationId));
+      const action = (args.action ?? 'view').toLowerCase();
+      // `briefing` is bot-scoped and independent of `scope`: answer before the scope check.
+      if (action === 'briefing') {
+        const briefing = services.lastConsolidateBriefing?.(bot.id);
+        const text = briefing
+          ? formatConsolidateBriefing(briefing)
+          : '这个 Bot 还没有运行过后台记忆整合（autoReview 设为 flush 或 both，且活动累计达到 reviewEvery 后会自动触发）。';
+        return { output: [{ type: 'text' as const, text }] };
+      }
       const scope = (args.scope ?? 'bot') as MemoryScope;
       if (!SCOPES.has(scope)) {
         return { output: [{ type: 'text' as const, text: scopeError(scope) }], isError: true };
       }
 
-      const action = (args.action ?? 'view').toLowerCase();
       const oldText = args.oldText ?? '';
       let op: MemoryOp;
       if (action === 'view') op = { action: 'view' };
@@ -57,7 +66,7 @@ export function createMemoryPlugin(services: PluginServices) {
           return { output: [{ type: 'text' as const, text: 'Error: undo 需要 eventId（来自 action="history" 输出里的 #号）' }], isError: true };
         }
         op = { action: 'undo', eventId };
-      } else return { output: [{ type: 'text' as const, text: `Error: 未知 action ${action}（view | add | replace | remove | history | undo）` }], isError: true };
+      } else return { output: [{ type: 'text' as const, text: `Error: 未知 action ${action}（view | add | replace | remove | history | undo | briefing）` }], isError: true };
 
       const result = services.memory.apply(scope, op, bot, {
         botId: bot.id,

@@ -108,6 +108,8 @@ export function createTaskDefinitions(deps: {
   memoryDb: MemoryDb;
   models: ModelManager;
   harness: () => Harness;
+  /** Optional shutdown guard: no new consolidation is scheduled while the platform is stopping. */
+  isStopping?: () => boolean;
   onModelUsage?: (report: DistillModelUsageReport) => void;
 }) {
   const distillDeps = {
@@ -122,6 +124,7 @@ export function createTaskDefinitions(deps: {
   const memoryConsolidateTask = createMemoryConsolidateTask({ ...distillDeps });
   // 提炼成功后的整合触发：双门槛判定在 maybeScheduleMemoryConsolidate 里，这里只负责 fire-and-forget。
   const onConsolidationActivity = (botId: string): void => {
+    if (deps.isStopping?.()) return;
     void maybeScheduleMemoryConsolidate(
       {
         db: deps.db,

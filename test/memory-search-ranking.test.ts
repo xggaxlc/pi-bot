@@ -454,6 +454,8 @@ test("forgetConversation drops that conversation's recall_signals chunk rows, es
 
 test('memory_events.batch_id: recordEvent stores it, reads carry it, eventsByBatch returns the batch oldest-first', async () => {
   await withDb((db) => {
+    const indexes = (db.db.prepare('PRAGMA index_list(memory_events)').all() as { name: string }[]).map((row) => row.name);
+    assert.ok(indexes.includes('memory_events_batch'), 'memory_events(batch_id) index exists');
     const base = {
       scope: 'bot' as const,
       owner: 'bot-1',
@@ -517,6 +519,10 @@ test('migration adds memory_events.batch_id to a legacy database, idempotently',
       (column) => column.name,
     );
     assert.ok(columns.includes('batch_id'));
+    const legacyIndexes = (migrated.db.prepare('PRAGMA index_list(memory_events)').all() as { name: string }[]).map(
+      (row) => row.name,
+    );
+    assert.ok(legacyIndexes.includes('memory_events_batch'), 'legacy DB gains the batch_id index on migration');
     assert.equal(migrated.events('bot', 'legacy', 5)[0]!.batchId, null, 'legacy rows read back with batchId null');
     migrated.recordEvent({
       scope: 'bot',
@@ -541,10 +547,40 @@ test('migration adds memory_events.batch_id to a legacy database, idempotently',
       reopened.eventsByBatch('legacy-batch').map((event) => event.after),
       ['new'],
     );
+    const reopenedIndexes = (reopened.db.prepare('PRAGMA index_list(memory_events)').all() as { name: string }[]).map(
+      (row) => row.name,
+    );
+    assert.ok(reopenedIndexes.includes('memory_events_batch'));
     reopened.close();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('deleteMemoryDoc clears doc recall_signals for that path only', async () => {
+  await withDb((db) => {
+    db.recordRecallSignals([
+      { scope: 'bot', owner: 'bot-1', kind: 'doc', key: TOPIC_PATH, queryHash: 'aaaaaaaaaaaaaaaa', at: 1 },
+      { scope: 'bot', owner: 'bot-1', kind: 'doc', key: L1_PATH, queryHash: 'aaaaaaaaaaaaaaaa', at: 1 },
+      { scope: 'user', owner: 'global', kind: 'doc', key: USER_PATH, queryHash: 'aaaaaaaaaaaaaaaa', at: 1 },
+      { scope: 'bot', owner: 'bot-1', kind: 'chunk', key: 'conv-1#1', queryHash: 'aaaaaaaaaaaaaaaa', at: 1 },
+    ]);
+    db.upsertMemoryDoc({ scope: 'bot', owner: 'bot-1', path: TOPIC_PATH, text: 'topic text' });
+    db.deleteMemoryDoc({ scope: 'bot', owner: 'bot-1', path: TOPIC_PATH });
+    const rows = db.db.prepare('SELECT scope, owner, kind, key FROM recall_signals').all() as {
+      scope: string;
+      owner: string;
+      kind: string;
+      key: string;
+    }[];
+    assert.equal(rows.some((row) => row.key === TOPIC_PATH), false, 'deleted doc signal is gone');
+    assert.equal(rows.length, 3, 'other doc/chunk signals are untouched');
+    // Even when the doc row is already missing, deleting it clears any orphaned doc signal rows.
+    db.deleteMemoryDoc({ scope: 'bot', owner: 'bot-1', path: L1_PATH });
+    const remaining = (db.db.prepare("SELECT COUNT(*) AS n FROM recall_signals WHERE kind = 'doc' AND key = ?").get(L1_PATH) as { n: number }).n;
+    assert.equal(remaining, 0, 'orphan doc signal removed even without a memory_docs row');
+    assert.equal(rows.filter((row) => row.kind === 'chunk').length, 1);
+  });
 });
 
 test.after(() => {

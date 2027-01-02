@@ -404,6 +404,7 @@ export class Platform {
       store: this.store,
       db: this.db,
       memory: this.memory,
+      memoryDb: this.memoryDb,
       events: this.events,
       environmentsPool: this.environmentsPool,
       models: this.models,

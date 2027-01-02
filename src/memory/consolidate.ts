@@ -19,24 +19,30 @@ import {
 import type { DistillDeps, DistillOutcome } from './distill-trace.js';
 import {
   CONSOLIDATE_COOLDOWN_MS,
+  CONSOLIDATE_FAILURE_BACKOFF_MS,
   CONSOLIDATE_PENDING_TTL_MS,
   bumpConsolidationActivity,
   canConsolidateForBot,
   clearConsolidatePending,
+  clearLastConsolidateFailureAt,
   consolidateActivityKey,
   consolidateBriefingKey,
+  consolidateFailureAtKey,
   consolidateLastAtKey,
   consolidatePendingKey,
   formatBriefingJournalLine,
+  formatConsolidateBriefing,
   isConsolidateEnabled,
   isConsolidatePending,
   persistConsolidateBriefing,
   readConsolidationActivity,
   readLastConsolidateAt,
   readLastConsolidateBriefing,
-  resetConsolidationActivity,
+  readLastConsolidateFailureAt,
+  reduceConsolidationActivity,
   setConsolidatePendingAt,
   setLastConsolidateAt,
+  setLastConsolidateFailureAt,
 } from './consolidate-state.js';
 import type { ConsolidateBriefing } from './consolidate-state.js';
 import {
@@ -51,6 +57,7 @@ import type { ApplyConsolidateResult, RollbackBatchResult } from './consolidate-
 
 export {
   CONSOLIDATE_COOLDOWN_MS,
+  CONSOLIDATE_FAILURE_BACKOFF_MS,
   CONSOLIDATE_MAX_OUTPUT_TOKENS,
   CONSOLIDATE_PENDING_TTL_MS,
   bumpConsolidationActivity,
@@ -58,9 +65,11 @@ export {
   clearConsolidatePending,
   consolidateActivityKey,
   consolidateBriefingKey,
+  consolidateFailureAtKey,
   consolidateLastAtKey,
   consolidatePendingKey,
   formatBriefingJournalLine,
+  formatConsolidateBriefing,
   gatherConsolidateInputs,
   isConsolidateEnabled,
   parseConsolidatePlan,
@@ -68,6 +77,8 @@ export {
   readConsolidationActivity,
   readLastConsolidateAt,
   readLastConsolidateBriefing,
+  readLastConsolidateFailureAt,
+  reduceConsolidationActivity,
   rollbackConsolidationBatch,
 };
 export type {
@@ -130,6 +141,8 @@ export async function maybeScheduleMemoryConsolidate(
   const now = (deps.now ?? Date.now)();
   const lastAt = readLastConsolidateAt(deps.memoryDb, botId);
   if (lastAt > 0 && now - lastAt < CONSOLIDATE_COOLDOWN_MS) return false;
+  const lastFailureAt = readLastConsolidateFailureAt(deps.memoryDb, botId);
+  if (lastFailureAt > 0 && now - lastFailureAt < CONSOLIDATE_FAILURE_BACKOFF_MS) return false;
   if (isConsolidatePending(deps.memoryDb, botId, now)) return false;
 
   const activity = readConsolidationActivity(deps.memoryDb, botId);
@@ -198,6 +211,7 @@ async function runConsolidateBotMemory(
     }
 
     const now = (deps.now ?? Date.now)();
+    const startActivity = readConsolidationActivity(deps.memoryDb, botId);
     const lastAt = readLastConsolidateAt(deps.memoryDb, botId);
     if (lastAt > 0 && now - lastAt < CONSOLIDATE_COOLDOWN_MS) {
       return { status: 'skipped', reason: 'cooldown' };
@@ -211,13 +225,15 @@ async function runConsolidateBotMemory(
       inputs.recallSignals.length === 0
     ) {
       setLastConsolidateAt(deps.memoryDb, botId, now);
-      resetConsolidationActivity(deps.memoryDb, botId);
+      clearLastConsolidateFailureAt(deps.memoryDb, botId);
+      reduceConsolidationActivity(deps.memoryDb, botId, startActivity);
       return { status: 'none', reason: 'no_inputs' };
     }
 
     const model = resolveReviewChatModel(deps.models, bot, config.reviewModel);
     if (!model) {
       log.warn(`skipping memory consolidation for bot ${botId}: no resolvable review model`);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
       return { status: 'skipped', reason: 'no_model' };
     }
 
@@ -234,12 +250,15 @@ async function runConsolidateBotMemory(
         deps.onModelUsage?.({ botId: bot.id, provider: usedModel.provider, modelId: usedModel.id, usage }),
     });
     if ('outcome' in modelCall) {
+      // 被主动中止（停机/取消）不算失败：重启后不该被无谓地退避 1h。
+      if (modelCall.outcome.reason !== 'aborted') setLastConsolidateFailureAt(deps.memoryDb, botId, now);
       return modelCall.outcome;
     }
 
     const plan = parseConsolidatePlan(modelCall.rawText, inputs.rawEntries.length);
     if ('errorReason' in plan) {
       log.warn(`memory consolidation plan rejected (fail-closed) for ${botId}: ${plan.errorReason}`);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
       return { status: 'skipped', reason: plan.errorReason };
     }
 
@@ -254,12 +273,14 @@ async function runConsolidateBotMemory(
     });
     if (!applied.ok || !applied.briefing) {
       log.warn(`memory consolidation apply failed (rolled back) for ${botId}: ${applied.reason}`);
+      setLastConsolidateFailureAt(deps.memoryDb, botId, now);
       return { status: 'skipped', reason: applied.reason ?? 'apply_failed' };
     }
 
     persistConsolidateBriefing(deps.memoryDb, applied.briefing);
     setLastConsolidateAt(deps.memoryDb, botId, now);
-    resetConsolidationActivity(deps.memoryDb, botId);
+    clearLastConsolidateFailureAt(deps.memoryDb, botId);
+    reduceConsolidationActivity(deps.memoryDb, botId, startActivity);
 
     if (applied.briefing.eventIds.length > 0) {
       log.info(
@@ -270,6 +291,13 @@ async function runConsolidateBotMemory(
     return applied.skippedPinnedCount > 0
       ? { status: 'none', reason: 'all_ops_pinned' }
       : { status: 'none' };
+  } catch (error) {
+    try {
+      setLastConsolidateFailureAt(deps.memoryDb, botId, (deps.now ?? Date.now)());
+    } catch {
+      // Never let bookkeeping mask the original failure.
+    }
+    throw error;
   } finally {
     clearConsolidatePending(deps.memoryDb, botId);
   }
