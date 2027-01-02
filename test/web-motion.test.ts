@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 
+import { findChromium, launchChromium, tempDir } from './helpers/cdp.js';
 import {
   h,
   importWeb,
@@ -18,13 +21,13 @@ import {
 installSsrDialogPortal();
 
 const requireFromWeb = createRequire(path.join(webRoot, 'package.json'));
+const CHROME_BINARY = findChromium();
 const { act, create } = requireFromWeb('react-test-renderer');
 const { renderToStaticMarkup } = requireFromWeb('react-dom/server');
 (globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
-const { BANNER_EXIT_MS, COLLAPSE_EXIT_MS, TOAST_EXIT_MS, usePresence, usePresenceValue } = await importWeb<
-  typeof import('../web/src/lib/usePresence.js')
->('lib/usePresence');
+const { BANNER_EXIT_MS, COLLAPSE_EXIT_MS, DIALOG_EXIT_MS, SHEET_EXIT_MS, TOAST_EXIT_MS, usePresence, usePresenceValue } =
+  await importWeb<typeof import('../web/src/lib/usePresence.js')>('lib/usePresence');
 const { useSheetSwipeDismiss } = await importWeb<
   typeof import('../web/src/lib/useSheetSwipeDismiss.js')
 >('lib/useSheetSwipeDismiss');
@@ -645,6 +648,32 @@ test('animations.css 定义满幅抽屉位移动效、二级页面推拉动效�
   assert.match(css, /\[data-sheet-dragging='true'\],[\s\S]*?\[data-swipe-dismissing='true'\][\s\S]*?animation:\s*none\s*!important/);
   assert.match(css, /\[data-sheet-interacted='true'\]\[data-state='open'\],[\s\S]*?\[data-sheet-interacted='true'\]\[data-sheet-open='true'\][\s\S]*?animation:\s*none\s*!important/);
   assert.ok(css.includes('[data-state="closed"][class*="animate-sheet-"]'));
+
+  // 滑动关闭退场首帧接力：keyframes 从松手位移/透明度变量起步，缺省值保持 0px / 1 不影响其他调用方
+  const slideOutDown = css.match(/@keyframes\s+pibot-slide-out-down\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.ok(
+    slideOutDown.includes('translate: 0 var(--pb-sheet-out-from-y, 0px);'),
+    'pibot-slide-out-down 首帧应读取 --pb-sheet-out-from-y（缺省 0px）',
+  );
+  assert.ok(slideOutDown.includes('translate: 0 100%;'), 'pibot-slide-out-down 终帧仍应滑出 100%');
+  const fadeOut = css.match(/@keyframes\s+pibot-fade-out\s*\{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert.ok(fadeOut.includes('opacity: var(--pb-fade-out-from, 1);'), 'pibot-fade-out 首帧应读取 --pb-fade-out-from（缺省 1）');
+  assert.ok(fadeOut.includes('opacity: 0;'), 'pibot-fade-out 终帧仍应淡出到 0');
+
+  // 退场时长仍在 usePresence 卸载窗口内
+  const readCssMs = (name: string) => {
+    const match = css.match(new RegExp(`${name}:\\s*([\\d.]+)ms`));
+    assert.ok(match, `animations.css 缺少 ${name}`);
+    return Number(match[1]);
+  };
+  assert.ok(DIALOG_EXIT_MS >= readCssMs('--pb-dur-sheet-bottom-out'), '底部抽屉退场必须短于 DIALOG_EXIT_MS');
+  assert.ok(SHEET_EXIT_MS >= readCssMs('--pb-dur-sheet-bottom-out'), '底部抽屉退场必须短于 SHEET_EXIT_MS');
+  assert.ok(DIALOG_EXIT_MS >= readCssMs('--pb-dur-backdrop-out'), '遮罩淡出必须短于 DIALOG_EXIT_MS');
+
+  // 两条底部抽屉路径都走同一套退场类（才能命中上面的变量接力 keyframes）
+  const dialogShellSource = readWebSource('ui/DialogShell.tsx');
+  assert.ok(dialogShellSource.includes('max-sm:data-[state=closed]:animate-sheet-bottom-out'));
+  assert.ok(dialogShellSource.includes('data-[state=closed]:fade-out'));
   // Sheet 遮罩与 DialogShell/Radix 遮罩都必须能命中 [data-sheet-interacted='true'] 抑制规则
   const sheetSource = readWebSource('ui/Sheet.tsx');
   assert.match(
@@ -652,6 +681,8 @@ test('animations.css 定义满幅抽屉位移动效、二级页面推拉动效�
     /ref=\{isBottom \? swipe\.overlayRef : undefined\}\s+data-sheet-open=\{visible \? 'true' : 'false'\}/,
     'Sheet 遮罩必须带 data-sheet-open 才能命中静态抑制规则',
   );
+  assert.ok(sheetSource.includes("exit: 'animate-sheet-bottom-out pointer-events-none'"), 'Sheet 底部抽屉退场使用 animate-sheet-bottom-out');
+  assert.ok(sheetSource.includes("'animate-out fade-out pointer-events-none'"), 'Sheet 遮罩退场使用 animate-out fade-out');
 
   const formsCss = readWebSource('styles/forms.css');
   assert.ok(formsCss.includes('touch-action: manipulation;'));
@@ -664,6 +695,148 @@ test('animations.css 定义满幅抽屉位移动效、二级页面推拉动效�
   assert.ok(skinsSurfaces.includes("[role='dialog'][data-mobile-fullscreen='true']"));
 });
 
+test('Real Chrome geometry: 底部抽屉滑动关闭退场首帧从松手位置/遮罩透明度接力（两条抽屉路径）', {
+  skip: CHROME_BINARY ? false : 'No Chromium / Chrome found (set PI_BOT_TEST_CHROME or CHROME_PATH)',
+}, async () => {
+  const webDir = webRoot;
+  const workDir = tempDir('pibot-sheet-exit-geom-');
+  const cssOut = path.join(workDir, 'tailwind.css');
+  const htmlFile = path.join(workDir, 'index.html');
+  let browser: Awaited<ReturnType<typeof launchChromium>> | null = null;
+
+  const releaseDy = 200;
+  const sheetHeight = 480;
+  const releaseOpacity = 1 - (releaseDy / sheetHeight) * 0.85;
+
+  interface GeometrySample {
+    error?: string;
+    durationMs?: number;
+    animationName?: string;
+    start?: { translate: string; opacity: string; top: number };
+    end?: { translate: string; opacity: string; top: number };
+  }
+
+  try {
+    execFileSync(
+      path.join(webDir, 'node_modules', '.bin', 'tailwindcss'),
+      ['-i', path.join(webDir, 'src', 'index.css'), '-o', cssOut, '--minify'],
+      { cwd: webDir, stdio: 'pipe' },
+    );
+    const css = fs.readFileSync(cssOut, 'utf8');
+    assert.ok(css.includes('--pb-sheet-out-from-y'), '编译产物必须引用退场起始位移变量');
+    assert.ok(css.includes('--pb-fade-out-from'), '编译产物必须引用退场起始透明度变量');
+
+    const sheetStyle = `position:fixed;left:0;right:0;bottom:0;height:${sheetHeight}px;width:100%;background:#fff`;
+    const overlayStyle = 'position:fixed;inset:0;background:rgba(0,0,0,.4)';
+    const html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<style>${css}</style>
+</head>
+<body>
+  <!-- Sheet.tsx 底部抽屉路径：直接类名 + 内联松手变量 -->
+  <div id="overlay" class="animate-out fade-out pointer-events-none" style="${overlayStyle};--pb-fade-out-from:${releaseOpacity}"></div>
+  <div id="sheet" class="animate-sheet-bottom-out" style="${sheetStyle};--pb-sheet-out-from-y:${releaseDy}px"></div>
+  <!-- DialogShell / Radix 底部抽屉路径：data-state=closed variant 类名 + 内联松手变量 -->
+  <div id="overlay-dialog" data-state="closed" class="data-[state=closed]:animate-out data-[state=closed]:fade-out pointer-events-none" style="${overlayStyle};top:${sheetHeight + 10}px;--pb-fade-out-from:${releaseOpacity}"></div>
+  <div id="sheet-dialog" data-mobile-sheet="true" data-state="closed" class="max-sm:data-[state=closed]:animate-sheet-bottom-out" style="${sheetStyle};right:${sheetHeight + 10}px;--pb-sheet-out-from-y:${releaseDy}px"></div>
+  <!-- 对照组：未注入变量时应保持缺省 0px / 1 -->
+  <div id="overlay-default" class="animate-out fade-out pointer-events-none" style="${overlayStyle};top:-${sheetHeight + 20}px"></div>
+  <div id="sheet-default" class="animate-sheet-bottom-out" style="${sheetStyle};left:auto;right:0;width:10px"></div>
+</body>
+</html>`;
+    fs.writeFileSync(htmlFile, html, 'utf8');
+
+    browser = await launchChromium({ userDataDir: path.join(workDir, 'profile') });
+    const page = await browser.newPage();
+    await page.setViewport(390, 844, true);
+    await page.navigate(pathToFileURL(htmlFile).href);
+    await page.waitFor(
+      'document.readyState === "complete" && document.getElementById("sheet").getAnimations().length > 0 && document.getElementById("sheet-dialog").getAnimations().length > 0',
+    );
+
+    const report = await page.evaluate<{
+      sheet: GeometrySample;
+      overlay: GeometrySample;
+      sheetDialog: GeometrySample;
+      overlayDialog: GeometrySample;
+      sheetDefault: GeometrySample;
+      overlayDefault: GeometrySample;
+    }>(`(() => {
+      const sample = (id) => {
+        const el = document.getElementById(id);
+        const [anim] = el.getAnimations();
+        if (!anim) return { error: 'no-animation' };
+        anim.pause();
+        const durationMs = Number(anim.effect.getTiming().duration);
+        const read = () => {
+          const style = getComputedStyle(el);
+          return { translate: style.translate, opacity: style.opacity, top: el.getBoundingClientRect().top };
+        };
+        anim.currentTime = 0;
+        const start = read();
+        anim.currentTime = durationMs;
+        const end = read();
+        return { durationMs, animationName: anim.animationName || '', start, end };
+      };
+      return {
+        sheet: sample('sheet'),
+        overlay: sample('overlay'),
+        sheetDialog: sample('sheet-dialog'),
+        overlayDialog: sample('overlay-dialog'),
+        sheetDefault: sample('sheet-default'),
+        overlayDefault: sample('overlay-default'),
+      };
+    })()`);
+
+    const viewportHeight = 844;
+    const restingTop = viewportHeight - sheetHeight;
+    for (const [label, sheetSample, overlaySample] of [
+      ['Sheet.tsx', report.sheet, report.overlay],
+      ['DialogShell', report.sheetDialog, report.overlayDialog],
+    ] as const) {
+      assert.equal(sheetSample.error, undefined, `${label} 抽屉未拿到动画：${JSON.stringify(sheetSample)}`);
+      assert.equal(overlaySample.error, undefined, `${label} 遮罩未拿到动画：${JSON.stringify(overlaySample)}`);
+      assert.ok(
+        Math.abs(sheetSample.start!.top - restingTop - releaseDy) <= 2,
+        `${label} 退场首帧位移应 ≈ 松手位置 ${releaseDy}px，实际 ${(sheetSample.start!.top - restingTop).toFixed(2)}px（translate=${sheetSample.start!.translate}）`,
+      );
+      assert.ok(
+        Math.abs(Number(overlaySample.start!.opacity) - releaseOpacity) <= 0.01,
+        `${label} 退场首帧遮罩透明度应 ≈ 松手时 ${releaseOpacity.toFixed(4)}，实际 ${overlaySample.start!.opacity}`,
+      );
+      assert.ok(
+        Math.abs(sheetSample.end!.top - restingTop - sheetHeight) <= 2,
+        `${label} 退场终帧应滑出到 ${sheetHeight}px（100%），实际 ${(sheetSample.end!.top - restingTop).toFixed(2)}px`,
+      );
+      assert.ok(Number(overlaySample.end!.opacity) <= 0.01, `${label} 退场终帧遮罩应淡出到 0`);
+      assert.ok(
+        sheetSample.durationMs! <= DIALOG_EXIT_MS && sheetSample.durationMs! <= SHEET_EXIT_MS,
+        `${label} 退场动画 ${sheetSample.durationMs}ms 必须在卸载窗口内`,
+      );
+      assert.ok(
+        overlaySample.durationMs! <= DIALOG_EXIT_MS && overlaySample.durationMs! <= SHEET_EXIT_MS,
+        `${label} 遮罩退场 ${overlaySample.durationMs}ms 必须在卸载窗口内`,
+      );
+    }
+
+    // 缺省回退：未注入变量的其它页面/弹窗使用 pibot-slide-out-down / pibot-fade-out 时仍从 0px / 1 起
+    assert.ok(
+      Math.abs(report.sheetDefault.start!.top - restingTop) <= 0.5,
+      `缺省 pibot-slide-out-down 仍应从 0px 起，实际顶部 ${report.sheetDefault.start!.top}px（translate=${report.sheetDefault.start!.translate}）`,
+    );
+    assert.ok(
+      Math.abs(Number(report.overlayDefault.start!.opacity) - 1) <= 0.01,
+      `缺省 pibot-fade-out 仍应从 opacity 1 起，实际 ${report.overlayDefault.start!.opacity}`,
+    );
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 function createSwipeHarness() {
   const timers = installExitTimers();
   const globals = globalThis as unknown as Record<string, unknown>;
@@ -672,10 +845,28 @@ function createSwipeHarness() {
   const prevHTMLElement = globals.HTMLElement;
   const prevDateNow = Date.now;
 
+  const createFakeStyle = () => {
+    const style: Record<string, unknown> = {};
+    style.setProperty = (name: string, value: string) => {
+      style[name] = String(value);
+    };
+    style.removeProperty = (name: string) => {
+      const previous = typeof style[name] === 'string' ? style[name] : '';
+      delete style[name];
+      return previous;
+    };
+    style.getPropertyValue = (name: string) => (typeof style[name] === 'string' ? style[name] : '');
+    return style as Record<string, string> & {
+      setProperty: (name: string, value: string) => void;
+      removeProperty: (name: string) => string;
+      getPropertyValue: (name: string) => string;
+    };
+  };
+
   class FakeElement {
     parentElement: FakeElement | null = null;
     dataset: Record<string, string> = {};
-    style: Record<string, string> = {};
+    style = createFakeStyle();
     scrollHeight = 100;
     clientHeight = 100;
     scrollTop = 0;
@@ -859,6 +1050,12 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.dismissed, 1);
     assert.equal(hctl.sheet.dataset.swipeDismissing, undefined);
     assert.equal(hctl.sheet.style.translate, '0 160px');
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '160px', '松手时写入退场起始位移变量');
+    const releasedOpacity = 1 - (160 / 480) * 0.85;
+    assert.ok(
+      Math.abs(Number(hctl.overlay.style.getPropertyValue('--pb-fade-out-from')) - releasedOpacity) < 1e-6,
+      '松手时写入遮罩当前透明度变量',
+    );
 
     // 父组件接受关闭：真实 enabled 生命周期清理内联样式与拖拽标记（不再手动 delete dataset）
     hctl.setEnabled(false);
@@ -867,11 +1064,22 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.overlay.style.opacity, '');
     assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
     assert.equal(hctl.overlay.dataset.sheetDragging, undefined);
+    assert.equal(
+      hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'),
+      '160px',
+      'enabled=false 后必须保留退场起始位移，供 CSS 退场动画首帧接力',
+    );
+    assert.ok(
+      Math.abs(Number(hctl.overlay.style.getPropertyValue('--pb-fade-out-from')) - releasedOpacity) < 1e-6,
+      'enabled=false 后必须保留遮罩起始透明度，供 CSS 退场动画首帧接力',
+    );
 
     // 重新打开后再次拖拽（interacted 在打开重置时清掉，让下次入场正常播放）
     hctl.setEnabled(true);
     assert.equal(hctl.sheet.dataset.sheetInteracted, undefined);
     assert.equal(hctl.overlay.dataset.sheetInteracted, undefined);
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '', '重新打开清掉退场起始位移变量');
+    assert.equal(hctl.overlay.style.getPropertyValue('--pb-fade-out-from'), '', '重新打开清掉遮罩起始透明度变量');
 
     // 2. 浅拉且低速 -> 回弹并保留 data-sheet-interacted="true"（遮罩同样保留，且收起 sheetDragging 后不再重播淡入）
     hctl.start(hctl.body, 100, 2000);
@@ -882,6 +1090,8 @@ test('useSheetSwipeDismiss：阈值下拉关闭、浅拉回弹不重播入场、
     assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
     assert.equal(hctl.sheet.dataset.sheetInteracted, 'true');
     assert.equal(hctl.overlay.dataset.sheetInteracted, 'true', '回弹期间遮罩保留 sheetInteracted');
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '', '浅拉回弹不写入退场起始位移');
+    assert.equal(hctl.overlay.style.getPropertyValue('--pb-fade-out-from'), '', '浅拉回弹不写入遮罩起始透明度');
     hctl.flushSnapBack();
     assert.equal(hctl.sheet.style.translate, '');
     assert.equal(hctl.overlay.style.opacity, '');
@@ -933,11 +1143,17 @@ test('useSheetSwipeDismiss：父组件拒绝关闭（enabled 仍为 true）时�
     assert.equal(hctl.dismissed, 1);
     assert.equal(hctl.sheet.dataset.swipeDismissing, undefined, '不能预设 swipeDismissing 卡死状态');
     assert.equal(hctl.sheet.style.translate, '0 200px', '未获父组件确认前只停在当前拉动位置，不抢先飞出屏幕');
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '200px');
+    assert.ok(
+      Math.abs(Number(hctl.overlay.style.getPropertyValue('--pb-fade-out-from')) - (1 - (200 / 480) * 0.85)) < 1e-6,
+    );
 
     // 父组件拒绝关闭：enabled 保持 true，延迟校验发现弹窗仍在打开 -> 回弹复位
     await hctl.flushDismissCheck();
     assert.equal(hctl.sheet.style.translate, '0 0');
     assert.equal(hctl.sheet.dataset.sheetInteracted, 'true');
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '', '回弹时清除退场起始位移变量');
+    assert.equal(hctl.overlay.style.getPropertyValue('--pb-fade-out-from'), '', '回弹时清除遮罩起始透明度变量');
 
     hctl.flushSnapBack();
     assert.equal(hctl.sheet.style.translate, '');
@@ -961,8 +1177,51 @@ test('useSheetSwipeDismiss：父组件拒绝关闭（enabled 仍为 true）时�
     assert.equal(hctl.dismissed, 2);
     assert.equal(hctl.sheet.style.translate, '');
     assert.equal(hctl.sheet.dataset.swipeDismissing, undefined);
+    assert.equal(
+      hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'),
+      '200px',
+      '父组件接受关闭后保留本次松手位移，避免退场从原点重播',
+    );
     hctl.end();
     assert.equal(hctl.dismissed, 2, 'enabled=false 后的 touchEnd 不得再次触发 onDismiss');
+  } finally {
+    hctl.cleanup();
+  }
+});
+
+test('useSheetSwipeDismiss：成功关闭退场首帧从松手位置/遮罩透明度接力（不跳回 0 / 1）', () => {
+  const hctl = createSwipeHarness();
+  try {
+    hctl.start(hctl.body, 100, 1000);
+    hctl.move(300, 1080); // dy = 200px，抽屉高 480px
+    hctl.end();
+    assert.equal(hctl.dismissed, 1);
+    const releasedOpacity = 1 - (200 / 480) * 0.85;
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '200px');
+    assert.ok(Math.abs(Number(hctl.overlay.style.getPropertyValue('--pb-fade-out-from')) - releasedOpacity) < 1e-6);
+
+    // 父组件接受关闭（open=false -> enabled=false）：内联位移/透明度被清掉，但退场首帧变量保留，
+    // 且 sheetDragging 被清掉让 CSS 退场动画能启动。
+    hctl.setEnabled(false);
+    assert.equal(hctl.sheet.style.translate, '', '内联位移必须让位给退场动画');
+    assert.equal(hctl.overlay.style.opacity, '', '内联透明度必须让位给退场动画');
+    assert.equal(
+      hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'),
+      '200px',
+      '退场首帧起点必须取松手位移（≈dy），而不是 0',
+    );
+    assert.ok(
+      Math.abs(Number(hctl.overlay.style.getPropertyValue('--pb-fade-out-from')) - releasedOpacity) < 1e-6,
+      '退场首帧遮罩透明度必须取松手时值，而不是 1',
+    );
+    assert.equal(hctl.sheet.dataset.sheetDragging, undefined);
+    assert.equal(hctl.overlay.dataset.sheetDragging, undefined);
+    assert.equal(hctl.sheet.dataset.swipeDismissing, undefined);
+
+    // 再次打开清掉变量，普通关闭（如 X 按钮）仍从缺省 0px / 1 起播
+    hctl.setEnabled(true);
+    assert.equal(hctl.sheet.style.getPropertyValue('--pb-sheet-out-from-y'), '');
+    assert.equal(hctl.overlay.style.getPropertyValue('--pb-fade-out-from'), '');
   } finally {
     hctl.cleanup();
   }
