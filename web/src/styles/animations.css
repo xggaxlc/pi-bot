@@ -65,7 +65,8 @@
 
 @keyframes pibot-fade-out {
   from {
-    opacity: 1;
+    /* Swipe-dismissed overlays pass their release opacity so the exit continues from there. */
+    opacity: var(--pb-fade-out-from, 1);
   }
   to {
     opacity: 0;
@@ -145,7 +146,8 @@
 
 @keyframes pibot-slide-out-down {
   from {
-    translate: 0 0;
+    /* Swipe-dismissed bottom sheets pass their release offset so the exit continues from there. */
+    translate: 0 var(--pb-sheet-out-from-y, 0px);
   }
   to {
     translate: 0 100%;
