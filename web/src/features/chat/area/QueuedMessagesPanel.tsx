@@ -2,6 +2,7 @@ import React, { lazy, Suspense } from 'react';
 import type { BotConfig, QueuedSubmission, ThreadAttachment } from '../../../types';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useI18n } from '../../../lib/i18n';
+import { COLLAPSE_EXIT_MS, usePresence } from '../../../lib/usePresence';
 import { SmoothCollapse } from '../../../ui/SmoothCollapse';
 
 /*
@@ -72,8 +73,12 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
   allowBotQueueActions = false,
 }) => {
   const { t } = useI18n();
+  // 收起后 SmoothCollapse 仍会保留折叠区消息 COLLAPSE_EXIT_MS 做退场（网格 1fr → 0fr），
+  // 这段窗口里要继续锁住高度上限与滚动：否则整列会按自然全高渲染，收起首帧反而把聊天区撑高（#1296）。
+  const collapsePresence = usePresence(expanded, COLLAPSE_EXIT_MS);
   if (!queue || queue.length === 0) return null;
   const hasMultiQueue = queue.length > 2;
+  const holdHeightCap = expanded || collapsePresence.present;
   const overflowQueue = hasMultiQueue ? queue.slice(0, -2) : [];
   const alwaysVisibleQueue = hasMultiQueue ? queue.slice(-2) : queue;
   const hiddenCount = queue.length - 2;
@@ -128,8 +133,9 @@ export const QueuedMessagesPanel: React.FC<QueuedMessagesPanelProps> = ({
       )}
 
       <div
+        data-queue-list=""
         className={`space-y-1.5 overscroll-contain ${
-          expanded ? 'max-h-36 sm:max-h-48 overflow-y-auto pr-0.5' : ''
+          holdHeightCap ? 'max-h-36 sm:max-h-48 overflow-y-auto pr-0.5' : ''
         }`}
       >
         {hasMultiQueue && (
