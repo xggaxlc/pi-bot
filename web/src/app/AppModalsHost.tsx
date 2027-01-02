@@ -63,7 +63,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
     <>
       {settingsOpen ? (
         <ErrorBoundary title="dialogs.eb.settings">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.settings')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.settings')} variant="fullscreen" />}>
             <SettingsModal
               open={settingsVisible}
               onOpenChange={setSettingsOpen}
@@ -82,7 +82,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
 
       {modals.editingBot ? (
         <ErrorBoundary title="dialogs.eb.botSettings">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.botSettings')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.botSettings')} variant="sheet" />}>
             <EditBotModal
               bot={modals.editingBot}
               open={modals.editingBotVisible}
@@ -97,7 +97,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
 
       {modals.memoryModalTarget ? (
         <ErrorBoundary title="dialogs.eb.memory">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.memory')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.memory')} variant="sheet" />}>
             <MemoryManagerModal
               open={modals.memoryModalVisible}
               onOpenChange={modals.handleCloseMemoryModal}
@@ -111,7 +111,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
 
       {modals.createBotOpen ? (
         <ErrorBoundary title="dialogs.eb.createBot">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.createBot')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.createBot')} variant="sheet" />}>
             <CreateBotModal
               open={modals.createBotVisible}
               onOpenChange={modals.handleCreateBotOpenChange}
@@ -127,7 +127,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
 
       {modals.createGroupOpen ? (
         <ErrorBoundary title="dialogs.eb.group">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.group')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.group')} variant="sheet" />}>
             <GroupNameModal
               open={modals.createGroupVisible}
               onOpenChange={modals.setCreateGroupOpen}
@@ -140,7 +140,7 @@ export const AppModalsHost: React.FC<AppModalsHostProps> = ({
 
       {modals.cloningBot ? (
         <ErrorBoundary title="dialogs.eb.clone">
-          <Suspense fallback={<ModalSkeleton label={t('app.loading.clone')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('app.loading.clone')} variant="sheet" />}>
             <CloneBotModal
               open={modals.cloningBotVisible}
               onOpenChange={modals.handleCloseCloneBot}

@@ -33,6 +33,7 @@ import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { fetchSwarmDetail, openCoordinatorTranscript, useSwarmSelector } from '../../store/swarmStore';
 import { useSlice } from '../../store/useStore';
 import { useI18n } from '../../lib/i18n';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { resolveWorkModelLabel } from '../chat/handoff/handoffDescribe';
 import { SwarmMemberModelPicker } from './SwarmMemberModelPicker';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
@@ -192,6 +193,7 @@ export const SwarmMembersTab: React.FC<{
     () => (viewingMemberName ? swarm.members.find((m) => m.name === viewingMemberName) ?? null : null),
     [swarm.members, viewingMemberName],
   );
+  const viewingMemberPresence = usePresenceValue(viewingMember, DIALOG_HOST_EXIT_MS);
 
   useEffect(() => {
     setHighlightedMember(null);
@@ -701,9 +703,10 @@ export const SwarmMembersTab: React.FC<{
         </div>
       )}
 
-      {viewingMember && (
+      {viewingMemberPresence.present && viewingMemberPresence.value && (
         <SwarmMemberTranscriptDialog
-          member={viewingMember}
+          open={viewingMemberPresence.visible}
+          member={viewingMemberPresence.value}
           onClose={() => setViewingMemberName(null)}
         />
       )}

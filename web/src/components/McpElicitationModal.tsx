@@ -513,6 +513,7 @@ export const McpElicitationModal: React.FC = () => {
   return (
     <DialogShell
       open={Boolean(current)}
+      swipeDismiss={false}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && !submitting) {
           void submitDecision('cancel');

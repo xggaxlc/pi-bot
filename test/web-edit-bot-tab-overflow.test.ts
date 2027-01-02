@@ -1080,9 +1080,9 @@ test('菜单打开时关闭弹窗再打开：菜单不残留、激活页签复�
       await openOverflowMenu(m);
 
       await m.rerender({ open: false });
-      // DialogShell 的 usePresence 需要等退出动画计时器（150ms）结束后才卸载弹窗。
+      // DialogShell 的 usePresence 需要等退出动画计时器（DIALOG_EXIT_MS = 260ms）结束后才卸载弹窗。
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 220));
+        await new Promise((resolve) => setTimeout(resolve, 320));
       });
       await m.flush();
       assert.equal(

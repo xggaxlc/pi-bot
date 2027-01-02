@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { AlertCircle, Bot, ChevronRight, Loader2, X } from 'lucide-react';
 import { upsertAcpAgent } from '../../lib/api';
 import { resolveLocalizedText, useI18n, type LocalizedText } from '../../lib/i18n';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
 import type { AcpAgentStatus, AcpPermissionMode } from '../../types';
 import { ACP_ID_REGEX, resolveInitialAcpFormState, splitAcpArgsText } from './acp/acpFormHelpers';
 import { AcpPresetPicker } from './acp/AcpPresetPicker';
@@ -183,7 +183,7 @@ export const EditAcpModal: React.FC<EditAcpModalProps> = ({
   );
   const cmdPreview = [command.trim(), argsText.trim()].filter(Boolean).join(' ');
 
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   if (!present) return null;
 
   const renderCommandPair = (argsLabelKey: 'acp.edit.argsOptional' | 'acp.edit.argsSpaced') => (

@@ -13,7 +13,7 @@
  *    （见 `store/useStore.ts` 里 `useSlice` 的注释：新引用会让 `getSnapshot` 一直变，无限重渲染）。
  * 3. 返回对象的字段名 = 原来的变量名，调用方解构出来才对得上。
  */
-import { usePresenceValue } from '../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../lib/usePresence';
 import { useSlice } from '../store/useStore';
 
 /** Bot / 分组 / 模型 / 话题 / 对话记录：会话与线程那两片。 */
@@ -80,7 +80,7 @@ export function useAppChromeSlices() {
   const mobileMenuOpen = useSlice((state) => state.ui.mobileMenuOpen);
   const focusSchedulesSeq = useSlice((state) => state.ui.focusSchedulesSeq);
   const settingsTab = useSlice((state) => state.ui.settingsTab);
-  const settingsPresence = usePresenceValue(settingsTab, 160);
+  const settingsPresence = usePresenceValue(settingsTab, DIALOG_HOST_EXIT_MS);
   const settingsOpen = settingsPresence.present;
   const tasks = useSlice((state) => state.board.tasks);
   const schedules = useSlice((state) => state.board.schedules);

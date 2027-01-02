@@ -3,7 +3,7 @@ import { Camera, FileText, Image as ImageIcon, Plus } from 'lucide-react';
 import { Hint } from '../../../components/Tooltip';
 import { IMAGE_ACCEPT } from '../../../lib/attachments';
 import { useI18n } from '../../../lib/i18n';
-import { usePresence } from '../../../lib/usePresence';
+import { POPOVER_EXIT_MS, usePresence } from '../../../lib/usePresence';
 import { cn } from '../../../lib/utils';
 import { pickFilesViaSystemOrInput, type OpenFilePickerHost } from './attachPicker';
 import { shouldUseMobileAttachMenu } from './inputPolicy';
@@ -44,7 +44,7 @@ export const ComposerAttachMenu: React.FC<ComposerAttachMenuProps> = ({
   const { t } = useI18n();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
-  const { present, visible } = usePresence(open, 120);
+  const { present, visible } = usePresence(open, POPOVER_EXIT_MS);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);

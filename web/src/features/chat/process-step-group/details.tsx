@@ -14,7 +14,7 @@ import {
 } from '../../../lib/toolDisplay';
 import { api } from '../../../lib/api';
 import { entryContentPath, thinkingPath } from '../../../lib/entryThinking';
-import { usePresence } from '../../../lib/usePresence';
+import { COLLAPSE_EXIT_MS, usePresence } from '../../../lib/usePresence';
 import { patchEntryText, patchEntryThinking } from '../../../app/appStore';
 import { store } from '../../../store/state';
 import {
@@ -37,7 +37,7 @@ export function CollapsibleContent({
   className?: string;
   children: React.ReactNode;
 }) {
-  const { present } = usePresence(open, 200);
+  const { present } = usePresence(open, COLLAPSE_EXIT_MS);
   const [revealed, setRevealed] = useState(open);
 
   useEffect(() => {

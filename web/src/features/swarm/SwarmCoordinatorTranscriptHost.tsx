@@ -8,6 +8,7 @@ import {
   useSwarmSelector,
 } from '../../store/swarmStore';
 import { useI18n } from '../../lib/i18n';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { DialogShell } from '../../ui/DialogShell';
 import { SwarmMemberTranscriptDialog } from './SwarmMemberTranscriptDialog';
 
@@ -32,20 +33,27 @@ export const SwarmCoordinatorTranscriptHost: React.FC = () => {
   );
   const hasDetail = useSwarmSelector((s) => (swarmId ? Boolean(s.details[swarmId]) : false));
   const detailError = useSwarmSelector((s) => (swarmId ? s.detailErrors[swarmId] : undefined));
+  const presence = usePresenceValue(swarmId ? { swarmId, swarm, hasDetail, detailError } : null, DIALOG_HOST_EXIT_MS);
+  const retained = presence.value;
 
-  if (!swarmId) return null;
+  if (!presence.present || !retained) return null;
 
-  const workCid = swarm?.coordinatorWorkConversationId?.trim() ?? '';
-  if (workCid && swarm) {
+  const activeSwarmId = retained.swarmId;
+  const activeSwarm = retained.swarm;
+  const activeHasDetail = retained.hasDetail;
+  const activeDetailError = retained.detailError;
+  const workCid = activeSwarm?.coordinatorWorkConversationId?.trim() ?? '';
+  if (workCid && activeSwarm) {
     return (
       <SwarmMemberTranscriptDialog
+        open={presence.visible}
         conversationId={workCid}
         variant="coordinator"
         title={t('swarm.coordinator.transcriptTitle')}
-        coordinatorStatus={swarm.coordinatorStatus}
-        wakeCount={swarm.coordinatorWakeCount}
-        lastDeliveredSeq={swarm.coordinatorLastDeliveredSeq}
-        onJumpToBoardSeq={(seq) => openSwarmBoardAtSeq(swarm.id, seq)}
+        coordinatorStatus={activeSwarm.coordinatorStatus}
+        wakeCount={activeSwarm.coordinatorWakeCount}
+        lastDeliveredSeq={activeSwarm.coordinatorLastDeliveredSeq}
+        onJumpToBoardSeq={(seq) => openSwarmBoardAtSeq(activeSwarm.id, seq)}
         onClose={closeCoordinatorTranscript}
       />
     );
@@ -53,7 +61,7 @@ export const SwarmCoordinatorTranscriptHost: React.FC = () => {
 
   return (
     <DialogShell
-      open
+      open={presence.visible}
       onOpenChange={(open) => {
         if (!open) closeCoordinatorTranscript();
       }}
@@ -69,19 +77,19 @@ export const SwarmCoordinatorTranscriptHost: React.FC = () => {
         </button>
       }
     >
-      {hasDetail ? (
+      {activeHasDetail ? (
         <p className="text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
           {t('swarm.coordinator.transcriptUnavailable')}
         </p>
-      ) : detailError ? (
+      ) : activeDetailError ? (
         <div className="space-y-2.5 text-[12px] text-rose-600 dark:text-rose-400">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <p className="break-words">{t('swarm.drawer.loadError', { error: detailError })}</p>
+            <p className="break-words">{t('swarm.drawer.loadError', { error: activeDetailError })}</p>
           </div>
           <button
             type="button"
-            onClick={() => void fetchSwarmDetail(swarmId)}
+            onClick={() => void fetchSwarmDetail(activeSwarmId)}
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[var(--radius-sm)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] cursor-pointer"
           >
             <RefreshCw className="w-3 h-3 shrink-0" aria-hidden="true" />

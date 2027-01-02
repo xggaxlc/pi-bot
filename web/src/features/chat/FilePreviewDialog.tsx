@@ -7,6 +7,7 @@ import { ErrorBoundary } from '../../components/ErrorBoundary';
 import { attachmentDownloadHref } from '../../lib/attachments';
 import { markAuthRequired } from '../../lib/auth';
 import { copyText } from '../../lib/clipboard';
+import { DIALOG_EXIT_MS, usePresenceValue } from '../../lib/usePresence';
 import { buildPreviewHtmlSrcdoc } from './lib/sandboxedIframe';
 import { MessageRenderer } from './MessageRenderer';
 import { type MessageKey, t as translate, useI18n } from '../../lib/i18n';
@@ -196,11 +197,13 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
   const copyTimerRef = useRef<number | null>(null);
   const htmlLoadCountRef = useRef(0);
 
-  const hasAttachment = Boolean(attachment);
-  const name = attachment?.name ?? '';
-  const url = attachment?.url;
-  const bytes = attachment?.bytes;
-  const kind = attachment ? previewKindFor(name) : null;
+  const attachmentPresence = usePresenceValue(open ? attachment : null, DIALOG_EXIT_MS);
+  const retainedAttachment = attachmentPresence.value ?? null;
+  const hasAttachment = Boolean(retainedAttachment);
+  const name = retainedAttachment?.name ?? '';
+  const url = retainedAttachment?.url;
+  const bytes = retainedAttachment?.bytes;
+  const kind = retainedAttachment ? previewKindFor(name) : null;
   const isVideo = kind === 'video';
   const tooLarge = !isVideo && typeof bytes === 'number' && bytes > MAX_PREVIEW_BYTES;
   const loadedContent = initialContent !== undefined ? initialContent : loadState.status === 'ready' ? loadState.content : null;
@@ -264,7 +267,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
     };
   }, [open, hasAttachment, url, kind, isVideo, tooLarge, initialContent]);
 
-  if (!attachment) return null;
+  if (!attachmentPresence.present || !retainedAttachment) return null;
 
   let effectiveState: LoadState;
   if (kind === null) {
@@ -323,9 +326,10 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
 
   return (
     <DialogShell
-      open={open}
+      open={attachmentPresence.visible}
       onOpenChange={onOpenChange}
-      title={<span className="block truncate">{attachment.name}</span>}
+      mobileSheet
+      title={<span className="block truncate">{retainedAttachment.name}</span>}
       description={subtitle || undefined}
       maxWidthClassName="max-w-[56rem]"
       contentClassName="w-[min(94vw,56rem)]"
@@ -378,8 +382,8 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           )}
           {url && (
             <a
-              href={attachmentDownloadHref(url, attachment.name)}
-              download={attachment.name}
+              href={attachmentDownloadHref(url, name)}
+              download={name}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
@@ -402,8 +406,8 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           <p className="max-w-md text-xs leading-relaxed text-[var(--text-secondary)]">{effectiveState.message}</p>
           {url && (
             <a
-              href={attachmentDownloadHref(url, attachment.name)}
-              download={attachment.name}
+              href={attachmentDownloadHref(url, name)}
+              download={name}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] bg-[var(--accent-brand-fill,var(--accent-brand))] px-3 text-xs font-medium text-[var(--accent-brand-fg)] shadow-xs hover:brightness-110 transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
@@ -424,7 +428,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             controls
             playsInline
             preload="metadata"
-            aria-label={t('chat.preview.videoAria', { name: attachment.name })}
+            aria-label={t('chat.preview.videoAria', { name: name })}
             onError={() => setVideoError(true)}
             className="w-full max-h-[70vh] object-contain"
           />
@@ -468,7 +472,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
             sandbox="allow-scripts"
             referrerPolicy="no-referrer"
             srcDoc={previewHtmlSrcdoc}
-            title={attachment.name}
+            title={name}
             onLoad={() => {
               htmlLoadCountRef.current += 1;
               if (htmlLoadCountRef.current > 1) {
@@ -484,7 +488,7 @@ export const FilePreviewDialog: React.FC<FilePreviewDialogProps> = ({
           sandbox=""
           referrerPolicy="no-referrer"
           srcDoc={wrapSvgDocument(effectiveState.content)}
-          title={attachment.name}
+          title={name}
           className="w-full h-[65vh] rounded-[var(--radius-md)] border border-[var(--border-subtle)] bg-white"
         />
       )}

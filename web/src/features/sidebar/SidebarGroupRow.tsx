@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { ChevronDown, GripVertical, MoreVertical, Pencil, Pin, PinOff, Trash2 } from 'lucide-react';
-import { usePresence } from '../../lib/usePresence';
+import { COLLAPSE_EXIT_MS, usePresence } from '../../lib/usePresence';
 import { useI18n } from '../../lib/i18n';
 import { cn } from '../../lib/utils';
 import { BotGroup } from '../../types';
@@ -48,7 +48,7 @@ export const SidebarGroupRow: React.FC<SidebarGroupRowProps> = ({
   const { t } = useI18n();
   const groupUnreadLabel = t('sidebar.group.unreadAria', { name: group.name, count: formatUnreadCount(groupUnread) });
   const isExpanded = !isCollapsed;
-  const { present, visible } = usePresence(isExpanded, 200);
+  const { present, visible } = usePresence(isExpanded, COLLAPSE_EXIT_MS);
   const [expandedVisual, setExpandedVisual] = useState<boolean>(isExpanded);
 
   useEffect(() => {

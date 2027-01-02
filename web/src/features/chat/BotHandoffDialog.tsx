@@ -3,7 +3,8 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { X, Loader2, Clock, Target, ChevronUp, Cpu, Sparkles, Gauge } from 'lucide-react';
 import { BotConfig, FollowUpView, ModelInfo, QueuedSubmission } from '../../types';
 import { BotAvatarIcon } from '../../components/BotAvatarIcon';
-import { usePresence } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../../lib/usePresence';
+import { useSheetSwipeDismiss } from '../../lib/useSheetSwipeDismiss';
 import { useSlice } from '../../store/useStore';
 import { formatThinkingLabel, getThinkingLabel } from '../../lib/modelThinking';
 import { pickCompactionHint } from '../../lib/compactionHint';
@@ -99,7 +100,11 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
   const { t } = useI18n();
   // Rebuild the execution timeline when a late-loaded plugin registers tool labels.
   useToolLabelsVersion();
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
+  const swipe = useSheetSwipeDismiss({
+    enabled: visible,
+    onDismiss: () => onOpenChange(false),
+  });
   const storeModels = useSlice((state) => state.session.models);
   const acpAgents = useSlice((state) => state.session.acpAgents);
   const catalogModels = availableModels ?? storeModels;
@@ -256,12 +261,18 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
     <Dialog.Root open={visible} onOpenChange={onOpenChange}>
       <Dialog.Portal forceMount>
         <Dialog.Overlay
+          ref={swipe.overlayRef}
           forceMount
           className="fixed inset-0 bg-black/45 backdrop-blur-xs z-50 data-[state=open]:animate-in data-[state=open]:fade-in data-[state=closed]:animate-out data-[state=closed]:fade-out data-[state=closed]:!pointer-events-none"
         />
         <Dialog.Content
+          ref={swipe.sheetRef}
           forceMount
           aria-describedby={undefined}
+          data-mobile-sheet="true"
+          onTouchStart={swipe.handleTouchStart}
+          onTouchEnd={swipe.handleTouchEnd}
+          onTouchCancel={swipe.handleTouchCancel}
           // 图片灯箱是另一个同级的 modal：它开着时，这里的「点击外部关闭 / Esc 关闭」要让位，
           // 否则点放大层会顺手把整个执行控制台关掉。
           onPointerDownOutside={(event) => {
@@ -277,10 +288,19 @@ export const BotHandoffDialog: React.FC<BotHandoffDialogProps> = ({
             {`${executorName}${t('chat.handoff.roundTitleSuffix')}`}
           </Dialog.Title>
 
+          <div
+            data-sheet-handle=""
+            aria-hidden="true"
+            className="sm:hidden flex justify-center pt-2 pb-1 bg-[var(--bg-surface)] flex-shrink-0 touch-none"
+          >
+            <span className="h-1 w-9 rounded-full bg-[var(--border-strong)]" />
+          </div>
+
           {/* 顶部 Header：第一行 [Avatar] 执行方 · 任务执行 + 状态徽标 + 关闭按钮；下方信息块占满整行不缩进 */}
           <div
             data-handoff-header=""
-            className="pt-4 pb-3.5 px-4 sm:px-6 flex flex-col gap-2 border-b border-[var(--border-subtle)] select-none bg-[var(--bg-surface)] min-w-0"
+            data-sheet-handle=""
+            className="pt-4 max-sm:pt-2 pb-3.5 px-4 sm:px-6 flex flex-col gap-2 border-b border-[var(--border-subtle)] select-none bg-[var(--bg-surface)] min-w-0"
           >
             <div className="flex items-center justify-between gap-2 min-w-0">
               <div className="flex items-center gap-3 min-w-0 flex-1">

@@ -3,7 +3,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from 'lucide-react';
 import { Hint } from '../../components/Tooltip';
 import { attachmentDownloadHref, isDirectDownloadable } from '../../lib/attachments';
-import { usePresence, usePresenceValue } from '../../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence, usePresenceValue } from '../../lib/usePresence';
 import { cn } from '../../lib/utils';
 import { useI18n } from '../../lib/i18n';
 import {
@@ -117,9 +117,9 @@ function nowMs(): number {
 export const ImageLightbox: React.FC<ImageLightboxProps> = ({ images, index, onIndexChange }) => {
   const { t } = useI18n();
   const open = index !== null && images.length > 0;
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   const currentTarget = index !== null && images[index] ? { image: images[index], index } : null;
-  const currentPresence = usePresenceValue(currentTarget, 150);
+  const currentPresence = usePresenceValue(currentTarget, DIALOG_EXIT_MS);
   const current = open ? currentTarget?.image : currentPresence.value?.image;
   const displayIndex = open ? index : (currentPresence.value?.index ?? null);
   const multiple = images.length > 1;

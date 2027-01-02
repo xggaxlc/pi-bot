@@ -4,7 +4,7 @@ import { api } from '../../../lib/api';
 import { entryContentPath } from '../../../lib/entryThinking';
 import { patchEntryText } from '../../../app/appStore';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
-import { usePresenceValue } from '../../../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresenceValue } from '../../../lib/usePresence';
 import { closeWork } from '../../../store/state';
 import { describeBotMessageTitle } from './chatTitles';
 import type { LightboxImage } from '../../dialogs/ImageLightbox';
@@ -81,7 +81,7 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
   const onSelectBot = onSelectBotProp ?? actions.onSelectBot ?? (() => {});
   const [handoffPreviewQueueItem, setHandoffPreviewQueueItem] = useState<QueuedSubmission | null>(null);
 
-  const handoffPresence = usePresenceValue(preview.currentHandoffTask, 160);
+  const handoffPresence = usePresenceValue(preview.currentHandoffTask, DIALOG_HOST_EXIT_MS);
   const handoffTask = handoffPresence.value ?? null;
   const topicTarget =
     preview.openTopic || preview.historyEntryId
@@ -91,25 +91,25 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
           nextTopicId: preview.historyEntryId ? undefined : preview.openTopicNextId,
         }
       : null;
-  const topicPresence = usePresenceValue(topicTarget, 160);
+  const topicPresence = usePresenceValue(topicTarget, DIALOG_HOST_EXIT_MS);
   const activeTopicTarget = topicPresence.value;
   const activePreviewQueueItem = preview.queueItem ?? handoffPreviewQueueItem;
-  const previewQueuePresence = usePresenceValue(activePreviewQueueItem, 160);
+  const previewQueuePresence = usePresenceValue(activePreviewQueueItem, DIALOG_HOST_EXIT_MS);
   const retainedPreviewQueueItem = previewQueuePresence.value;
-  const previewBotMsgPresence = usePresenceValue(preview.botMessage, 160);
+  const previewBotMsgPresence = usePresenceValue(preview.botMessage, DIALOG_HOST_EXIT_MS);
   const retainedPreviewBotMessage = previewBotMsgPresence.value;
-  const previewCompactionPresence = usePresenceValue(preview.compaction, 160);
+  const previewCompactionPresence = usePresenceValue(preview.compaction, DIALOG_HOST_EXIT_MS);
   const retainedPreviewCompaction = previewCompactionPresence.value ?? null;
   const compactionSummaryContent = useCompactionSummaryContent(retainedPreviewCompaction);
   const lightboxTarget = lightbox.active ? { images: lightbox.images, index: lightbox.active.index } : null;
-  const lightboxPresence = usePresenceValue(lightboxTarget, 160);
+  const lightboxPresence = usePresenceValue(lightboxTarget, DIALOG_HOST_EXIT_MS);
   const retainedLightbox = lightboxPresence.value;
 
   return (
     <>
       {/* 跨智能体消息往来弹窗 */}
       {handoffPresence.present && handoffTask ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingWork')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingWork')} variant="sheet" />}>
           <BotHandoffDialog
             open={handoffPresence.visible}
             onOpenChange={(next) => {
@@ -133,7 +133,7 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
 
       {/* 历史话题详情查看器 */}
       {topicPresence.present && activeTopicTarget ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingTopic')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingTopic')} variant="fullscreen" />}>
           <TopicHistoryDialog
             open={topicPresence.visible}
             onOpenChange={(next) => {
@@ -158,7 +158,7 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
 
       {/* 队列消息全文预览弹窗 */}
       {previewQueuePresence.present && retainedPreviewQueueItem ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} variant="sheet" />}>
           <TextPreviewDialog
             open={previewQueuePresence.visible}
             onOpenChange={(next) => {
@@ -175,7 +175,7 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
 
       {/* Bot 间结构化消息全文弹窗 */}
       {previewBotMsgPresence.present && retainedPreviewBotMessage ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingMessage')} variant="sheet" />}>
           <MessageDialog
             open={previewBotMsgPresence.visible}
             onOpenChange={(open) => {
@@ -191,7 +191,7 @@ export const ChatPreviewModals: React.FC<ChatPreviewModalsProps> = ({
 
       {/* 压缩摘要全文弹窗 */}
       {previewCompactionPresence.present && retainedPreviewCompaction ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingCompaction')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingCompaction')} variant="sheet" />}>
           <MessageDialog
             open={previewCompactionPresence.visible}
             onOpenChange={(open) => {

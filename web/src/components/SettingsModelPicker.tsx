@@ -2,7 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { Check, ChevronDown, Search, X } from 'lucide-react';
 import { groupModelOptions } from '../lib/modelGroups';
-import { usePresence } from '../lib/usePresence';
+import { DIALOG_EXIT_MS, usePresence } from '../lib/usePresence';
 import { useI18n } from '../lib/i18n';
 
 /**
@@ -49,7 +49,7 @@ export function SettingsModelPicker({
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const { present, visible } = usePresence(open, 150);
+  const { present, visible } = usePresence(open, DIALOG_EXIT_MS);
   const radioName = useId();
   const searchRef = React.useRef<HTMLInputElement>(null);
   useEffect(() => {

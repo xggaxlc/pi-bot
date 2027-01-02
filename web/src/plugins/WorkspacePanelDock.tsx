@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { usePresence } from '../lib/usePresence';
+import { SHEET_EXIT_MS, usePresence } from '../lib/usePresence';
 import { cn } from '../lib/utils';
 import type { BotConfig } from '../types';
 import {
@@ -58,7 +58,7 @@ const WorkspacePanelFrame: React.FC<WorkspacePanelFrameProps> = ({
   activeBot,
   conversationId,
 }) => {
-  const { present, visible } = usePresence(open, 170);
+  const { present, visible } = usePresence(open, SHEET_EXIT_MS);
   const [fullscreen, setFullscreen] = useState(false);
   const [width, setWidth] = useState(() => readStoredWidth(panel));
   const [resizing, setResizing] = useState(false);

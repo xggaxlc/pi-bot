@@ -3,7 +3,7 @@ import type { BotConfig, ScheduledTask } from '../../../types';
 import type { ScheduleDraftPayload } from '../../../lib/api';
 import { ModalSkeleton } from '../../../ui/ModalSkeleton';
 import { ErrorBoundary } from '../../../components/ErrorBoundary';
-import { usePresence, usePresenceValue } from '../../../lib/usePresence';
+import { DIALOG_HOST_EXIT_MS, usePresence, usePresenceValue } from '../../../lib/usePresence';
 import { useI18n } from '../../../lib/i18n';
 import { useChatActions } from './ChatActionsContext';
 
@@ -65,22 +65,22 @@ export const ChatScheduleModals: React.FC<ChatScheduleModalsProps> = ({
   const onCancelScheduleRun = schedule.onCancelRun ?? actions.onCancelScheduleRun;
   const onRunScheduleNow = schedule.onRunNow ?? actions.onRunScheduleNow;
 
-  const scheduleModalPresence = usePresence(schedule.modalOpen, 160);
-  const editingSchedulePresence = usePresenceValue(schedule.editing, 160);
+  const scheduleModalPresence = usePresence(schedule.modalOpen, DIALOG_HOST_EXIT_MS);
+  const editingSchedulePresence = usePresenceValue(schedule.editing, DIALOG_HOST_EXIT_MS);
   const retainedEditingSchedule = schedule.modalOpen ? schedule.editing : (editingSchedulePresence.value ?? null);
-  const detailSchedulePresence = usePresenceValue(schedule.detail ?? null, 160);
+  const detailSchedulePresence = usePresenceValue(schedule.detail ?? null, DIALOG_HOST_EXIT_MS);
   const retainedDetailSchedule = detailSchedulePresence.value ?? null;
   const runsDialogTarget = schedule.runsSchedule
     ? { schedule: schedule.runsSchedule, runId: schedule.runsRunId }
     : null;
-  const runsDialogPresence = usePresenceValue(runsDialogTarget, 160);
+  const runsDialogPresence = usePresenceValue(runsDialogTarget, DIALOG_HOST_EXIT_MS);
   const retainedRunsTarget = runsDialogPresence.value;
 
   return (
     <>
       {/* 新建 / 编辑定时任务弹窗 */}
       {scheduleModalPresence.present ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleForm')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleForm')} variant="sheet" />}>
           <ScheduleTaskModal
             open={scheduleModalPresence.visible}
             onOpenChange={schedule.onModalOpenChange}
@@ -97,7 +97,7 @@ export const ChatScheduleModals: React.FC<ChatScheduleModalsProps> = ({
       {/* 定时任务只读详情弹窗 */}
       {detailSchedulePresence.present && retainedDetailSchedule ? (
         <ErrorBoundary title="dialogs.eb.scheduleDetail">
-          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleDetail')} />}>
+          <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingScheduleDetail')} variant="sheet" />}>
             <ScheduleDetailModal
               open={detailSchedulePresence.visible}
               onOpenChange={(next) => {
@@ -117,7 +117,7 @@ export const ChatScheduleModals: React.FC<ChatScheduleModalsProps> = ({
 
       {/* 定时任务历史运行记录与后台日志弹窗 */}
       {runsDialogPresence.present && retainedRunsTarget ? (
-        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingRuns')} />}>
+        <Suspense fallback={<ModalSkeleton label={t('chat.modals.loadingRuns')} variant="fullscreen" />}>
           <ScheduleRunsDialog
             open={runsDialogPresence.visible}
             onOpenChange={(next) => {
