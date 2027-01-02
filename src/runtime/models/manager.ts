@@ -315,10 +315,7 @@ export class ModelManager {
     this.runtime = undefined;
     this.baseRuntime = undefined;
     this.directConnection = undefined;
-    await Promise.all([
-      this.disposeRuntime(prevBase, 'base runtime'),
-      this.disposeRuntime(prevDirect?.runtime, 'direct runtime'),
-    ]);
+    await this.disposePair(prevBase, prevDirect, 'active');
   }
 
   /** Keep mutable runtime state instance-local, even when models.json is shared with the CLI.
@@ -368,6 +365,43 @@ export class ModelManager {
     }
   }
 
+  private async disposePair(base: ModelRuntime | undefined, direct: DirectConnection | undefined, label: string): Promise<void> {
+    await Promise.all([
+      this.disposeRuntime(base, `${label} base runtime`),
+      this.disposeRuntime(direct?.runtime, `${label} direct runtime`),
+    ]);
+  }
+
+  private async swapRuntime(modelsPath: string | null, reuseDirect: boolean, label: string): Promise<boolean> {
+    const prevBase = this.baseRuntime;
+    const prevDirect = this.directConnection;
+    const created = await this.createRuntime(modelsPath, reuseDirect ? prevDirect : undefined);
+    const createdDirect = created.directConnection !== prevDirect ? created.directConnection : undefined;
+    if (this.disposed) {
+      await this.disposePair(created.base, createdDirect, `post-dispose ${label}`);
+      return false;
+    }
+    let available: readonly Model<Api>[];
+    try {
+      available = await this.authenticatedCatalog(created.runtime);
+    } catch (error) {
+      await this.disposePair(created.base, createdDirect, `failed ${label}`);
+      throw error;
+    }
+    if (this.disposed) {
+      await this.disposePair(created.base, createdDirect, `post-dispose ${label}`);
+      return false;
+    }
+    this.runtime = created.runtime;
+    this.baseRuntime = created.base;
+    this.directConnection = created.directConnection;
+    this.authenticatedModels = available;
+    this.modelsJsonCache = null;
+    this._catalogVersion += 1;
+    await this.disposePair(prevBase, createdDirect ? prevDirect : undefined, `retired ${label}`);
+    return true;
+  }
+
   /**
    * Rebuilds the runtime after models.json changed underneath it (persisted catalogs are restored).
    *
@@ -377,34 +411,7 @@ export class ModelManager {
    * one assignment, so no model set is empty in between.
    */
   private async rebuildRuntime(): Promise<void> {
-    const prevBase = this.baseRuntime;
-    const prevDirect = this.directConnection;
-    const created = await this.createRuntime(resolveModelsJsonPath(), prevDirect);
-    let available: readonly Model<Api>[];
-    try {
-      available = await this.authenticatedCatalog(created.runtime);
-    } catch (error) {
-      await this.disposeRuntime(created.base, 'failed rebuild base runtime');
-      if (created.directConnection !== prevDirect) {
-        await this.disposeRuntime(created.directConnection.runtime, 'failed rebuild direct runtime');
-      }
-      throw error;
-    }
-    if (this.disposed) {
-      await this.disposeRuntime(created.base, 'post-dispose rebuild base runtime');
-      if (created.directConnection !== prevDirect) {
-        await this.disposeRuntime(created.directConnection.runtime, 'post-dispose rebuild direct runtime');
-      }
-      return;
-    }
-    this.runtime = created.runtime;
-    this.baseRuntime = created.base;
-    this.directConnection = created.directConnection;
-    this.authenticatedModels = available;
-    this.modelsJsonCache = null;
-    this._catalogVersion += 1;
-    // Only the models.json side is retired: `prevDirect` was reused when it existed.
-    await this.disposeRuntime(prevBase, 'retired base runtime');
+    await this.swapRuntime(resolveModelsJsonPath(), true, 'rebuild');
   }
 
   init(): Promise<void> {
@@ -417,27 +424,29 @@ export class ModelManager {
     // Before the runtime reads models.json: an upgraded instance must not keep showing the capability an
     // earlier build erased (#487), and the runtime has to be built from the healed file.
     this.healCatalogThinModels();
+    let created: { runtime: ModelRuntime; base: ModelRuntime; directConnection: DirectConnection } | undefined;
+    let primaryLoaded = false;
     try {
-      const created = await this.createRuntime(modelsPath);
-      this.runtime = created.runtime;
-      this.baseRuntime = created.base;
-      this.directConnection = created.directConnection;
-      log.info(`loaded ${this.list().length} models`);
+      created = await this.createRuntime(modelsPath);
+      primaryLoaded = true;
     } catch (error) {
       log.warn('models.json unavailable, falling back to built-in catalog', error);
       try {
         // null explicitly disables config loading; undefined would re-read the CLI default.
-        const created = await this.createRuntime(null);
-        this.runtime = created.runtime;
-        this.baseRuntime = created.base;
-        this.directConnection = created.directConnection;
+        created = await this.createRuntime(null);
       } catch (fallbackError) {
         log.error('no model catalog available', fallbackError);
       }
     }
     if (this.disposed) {
-      await this.dispose();
+      if (created) await this.disposePair(created.base, created.directConnection, 'post-dispose init');
       return;
+    }
+    if (created) {
+      this.runtime = created.runtime;
+      this.baseRuntime = created.base;
+      this.directConnection = created.directConnection;
+      if (primaryLoaded) log.info(`loaded ${this.list().length} models`);
     }
     if (this.runtime) {
       try {
@@ -448,10 +457,7 @@ export class ModelManager {
         this.runtime = undefined;
         this.baseRuntime = undefined;
         this.directConnection = undefined;
-        await Promise.all([
-          this.disposeRuntime(failedBase, 'failed init base runtime'),
-          this.disposeRuntime(failedDirect?.runtime, 'failed init direct runtime'),
-        ]);
+        await this.disposePair(failedBase, failedDirect, 'failed init');
         throw error;
       }
     }
@@ -467,42 +473,10 @@ export class ModelManager {
   reload(): Promise<void> {
     return this.update(async () => {
       if (this.disposed) return;
-      const modelsPath = resolveModelsJsonPath();
       this.healCatalogThinModels();
-      const prevBase = this.baseRuntime;
-      const prevDirect = this.directConnection;
-      const created = await this.createRuntime(modelsPath);
-      let available: readonly Model<Api>[];
-      try {
-        available = await this.authenticatedCatalog(created.runtime);
-      } catch (error) {
-        await Promise.all([
-          this.disposeRuntime(created.base, 'failed reload base runtime'),
-          this.disposeRuntime(created.directConnection.runtime, 'failed reload direct runtime'),
-        ]);
-        throw error;
-      }
-      if (this.disposed) {
-        await Promise.all([
-          this.disposeRuntime(created.base, 'post-dispose reload base runtime'),
-          this.disposeRuntime(created.directConnection.runtime, 'post-dispose reload direct runtime'),
-        ]);
-        return;
-      }
-      this.runtime = created.runtime;
-      this.baseRuntime = created.base;
-      this.directConnection = created.directConnection;
-      this.authenticatedModels = available;
-      this.modelsJsonCache = null;
-      this._catalogVersion += 1;
-      await Promise.all([
-        this.disposeRuntime(prevBase, 'retired base runtime'),
-        prevDirect && prevDirect !== created.directConnection
-          ? this.disposeRuntime(prevDirect.runtime, 'retired direct runtime')
-          : Promise.resolve(),
-      ]);
+      if (!(await this.swapRuntime(resolveModelsJsonPath(), false, 'reload'))) return;
       log.info(`hot-reloaded ${this.list().length} models`);
-      this.scheduleBackgroundCatalogRefresh(created.runtime);
+      if (this.runtime) this.scheduleBackgroundCatalogRefresh(this.runtime);
     });
   }
 
