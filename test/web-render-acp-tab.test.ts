@@ -163,9 +163,9 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   assert.ok(emptyHtml.includes('Google Antigravity'));
   assert.ok(emptyHtml.includes('OpenAI Codex'));
   assert.ok(emptyHtml.includes('CodeBuddy Code'));
-  // 信任模型要写在页面上，不能只在代码注释里：高信任委派 + 不委派机密 + 授权不共享
+  // 信任模型要写在页面上，不能只在代码注释里：以当前用户运行 + 审批由策略与上限决定 + 不传机密 + 授权不共享
   assert.ok(emptyHtml.includes('当前用户身份'));
-  assert.ok(emptyHtml.includes('需要你审批'));
+  assert.ok(emptyHtml.includes('安全策略与引擎权限上限'));
   assert.ok(emptyHtml.includes('密钥'));
   assert.ok(emptyHtml.includes('不要多人共享'));
   assert.ok(emptyHtml.includes('agy acp'));
@@ -200,7 +200,7 @@ test('AcpTabView 渲染空态一键预设与已配置智能体状态', async () 
   assert.ok(listHtml.includes('待授权'));
   assert.ok(listHtml.includes('授权登录'));
   assert.ok(listHtml.includes('重新授权'));
-  assert.ok(listHtml.includes('需要登录账号后才能委派任务'));
+  assert.ok(listHtml.includes('需要登录账号后才能使用'));
   assert.ok(listHtml.includes('退出'));
   assert.ok(listHtml.includes('gemini-4-neon'));
   assert.ok(listHtml.includes('role="switch"'));

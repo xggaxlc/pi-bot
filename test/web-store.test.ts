@@ -220,32 +220,7 @@ test('mergeThreadEntries: 带 slashCommand 的乐观气泡与服务端条目正�
     ['temp-skill'],
   );
 
-  // 2. 裸 `/<agentId>`：乐观气泡未剥离、服务端剥离并附带 slashCommand，依然按还原全文认领
-  const tempBareAcp = entry({
-    id: 'temp-acp',
-    text: '/claude-code 检查 auth',
-    ts: now,
-    seq: Number.MAX_SAFE_INTEGER,
-  });
-  const mergedAcp = mergeThreadEntries(
-    [tempBareAcp],
-    [
-      entry({
-        id: 'e11',
-        text: '检查 auth',
-        slashCommand: { kind: 'acp', name: 'claude-code', label: 'Claude Code', raw: '/claude-code' },
-        ts: now,
-        seq: 11,
-      }),
-    ],
-    now,
-  );
-  assert.deepEqual(
-    mergedAcp.entries.map((item) => item.id),
-    ['e11'],
-  );
-
-  // 3. 未知技能：乐观气泡剥离、服务端未展开保留原文，也能认领
+  // 2. 未知技能：乐观气泡剥离、服务端未展开保留原文，也能认领
   const tempUnknown = entry({
     id: 'temp-unknown',
     text: 'foo',

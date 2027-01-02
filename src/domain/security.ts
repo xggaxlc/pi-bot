@@ -191,6 +191,34 @@ export function hasTightenedSecurityRules(rules: Record<Capability, Decision>): 
   return Object.values(rules).some((decision) => decision !== 'allow');
 }
 
+/**
+ * Strip removed/invalid capability keys and invalid presets from stored `bot.yaml` security overrides.
+ * Returns `undefined` when nothing valid remains.
+ */
+export function sanitizeSecurityOverride(raw: unknown): SecurityOverride | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const preset =
+    typeof rec.preset === 'string' && VALID_PRESETS.has(rec.preset as SecurityPreset)
+      ? (rec.preset as SecurityPreset)
+      : undefined;
+  let rules: Partial<Record<Capability, Decision>> | undefined;
+  if (rec.rules && typeof rec.rules === 'object' && !Array.isArray(rec.rules)) {
+    const filtered: Partial<Record<Capability, Decision>> = {};
+    for (const [cap, dec] of Object.entries(rec.rules as Record<string, unknown>)) {
+      if (CAPABILITY_SET.has(cap) && typeof dec === 'string' && VALID_DECISIONS.has(dec as Decision)) {
+        filtered[cap as Capability] = dec as Decision;
+      }
+    }
+    if (Object.keys(filtered).length > 0) rules = filtered;
+  }
+  if (!preset && !rules) return undefined;
+  return {
+    ...(preset ? { preset } : {}),
+    ...(rules ? { rules } : {}),
+  };
+}
+
 /** Normalize & validate `PATCH /api/bots/:id`'s `security` payload against `existing.security`. */
 export function normalizeBotSecurityPatch(
   raw: unknown,
@@ -201,7 +229,8 @@ export function normalizeBotSecurityPatch(
     return { ok: false, error: 'security 必须是对象或 null' };
   }
   const rec = raw as Record<string, unknown>;
-  let preset = existing?.preset;
+  const base = sanitizeSecurityOverride(existing);
+  let preset = base?.preset;
   if ('preset' in rec) {
     if (rec.preset === null || rec.preset === '' || rec.preset === undefined) {
       preset = undefined;
@@ -212,16 +241,7 @@ export function normalizeBotSecurityPatch(
     }
   }
 
-  let rules: Partial<Record<Capability, Decision>> | undefined;
-  if (existing?.rules) {
-    const filtered: Partial<Record<Capability, Decision>> = {};
-    for (const [cap, dec] of Object.entries(existing.rules)) {
-      if (CAPABILITY_SET.has(cap) && typeof dec === 'string' && VALID_DECISIONS.has(dec as Decision)) {
-        filtered[cap as Capability] = dec as Decision;
-      }
-    }
-    rules = Object.keys(filtered).length > 0 ? filtered : undefined;
-  }
+  let rules = base?.rules;
   if ('rules' in rec) {
     if (rec.rules === null || rec.rules === undefined) {
       rules = undefined;

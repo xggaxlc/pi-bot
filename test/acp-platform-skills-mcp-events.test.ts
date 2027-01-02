@@ -537,6 +537,7 @@ test('4. External MCP 代理：platform_mcp_list + platform_mcp_call 审批/包�
   );
   assert.equal(askRes.isError, true);
   assert.equal(approvals.length, 1);
+  assert.notEqual(db.getApproval(approvals[0]!)?.status, 'pending', '超时后应撤回挂起审批');
 
   // 错误脱敏：不得泄漏 MCP 凭据
   oneShot.record(

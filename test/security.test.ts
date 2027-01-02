@@ -337,6 +337,41 @@ test('open 预设放行 skill.promote，遗留 acp.delegate 规则被忽略且�
       normalizeBotSecurityPatch({ rules: { 'acp.delegate': 'allow' } } as any).ok,
       false,
     );
+
+    // End-to-end bot.yaml read/PATCH round-trip: legacy `acp.delegate` is stripped on load
+    // so Bot Editor saves (echoing `detail.security`) do not fail with 400.
+    const botYamlPath = path.join(PATHS.bots, bot.id, 'bot.yaml');
+    const baseYaml = fs.readFileSync(botYamlPath, 'utf8');
+    fs.writeFileSync(
+      botYamlPath,
+      `${baseYaml.trimEnd()}\nsecurity:\n  preset: open\n  rules:\n    acp.delegate: allow\n    skill.promote: deny\n`,
+    );
+    platform.store.invalidateBotCache(bot.id);
+    const getRes = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`);
+    assert.equal(getRes.status, 200);
+    const detail = (await getRes.json()) as { security?: { preset?: string; rules?: Record<string, string> } };
+    assert.deepEqual(detail.security, { preset: 'open', rules: { 'skill.promote': 'deny' } });
+
+    const roundTripRes = await app.request(`http://localhost/api/bots/${encodeURIComponent(bot.id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'LegacyCapBotRenamed', security: detail.security }),
+    });
+    assert.equal(roundTripRes.status, 200);
+    const roundTripBody = (await roundTripRes.json()) as {
+      name: string;
+      security?: { preset?: string; rules?: Record<string, string> };
+    };
+    assert.equal(roundTripBody.name, 'LegacyCapBotRenamed');
+    assert.deepEqual(roundTripBody.security, { preset: 'open', rules: { 'skill.promote': 'deny' } });
+
+    // A bot.yaml whose only security entry is removed `acp.delegate` reads back as undefined.
+    fs.writeFileSync(
+      botYamlPath,
+      `${baseYaml.trimEnd()}\nsecurity:\n  rules:\n    acp.delegate: allow\n`,
+    );
+    platform.store.invalidateBotCache(bot.id);
+    assert.equal(platform.store.getBot(bot.id)?.security, undefined);
   } finally {
     platform.store.saveBot({ ...originalBot });
     saveSecurityPolicy(prevPolicy);
