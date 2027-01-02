@@ -22,9 +22,11 @@
  * 14. Rollback guards: external disk edit and broken internal event chain refuse the whole batch
  * 15. `archive_to_topic` skips no-op topic writes; briefing stats never claim ops skipped by pin or left unchanged
  *     and drop only the skipped op's own item (later items stay aligned by op ordinal)
- * 16. A `replace` that lands on another (pinned) entry's body de-duplicates onto the pinned entry in either order
+ * 16. Strict index validation: indices must be raw integer numbers (booleans / strings / floats fail closed) and the
+ *     upper bound is the displayed entry count (entries omitted by the 8000-char input budget are not targetable)
+ * 17. A `replace` that lands on another (pinned) entry's body de-duplicates onto the pinned entry in either order
  *     (#1289) and the batch still rolls back cleanly
- * 17. Stale snapshot protection: if memory was edited/pinned/added/deleted during the model wait, the whole plan is
+ * 18. Stale snapshot protection: if memory was edited/pinned/added/deleted during the model wait, the whole plan is
  *     skipped with zero memory_events and the conflict lands in `briefing.pendingConflicts`
  */
 import assert from 'node:assert/strict';
@@ -52,6 +54,7 @@ const {
   clearConsolidatePending,
   consolidateBotMemory,
   createMemoryConsolidateTask,
+  displayedEntryCount,
   maybeScheduleMemoryConsolidate,
   parseConsolidatePlan,
   readConsolidationActivity,
@@ -1070,7 +1073,112 @@ test('rollback guards: external disk edit and broken internal event chain refuse
   assert.match(chainText, /链断裂新增条目/);
 });
 
-// ------------------------------------------- 11. replace onto a pinned body keeps the pin (#1289)
+// ---------------------------------------------------------------- 11. strict index validation & displayed-budget bound
+test('index validation only accepts raw integer numbers and rejects indices beyond the displayed entries', async () => {
+  // --- (a) boolean / string / float indices fail closed (Number(true) === 1 must never target entry 1)
+  const parse = (ops: unknown[]) => parseConsolidatePlan(JSON.stringify({ ops, briefing: {} }), 3);
+  assert.deepEqual(parse([{ action: 'remove', index: true }]), { errorReason: 'invalid_index' });
+  assert.deepEqual(parse([{ action: 'remove', index: '1' }]), { errorReason: 'invalid_index' });
+  assert.deepEqual(parse([{ action: 'remove', index: 1.5 }]), { errorReason: 'invalid_index' });
+  assert.deepEqual(parse([{ action: 'replace', index: true, content: '改写' }]), { errorReason: 'invalid_index' });
+  assert.deepEqual(parse([{ action: 'replace', index: '2', content: '改写' }]), { errorReason: 'invalid_index' });
+  assert.deepEqual(parse([{ action: 'replace', index: 2.5, content: '改写' }]), { errorReason: 'invalid_index' });
+  for (const badIdx of [true, '1', 1.5]) {
+    assert.deepEqual(
+      parse([{ action: 'archive_to_topic', topic: 't', title: 'T', indices: [badIdx], content: '- x' }]),
+      { errorReason: 'invalid_index' },
+      `archive_to_topic indices [${JSON.stringify(badIdx)}] must be rejected`,
+    );
+  }
+  // Raw integer numbers (and only those) still validate; range errors keep their own reason.
+  const valid = parse([
+    { action: 'remove', index: 1 },
+    { action: 'replace', index: 2, content: '改写第二条' },
+    { action: 'archive_to_topic', topic: 't', title: 'T', indices: [3], content: '- x' },
+  ]);
+  assert.equal('errorReason' in valid, false);
+  assert.deepEqual(parse([{ action: 'remove', index: 4 }]), { errorReason: 'index_out_of_range' });
+  assert.deepEqual(parse([{ action: 'archive_to_topic', topic: 't', title: 'T', indices: [4], content: '- x' }]), {
+    errorReason: 'index_out_of_range',
+  });
+
+  // --- a rejected plan through the runtime path writes nothing and does not advance lastAt
+  const boolBot = makeBot('BoolIndexBot', { autoReview: 'both' });
+  const boolNow = { value: Date.parse('2027-01-03T02:00:00Z') };
+  platform.memory.apply('bot', { action: 'add', content: '保留条目一' }, boolBot, { botId: boolBot.id, source: 'tool' });
+  platform.memory.apply('bot', { action: 'add', content: '保留条目二' }, boolBot, { botId: boolBot.id, source: 'tool' });
+  const boolBefore = platform.memory.read('bot', boolBot).text;
+  const boolReply = JSON.stringify({ ops: [{ action: 'remove', index: true }], briefing: { summary: '删第一条' } });
+  const boolOutcome = await consolidateBotMemory(
+    boolBot.id,
+    createDeps(makeStubModels([boolReply], []), boolNow),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(boolOutcome, { status: 'skipped', reason: 'invalid_index' });
+  assert.equal(platform.memory.read('bot', boolBot).text, boolBefore, 'rejected plan must not mutate memory');
+  assert.equal(readLastConsolidateAt(platform.memoryDb, boolBot.id), 0);
+
+  // --- (b) 200 short entries exceed the 8000-char entries budget: only the displayed prefix is targetable
+  const bulkBot = makeBot('DisplayBudgetBot', { autoReview: 'both', limits: { bot: 100_000 } });
+  const bulkNow = { value: Date.parse('2027-01-03T03:00:00Z') };
+  for (let i = 1; i <= 200; i += 1) {
+    const res = platform.memory.apply(
+      'bot',
+      { action: 'add', content: `条目 ${String(i).padStart(3, '0')} ` + '记忆内容'.repeat(12) },
+      bulkBot,
+      { botId: bulkBot.id, source: 'tool' },
+    );
+    assert.equal(res.ok, true, res.message);
+  }
+  const rawEntries = platform.memory.entriesRaw('bot', bulkBot);
+  assert.equal(rawEntries.length, 200);
+  const shown = displayedEntryCount(rawEntries);
+  assert.ok(shown > 0 && shown < 200, `expected the budget to omit a tail, displayed ${shown}`);
+  const bulkBefore = platform.memory.read('bot', bulkBot).text;
+
+  // The prompt really shows only `shown` entries and marks the remaining ones as omitted.
+  const bulkCaptured: CapturedCall[] = [];
+  const outOfShownReply = JSON.stringify({ ops: [{ action: 'remove', index: 200 }], briefing: { summary: '删第200条' } });
+  const outOfShown = await consolidateBotMemory(
+    bulkBot.id,
+    createDeps(makeStubModels([outOfShownReply], bulkCaptured), bulkNow),
+    BACKGROUND_CONTEXT,
+  );
+  const promptText = messageText(bulkCaptured[0]!.messages[1]!);
+  const entriesSection = promptText.slice(
+    promptText.indexOf('--- 当前 Bot 记忆'),
+    promptText.indexOf('--- 现有 L3 主题文件'),
+  );
+  assert.equal(
+    (entriesSection.match(/^\[\d+\] /gm) ?? []).length,
+    shown,
+    'displayedEntryCount must match the entry blocks actually rendered',
+  );
+  assert.match(entriesSection, new RegExp(`…（其余 ${200 - shown} 条因输入预算已省略）`));
+  assert.equal(entriesSection.includes('条目 200 '), false, 'entry 200 is beyond the displayed budget');
+  assert.equal(entriesSection.includes(`[${shown}] `), true, 'last displayed entry is rendered');
+  assert.equal(entriesSection.includes(`[${shown + 1}] `), false, 'first omitted entry is not rendered');
+
+  // index 200 is within the raw total but outside what the model saw → rejected, nothing written.
+  assert.deepEqual(outOfShown, { status: 'skipped', reason: 'index_out_of_range' });
+  assert.equal(platform.memory.read('bot', bulkBot).text, bulkBefore);
+  assert.equal(readLastConsolidateAt(platform.memoryDb, bulkBot.id), 0);
+
+  // An index inside the displayed prefix still works after the failure backoff.
+  bulkNow.value += CONSOLIDATE_FAILURE_BACKOFF_MS + 1_000;
+  const inShownReply = JSON.stringify({ ops: [{ action: 'remove', index: 1 }], briefing: { summary: '删第一条' } });
+  const inShown = await consolidateBotMemory(
+    bulkBot.id,
+    createDeps(makeStubModels([inShownReply], []), bulkNow),
+    BACKGROUND_CONTEXT,
+  );
+  assert.deepEqual(inShown, { status: 'applied', action: 'consolidate' });
+  const bulkAfter = platform.memory.read('bot', bulkBot).text;
+  assert.equal(bulkAfter.includes('条目 001 '), false, 'displayed entry 1 was removed');
+  assert.equal(bulkAfter.includes('条目 200 '), true, 'omitted entry 200 stays untouched');
+});
+
+// ---------------------------------------------------------------- 12. replace onto a pinned body keeps the pin (#1289)
 
 test('replace 把普通条目改成另一条 pinned 条目的正文：去重后留下带 pin 的那条（两种顺序），整批回滚仍一致', async () => {
   const plainBody = '发布前检查';
@@ -1129,7 +1237,7 @@ test('replace 把普通条目改成另一条 pinned 条目的正文：去重后�
   }
 });
 
-// ---------------------------------------------------------------- 12. stale snapshot protection
+// ---------------------------------------------------------------- 13. stale snapshot protection
 
 test('stale snapshot: remove planned before the user edited+pinned the entry is skipped and reported', async () => {
   const bot = makeBot('StaleRemoveBot', { autoReview: 'both' });
