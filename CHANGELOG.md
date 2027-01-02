@@ -1,5 +1,15 @@
 
 
+## v0.58.1 — 2027-01-02
+
+### 更新内容
+
+- **架构守卫漏报修正**：外层同名 `createRequire` 工厂被遮蔽时，内层重新声明的真实加载器不再被漏计依赖边（#1278）。
+- **README 日志示例修正**：中英文 README 的 `npm run bot logs -f` 改为 `npm run bot -- logs -f`，`-f` 不会再被 npm 吞掉、能正常跟踪新日志（#1279）。
+
+- docs: use npm run bot -- logs -f in README examples (#1279) (#1280)
+- fix(check-arch): restore require tracking when inner scope redeclares createRequire loader (#1278) (#1281)
+
 ## v0.58.0 — 2027-01-02
 
 ### 更新内容
