@@ -112,3 +112,24 @@ test('connectModels.refresh does not mark unconnected DirectConnection as stale'
     assert.equal(connection.status, 'empty');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('connectModels.dispose() disposes both base and direct runtimes', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'direct-dispose-'));
+  try {
+    fs.writeFileSync(path.join(root, 'models.json'), '{}');
+    const base = await ModelRuntime.create({ modelsPath: path.join(root, 'models.json'), authPath: path.join(root, 'base-auth.json'), modelsStorePath: path.join(root, 'base-store.json') });
+    const direct = await ModelRuntime.create({ modelsPath: path.join(root, 'models.json'), authPath: path.join(root, 'direct-auth.json'), modelsStorePath: path.join(root, 'direct-store.json') });
+    let baseDisposed = 0;
+    let directDisposed = 0;
+    const origBaseDispose = base.dispose.bind(base);
+    const origDirectDispose = direct.dispose.bind(direct);
+    base.dispose = async () => { baseDisposed += 1; await origBaseDispose(); };
+    direct.dispose = async () => { directDisposed += 1; await origDirectDispose(); };
+
+    const connection = new DirectConnection(direct);
+    const connected = connectModels(base, connection);
+    await connected.dispose();
+    assert.equal(baseDisposed, 1);
+    assert.equal(directDisposed, 1);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

@@ -102,3 +102,57 @@ test('initial recovery and failed reload never fall back to implicit CLI paths',
     assert.notEqual(options?.modelsPath, undefined);
   }
 });
+
+test('reload disposes retired base and direct runtimes on success and failed candidates on error', async (t) => {
+  writeConfig('dispose-v1');
+  const create = ModelRuntime.create.bind(ModelRuntime);
+  const created: Array<{ label: string; disposed: number }> = [];
+  let seq = 0;
+  t.mock.method(ModelRuntime, 'create', async (options: Parameters<typeof ModelRuntime.create>[0]) => {
+    const instance = await create(options);
+    const label = options?.authPath?.includes(`${path.sep}direct${path.sep}`) ? `direct-${seq}` : `base-${seq}`;
+    if (!label.startsWith('direct-')) seq += 1;
+    const record = { label, disposed: 0 };
+    created.push(record);
+    const origDispose = instance.dispose.bind(instance);
+    instance.dispose = async () => {
+      record.disposed += 1;
+      await origDispose();
+    };
+    return instance;
+  });
+
+  const manager = new ModelManager();
+  await manager.init();
+  assert.equal(created.length, 2);
+  assert.deepEqual(created.map((r) => r.disposed), [0, 0]);
+
+  writeConfig('dispose-v2');
+  await manager.reload();
+  assert.equal(created.length, 4);
+  assert.deepEqual(created.map((r) => r.disposed), [1, 1, 0, 0], 'reload must dispose both old runtimes only');
+
+  // Force authenticatedCatalog() to throw on the candidate runtime during reload.
+  const origListCredentials = ModelRuntime.prototype.listCredentials;
+  let failCandidateList = true;
+  t.mock.method(ModelRuntime.prototype, 'listCredentials', async function (this: ModelRuntime, options?: Parameters<ModelRuntime['listCredentials']>[0]) {
+    if (failCandidateList) {
+      failCandidateList = false;
+      throw new Error('candidate listCredentials failure');
+    }
+    return origListCredentials.call(this, options);
+  });
+  await assert.rejects(manager.reload(), /candidate listCredentials failure/);
+  assert.equal(created.length, 6);
+  assert.deepEqual(
+    created.map((r) => r.disposed),
+    [1, 1, 0, 0, 1, 1],
+    'failed reload must keep active runtimes live and dispose both failed candidates',
+  );
+
+  // manager.dispose() disposes active base + direct and is idempotent.
+  await manager.dispose();
+  assert.deepEqual(created.map((r) => r.disposed), [1, 1, 1, 1, 1, 1]);
+  await manager.dispose();
+  assert.deepEqual(created.map((r) => r.disposed), [1, 1, 1, 1, 1, 1]);
+});

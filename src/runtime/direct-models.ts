@@ -97,6 +97,11 @@ export function connectModels(base: ModelRuntime, connection: DirectConnection):
     });
     if (prop === 'getProviders') return () => [...base.getProviders(), publicProvider()];
     if (prop === 'getProvider') return (id: string) => id === DIRECT ? publicProvider() : base.getProvider(id);
+    if (prop === 'dispose') {
+      return async () => {
+        await Promise.all([base.dispose(), direct.dispose()]);
+      };
+    }
     if (prop === 'refresh') return async (options?: Parameters<ModelRuntime['refresh']>[0]) => {
       const a = await base.refresh(options && { ...options, providers: options.providers?.filter(p => p !== DIRECT) });
       if (!options?.providers || options.providers.includes(DIRECT)) {
