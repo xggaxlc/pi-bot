@@ -232,6 +232,40 @@ test('archive_to_topic consolidates multiple near-capacity L1 entries into topic
   assert.deepEqual(rejected, { status: 'skipped', reason: 'task_receipt_pollution' });
 });
 
+test('#1290: distillation archive does not treat a longer topic block as already holding a shorter fact', () => {
+  const subBot = platform.store.createBot({ name: 'DistillSubstringBot' });
+  const targetBot = platform.store.getBot(subBot.id)!;
+  const actor = { botId: targetBot.id, source: 'tool' as const };
+  assert.equal(platform.memory.apply('bot', { action: 'add', content: '- 超时设为 3 秒' }, targetBot, actor).ok, true);
+  const topicBefore = '# 超时设置\n\n- 超时设为 3 秒时发生误报，应设为 30 秒\n';
+  assert.equal(platform.memory.writeTopic('bot', 'timeout-notes.md', topicBefore, targetBot, actor).ok, true);
+
+  const decision = parseDistillDecision(
+    JSON.stringify({
+      action: 'archive_to_topic',
+      topic: 'timeout-notes.md',
+      title: '超时设置',
+      indices: [1],
+      content: '- 超时设为 3 秒',
+    }),
+  );
+  const outcome = validateAndApplyDistillDecision({
+    decision,
+    snapshotEntries: platform.memory.read('bot', targetBot).entries,
+    nearCap: false,
+    memory: platform.memory,
+    bot: targetBot,
+    conversationId: null,
+  });
+  assert.deepEqual(outcome, { status: 'applied', action: 'archive_to_topic' });
+  assert.equal(
+    platform.memory.readTopic('bot', 'timeout-notes.md', targetBot),
+    `${topicBefore.trimEnd()}\n\n---\n\n- 超时设为 3 秒\n`,
+    'the exact block is appended instead of being swallowed by the longer block',
+  );
+  assert.equal(platform.memory.read('bot', targetBot).entries.length, 0, 'L1 original removed after the block landed');
+});
+
 test('UI memory management routes (/api/memory/:scope/op and /api/memory/:scope/topics/:name) mutate entries, topics, and thread snapshot', async () => {
   const uiBot = platform.store.createBot({ name: 'UiMemBot' });
   const dm = await platform.ensureDmThread(uiBot.id);
