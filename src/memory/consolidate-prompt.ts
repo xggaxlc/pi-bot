@@ -193,10 +193,15 @@ export function gatherConsolidateInputs(
   return { memoryView, rawEntries, pinnedIndices, nearCap, topicsSummary, journalLines, recallSignals };
 }
 
-function formatEntriesSection(rawEntries: readonly string[]): string {
-  if (rawEntries.length === 0) return '（当前为空）';
+/**
+ * Render the entries section of the consolidation prompt.
+ * `shown` is the number of entries that actually appear in `text` — the only indices the model can target.
+ */
+function formatEntriesSection(rawEntries: readonly string[]): { text: string; shown: number } {
+  if (rawEntries.length === 0) return { text: '（当前为空）', shown: 0 };
   const blocks: string[] = [];
   let used = 0;
+  let shown = 0;
   for (let i = 0; i < rawEntries.length; i += 1) {
     const raw = rawEntries[i]!;
     const meta = entryMeta(raw);
@@ -212,8 +217,17 @@ function formatEntriesSection(rawEntries: readonly string[]): string {
     }
     blocks.push(line);
     used += line.length + 2;
+    shown = i + 1;
   }
-  return blocks.join('\n\n');
+  return { text: blocks.join('\n\n'), shown };
+}
+
+/**
+ * How many entries the consolidation prompt actually displays to the model (the rest are omitted by the input
+ * budget). Used as the index upper bound for plan validation so the model cannot target an entry it never saw.
+ */
+export function displayedEntryCount(rawEntries: readonly string[]): number {
+  return formatEntriesSection(rawEntries).shown;
 }
 
 function formatSignalsSection(
@@ -238,7 +252,7 @@ export function buildConsolidateMessages(input: {
     ? `当前容量 ${inputs.memoryView.used}/${limit}（${pct}%，已达 ${CAPACITY_REPLACE_ONLY_PCT}% 阈值：禁止 add，优先合并/归档/删除）`
     : `当前容量 ${inputs.memoryView.used}/${limit}（${pct}%）`;
 
-  const entriesSection = formatEntriesSection(inputs.rawEntries);
+  const entriesSection = formatEntriesSection(inputs.rawEntries).text;
   let journalSection = inputs.journalLines.length > 0 ? inputs.journalLines.join('\n') : '（本次窗口无新增 journal）';
   let topicsSection = inputs.topicsSummary;
   const signalsSection = formatSignalsSection(inputs.recallSignals);
@@ -331,6 +345,14 @@ function parseBriefing(raw: unknown, requirePresent: boolean): ParsedConsolidate
   };
 }
 
+/**
+ * Entry indices must be raw JSON numbers that are integers: `Number(true) === 1` and `Number("1") === 1` would
+ * otherwise silently accept booleans/strings instead of failing the plan closed.
+ */
+function readEntryIndex(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isInteger(raw) ? raw : null;
+}
+
 function parseOneOp(
   raw: unknown,
   entryCount: number,
@@ -352,8 +374,9 @@ function parseOneOp(
   }
 
   if (action === 'replace') {
-    const index = Number(record.index);
-    if (!Number.isInteger(index) || index < 1 || index > entryCount) return { errorReason: 'index_out_of_range' };
+    const index = readEntryIndex(record.index);
+    if (index === null) return { errorReason: 'invalid_index' };
+    if (index < 1 || index > entryCount) return { errorReason: 'index_out_of_range' };
     if (claimedIndices.has(index)) return { errorReason: 'duplicate_target_index' };
     const content = typeof record.content === 'string' ? normalizeEntryText(record.content) : '';
     if (!content) return { errorReason: 'empty_content' };
@@ -364,8 +387,9 @@ function parseOneOp(
   }
 
   if (action === 'remove') {
-    const index = Number(record.index);
-    if (!Number.isInteger(index) || index < 1 || index > entryCount) return { errorReason: 'index_out_of_range' };
+    const index = readEntryIndex(record.index);
+    if (index === null) return { errorReason: 'invalid_index' };
+    if (index < 1 || index > entryCount) return { errorReason: 'index_out_of_range' };
     if (claimedIndices.has(index)) return { errorReason: 'duplicate_target_index' };
     claimedIndices.add(index);
     return { action: 'remove', index };
@@ -379,8 +403,9 @@ function parseOneOp(
     if (!Array.isArray(record.indices) || record.indices.length === 0) return { errorReason: 'bad_indices' };
     const indices: number[] = [];
     for (const rawIdx of record.indices) {
-      const idx = Number(rawIdx);
-      if (!Number.isInteger(idx) || idx < 1 || idx > entryCount) return { errorReason: 'index_out_of_range' };
+      const idx = readEntryIndex(rawIdx);
+      if (idx === null) return { errorReason: 'invalid_index' };
+      if (idx < 1 || idx > entryCount) return { errorReason: 'index_out_of_range' };
       if (claimedIndices.has(idx) || indices.includes(idx)) return { errorReason: 'duplicate_target_index' };
       indices.push(idx);
     }
@@ -412,6 +437,8 @@ function parseOneOp(
 
 /**
  * Strictly parse and validate the full consolidation JSON response before touching any file.
+ * `entryCount` is the number of entries actually displayed to the model (`displayedEntryCount(rawEntries)`), not the
+ * raw entry total — indices beyond the input budget are rejected so the model can only target entries it saw.
  * Any schema violation fails closed (`errorReason`).
  */
 export function parseConsolidatePlan(
