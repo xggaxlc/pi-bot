@@ -53,6 +53,7 @@ export const Sheet: React.FC<SheetProps> = ({
     <div className={cn('fixed inset-0 z-50', !visible && 'pointer-events-none')}>
       <div
         ref={isBottom ? swipe.overlayRef : undefined}
+        data-sheet-open={visible ? 'true' : 'false'}
         className={cn(
           'fixed inset-0 bg-black/40 backdrop-blur-sm',
           visible ? 'animate-in fade-in' : 'animate-out fade-out pointer-events-none',
