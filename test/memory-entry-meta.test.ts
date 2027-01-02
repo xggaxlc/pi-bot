@@ -14,7 +14,7 @@ process.env.PI_BOT_DATA = data;
 process.env.PI_BOT_NO_SERVE = '1';
 
 const { platform } = await import('../src/server.js');
-const { bodyLength, entryBody, entryMeta, splitEntries, stripEntryMeta } = await import('../src/memory/store.js');
+const { bodyLength, entryBody, entryMeta, renderUsage, splitEntries, stripEntryMeta } = await import('../src/memory/store.js');
 const { parseDistillDecision, validateAndApplyDistillDecision } = await import('../src/memory/distill.js');
 
 const created = platform.store.createBot({ name: 'MetaBot' });
@@ -205,3 +205,53 @@ test('回滚工具先 dry-run 再 --write：只剥注释，正文与条目数不
     fs.rmSync(rollback, { recursive: true, force: true });
   }
 });
+
+test('memory view 标出 pin 保护状态：pin 条目行尾带（pin），普通条目不带（#1293）', async () => {
+  const { BACKGROUND_CONTEXT } = await import('@earendil-works/chord/context');
+  const pinBot = platform.store.createBot({ name: 'PinViewBot' });
+  const config = platform.store.getBot(pinBot.id)!;
+  const write = (content: string, source: 'ui' | 'review'): void => {
+    const applied = platform.memory.apply('bot', { action: 'add', content }, config, { botId: config.id, source });
+    assert.equal(applied.ok, true, applied.message);
+  };
+  write('用户点名要记住的一条', 'ui');
+  write('后台整合写的一条', 'review');
+
+  const view = platform.memory.read('bot', config);
+  assert.deepEqual(view.entries, ['用户点名要记住的一条', '后台整合写的一条'], 'view.entries 仍是纯正文，标记只进渲染输出');
+
+  const lines = renderUsage(view).split('\n');
+  assert.equal(lines[0], `${view.used}/${view.limit} 字符`);
+  assert.deepEqual(lines.slice(1), ['1. 用户点名要记住的一条（pin）', '2. 后台整合写的一条']);
+
+  // 模型实际看到的是工具输出 —— memory-meditate 就是照着它认出「这条不许自动删改」的。
+  const conversation = await platform.ensureDmThread(config.id);
+  const api = { conversationId: conversation.id, snapshot: async () => ({ botId: config.id }) };
+  const extensions = (platform as unknown as { extensions: Map<string, { tools?: MemoryTool[] }> }).extensions;
+  const tool = (extensions.get('memory')?.tools ?? []).find((entry) => entry.name === 'memory');
+  assert.ok(tool, 'memory 工具注册在 memory 扩展里');
+  const result = await tool!.execute({ action: 'view', scope: 'bot' }, api, BACKGROUND_CONTEXT);
+  assert.equal(result.isError, false);
+  const text = result.output[0]!.text;
+  assert.match(text, /^1\. 用户点名要记住的一条（pin）$/m);
+  assert.match(text, /^2\. 后台整合写的一条$/m);
+  assert.doesNotMatch(text, /后台整合写的一条（pin）/);
+  assert.equal(text.includes('<!--'), false, '元数据注释本身仍然不给模型看');
+
+  // 把 view 那行原样贴进 oldText（带上（pin）标记）也能定位到正文，且 replace 不会把 pin 改掉。
+  const replaced = platform.memory.apply(
+    'bot',
+    { action: 'replace', oldText: '用户点名要记住的一条（pin）', content: '用户点名要记住的一条（改）' },
+    config,
+    { botId: config.id, source: 'tool' },
+  );
+  assert.equal(replaced.ok, true, replaced.message);
+  assert.deepEqual(platform.memory.read('bot', config).entries, ['用户点名要记住的一条（改）', '后台整合写的一条']);
+  const [rewritten] = splitEntries(fs.readFileSync(platform.memory.fileFor('bot', config), 'utf-8'));
+  assert.equal(entryMeta(rewritten!)?.pin, true, '改写后 pin 仍在（只有用户能摘掉它）');
+});
+
+interface MemoryTool {
+  name: string;
+  execute: (args: unknown, api: unknown, context: unknown) => Promise<{ output: { text: string }[]; isError?: boolean }>;
+}
