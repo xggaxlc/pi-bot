@@ -125,16 +125,46 @@ export async function abortWithQueueRecovery(
     // Which hand-offs are only *queued* has to be recorded before the abort: afterwards a withdrawn queued
     // hand-off and an aborted in-flight one both read `unanswered` / `aborted`.
     const pendingHandoffs = await state.deps.queuedHandoffs(conversationId);
-    const stopping = live.running ? conversation.abort(ctx) : Promise.resolve();
+    const stopping = live.running ? conversation.abort(ctx) : Promise.resolve(undefined);
     // Deferred approvals persist while idle too, so aborting releases any pending prompts for this conversation.
     state.deps.releaseApprovals(conversationId);
-    await stopping;
+    const abortResult = await stopping;
     const interrupted = await state.deps.markInterruptedHandoffs(pendingHandoffs);
-    const withdrawn = await withdrawnQueuedItems(state, queued);
+    let withdrawn: QueuedInput[];
+    if (live.running && abortResult && Array.isArray(abortResult.withdrawn)) {
+      const targetCid = conversationIdOf(conversationId);
+      const queuedById = new Map(queued.map((item) => [String(item.id), item]));
+      const ownWithdrawn = abortResult.withdrawn.filter(
+        (item) => item && item.conversationId === targetCid && item.content !== undefined && item.id !== undefined,
+      );
+      withdrawn = [];
+      for (const item of ownWithdrawn) {
+        const id = String(item.id);
+        const snap = queuedById.get(id);
+        let requestId = snap?.requestId;
+        if (!snap) {
+          // Arrived between snapshotQueuedInputs() and conversation.abort(): resolve requestId and record intent.
+          const handle = await state.deps.harness().submission(item.id, ctx);
+          const record = await handle?.status(ctx);
+          requestId = record?.requestId;
+          if (requestId !== undefined && requestId !== '') state.deps.markWithdrawnReceipt?.(requestId);
+        }
+        withdrawn.push({
+          id,
+          mode: item.mode === 'steer' ? 'steer' : 'followUp',
+          content: item.content as UserContent,
+          entry: item.entry,
+          requestId,
+        });
+      }
+    } else {
+      withdrawn = await withdrawnQueuedItems(state, queued);
+    }
     // 没被真正撤掉的（这一瞬间已经跑起来 / 已经落地）：意图作废，一切照常。
+    const withdrawnIds = new Set(withdrawn.map((item) => item.id));
     for (const item of queued) {
       if (item.requestId === undefined || item.requestId === '') continue;
-      if (withdrawn.includes(item)) continue;
+      if (withdrawnIds.has(item.id)) continue;
       state.deps.clearWithdrawnReceipt?.(item.requestId);
     }
     return { interrupted, withdrawn };

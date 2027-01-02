@@ -222,3 +222,58 @@ test('2. 连续 Stop 五次：attemptSeq 顺滑推进到 5（:a5），failureRet
   assert.equal(getReceipt(platform.db.db, receiptId)?.activeRequestId, `${receiptId}:a5`);
   await drain(fx);
 });
+
+test('3. abortWithQueueRecovery consumes atomic abort().withdrawn: late arrivals, child filtering, and intent clearing', async () => {
+  const { abortWithQueueRecovery } = await import('../src/runtime/conversation-queue/recovery.js');
+  const marked: string[] = [];
+  const cleared: string[] = [];
+  const submissions = new Map<number, { requestId?: string }>();
+  submissions.set(202, { requestId: 'late-receipt:1' });
+
+  const state = {
+    deps: {
+      liveState: async () => ({ running: true }),
+      queuedHandoffs: async () => [],
+      markInterruptedHandoffs: async () => [],
+      releaseApprovals: () => {},
+      markWithdrawnReceipt: (id: string) => { marked.push(id); },
+      clearWithdrawnReceipt: (id: string) => { cleared.push(id); },
+      harness: () => ({
+        submission: async (id: number) => {
+          const rec = submissions.get(id);
+          return rec ? { status: async () => ({ type: 'input', status: 'unanswered', reason: 'aborted', ...rec }) } : undefined;
+        },
+      }),
+    },
+  } as never;
+
+  const conversation = {
+    abort: async () => ({
+      withdrawn: [
+        // Present in snapshot (withdrawn): keeps snapshot requestId, must NOT be cleared.
+        { id: 101, conversationId: 10, mode: 'followUp', content: [{ type: 'text', text: 'kept-snap' }], entry: { kind: 'app.chat', data: {} } },
+        // Child conversation withdrawn item: must be filtered out and never replayed into parent.
+        { id: 999, conversationId: 99, mode: 'followUp', content: [{ type: 'text', text: 'child-msg' }], entry: { kind: 'app.chat', data: {} } },
+        // Late arrival between snapshot and abort(): requestId resolved via harness and marked withdrawn.
+        { id: 202, conversationId: 10, mode: 'steer', content: [{ type: 'text', text: 'late-msg' }], entry: { kind: 'app.bot-message', data: {} } },
+      ],
+    }),
+  } as never;
+
+  const preSnapshot = [
+    { id: '101', mode: 'followUp' as const, content: [{ type: 'text' as const, text: 'kept-snap' }], requestId: 'snap-withdrawn' },
+    // Not in abort().withdrawn (already placed/settled): intent must be cleared.
+    { id: '102', mode: 'followUp' as const, content: [{ type: 'text' as const, text: 'already-ran' }], requestId: 'snap-not-withdrawn' },
+  ];
+
+  const { withdrawn } = await abortWithQueueRecovery(state, conversation, '10', { queued: preSnapshot });
+  assert.deepEqual(
+    withdrawn.map((item) => ({ id: item.id, mode: item.mode, requestId: item.requestId })),
+    [
+      { id: '101', mode: 'followUp', requestId: 'snap-withdrawn' },
+      { id: '202', mode: 'steer', requestId: 'late-receipt:1' },
+    ],
+  );
+  assert.deepEqual(marked, ['snap-withdrawn', 'snap-not-withdrawn', 'late-receipt:1']);
+  assert.deepEqual(cleared, ['snap-not-withdrawn']);
+});
